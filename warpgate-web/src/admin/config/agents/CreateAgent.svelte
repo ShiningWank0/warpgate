@@ -45,8 +45,8 @@
                     <input class="form-control" required bind:value={username}>
                 </FormGroup>
                 <small class="form-text text-muted d-block mb-3">
-                    <code>agent-</code> followed by lowercase letters, digits
-                    and hyphens.
+                    <code>agent-</code>
+                    followed by lowercase letters, digits and hyphens.
                 </small>
                 <FormGroup floating label="Description">
                     <input class="form-control" bind:value={description}>

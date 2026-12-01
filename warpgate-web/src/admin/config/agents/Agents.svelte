@@ -71,10 +71,8 @@
                     class:bg-success={agent.liveCredentials > 0}
                     class:bg-secondary={agent.liveCredentials === 0}
                 >
-                    {agent.liveCredentials} live credential{agent.liveCredentials ===
-                    1
-                        ? ''
-                        : 's'}
+                    {agent.liveCredentials}
+                    live credential{agent.liveCredentials === 1 ? '' : 's'}
                 </span>
             </a>
         {/snippet}
