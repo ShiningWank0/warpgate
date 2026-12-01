@@ -13,19 +13,21 @@ from .util import alloc_port, wait_port
 
 
 def exec_only():
-    return sdk.SshChannelPolicy(
-        exec=True,
-        shell=False,
-        pty=False,
-        sftp=False,
-        other_subsystems=False,
-        local_port_forwarding=False,
-        remote_port_forwarding=False,
-        local_socket_forwarding=False,
-        remote_socket_forwarding=False,
-        x11_forwarding=False,
-        agent_forwarding=False,
-    )
+    # A plain dict: the generated SDK wraps the defaulted field in its own
+    # model type and renames `exec`, so the wire names are used here
+    return {
+        "exec": True,
+        "shell": False,
+        "pty": False,
+        "sftp": False,
+        "other_subsystems": False,
+        "local_port_forwarding": False,
+        "remote_port_forwarding": False,
+        "local_socket_forwarding": False,
+        "remote_socket_forwarding": False,
+        "x11_forwarding": False,
+        "agent_forwarding": False,
+    }
 
 
 def denied_kinds(wg: WarpgateProcess, username: str, expected: set, timeout=10):
@@ -184,7 +186,8 @@ class Test:
         user, target = setup_user_and_target(processes, shared_wg, wg_c_ed25519_pubkey)
         with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
             stored = api.get_target(target.id).options.actual_instance.channel_policy
-        assert stored.shell and stored.exec and stored.local_port_forwarding
+        stored = stored.to_dict()
+        assert stored["shell"] and stored["exec"] and stored["local_port_forwarding"]
 
         client = processes.start_ssh_client(
             f"{user.username}:{target.name}@localhost",
