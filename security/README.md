@@ -12,8 +12,14 @@
 | Kani | 接続完了イベントが重複しても利用中の期限は延長せず、期限を計算できない場合はエラーにする |
 | Kani | SSH チャネルポリシーで許可していない種類（シェル、exec、SFTP、ポート転送など）は、どの入力でも許可されない。制限付きのポリシーは分類できない要求を拒否し、「exec のみ」は exec 以外をすべて拒否する |
 | Kani | ターゲット選択メニューで受け付けた要求は、選択したターゲットのポリシーで再確認し、許可されない種類があれば選択を拒否する |
+| Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
+| Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
+| Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで |
+| Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
+| SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
+| 変異テスト | 判定を1行だけ壊した版（`security/kani/mutations.tsv`）では、対応する Kani の検証が必ず失敗する |
 
 ```mermaid
 flowchart LR
@@ -31,20 +37,69 @@ flowchart LR
     M -->|許可| N["ターゲットへ転送"]
     M -->|拒否| O["SSH の失敗応答と監査イベント"]
     M -. 同じソースを読み込む .-> F
+    P["チケット申請・承認・有効化"] --> Q{"申請の判定"}
+    Q -. 同じソースを読み込む .-> F
+    Q --> B
 ```
+
+## セキュリティ判定の一覧
+
+フォークが行う、または依存するセキュリティ上の判定と、その確認方法です。
+「Kani」は全入力についての証明、「SQLite」は実際の DB を使う Rust テスト、
+「Rust」は単体テスト、「e2e」は `tests/` の結合テスト（CI の `Test`）です。
+
+| 判定 | 判定する場所 | 確認方法 |
+| --- | --- | --- |
+| チケットの使用（期限、残回数、1回の消費） | `warpgate-common/src/ticket_policy.rs` の `decide_redemption` を行ロック下で呼ぶ | Kani、SQLite、e2e |
+| 短期専用モード（有限期限、残り1回、上限以内の寿命） | 同上（`max_ttl`） | Kani、SQLite、e2e |
+| 短期専用モードで Web SSH を無効化 | `warpgate-web-ssh/src/manager.rs` | なし（テストなし） |
+| SSH の開通期限と利用中の期限 | `warpgate-protocol-ssh/src/server/session_deadline.rs` | Kani、e2e |
+| 期限切れの強制切断 | `warpgate-protocol-ssh/src/server/session.rs`（`close_at_deadline`） | e2e。証明の範囲外 |
+| SSH チャネルポリシー（種類ごとの許可） | `warpgate-common/src/ssh_channel_policy.rs` | Kani、Rust |
+| 要求とチャネルの種類の対応、拒否応答 | `warpgate-protocol-ssh/src/server/russh_handler.rs`（`policy_kind`、`refuse`） | Rust、e2e。証明の範囲外 |
+| メニュー経由の要求の再確認 | `warpgate-protocol-ssh/src/server/channel_policy.rs` と `ssh_channel_policy.rs` の `first_refused` | Kani（`first_refused`）、Rust、e2e |
+| チケットを申請できるか（`may_request_ticket_for`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請対象一覧で使う | Kani、Rust、SQLite、e2e |
+| `ticket_requests_disabled` | `warpgate-core/src/ticket_requests.rs`、`ticket_request_targets.rs` | e2e |
+| 自動承認の条件 | `ticket_request_policy.rs` の `auto_approves` | Kani、Rust、e2e |
+| 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
+| 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
+| 有効化時の期間の再上限 | `ticket_request_policy.rs` の `activation_duration` | Kani、SQLite |
+| 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
+| 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `resolve_ticket_request`（`status = pending` の条件付き UPDATE） | e2e（承認・却下の流れ、権限）。同時に決定した場合のテストはなし。DB の条件なので証明の範囲外 |
+| 誰がどの状態で有効化できるか | `ticket_request_policy.rs` の `activation`。同時実行は条件付き UPDATE | Kani、SQLite |
+| ロールの期限と取り消し | SQL の条件（`UserRoleAssignment` の `revoked_at`、`expires_at`） | e2e（`test_role_expiry.py`、`test_role_access_ends_sessions.py`）。証明の範囲外 |
+| 管理者による接続ごとの承認（`require_approval`） | `warpgate-core/src/approvals` | SQLite、e2e |
+| クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
+| ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
+| MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
+
+## Kani の前提と範囲
 
 Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket_policy.rs)、
 [SSH の期限遷移](../warpgate-protocol-ssh/src/server/session_deadline.rs)、
-[SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs) を直接読み込みます。
-固定幅整数と列挙型で表現できる全入力が対象です。期限遷移には比較だけを使うため、
-検証では単調時計の順序を整数で表し、実行時は Tokio の単調時計を使います。
+[SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs)、
+[チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs) を、
+コピーせずにそのまま読み込みます。各ハーネスの前提は次のとおりです。
+
+| ハーネス | 入力の範囲と前提 |
+| --- | --- |
+| `ticket_redemption` | 時刻は UTC のナノ秒を `i128`、残回数は `i16`、寿命の上限は `u128` の全値。時計の正しさとロックは範囲外 |
+| `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
+| `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
+| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人かは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分は範囲外 |
+
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを
 確認します。DB エンジン、暗号実装、SSH の通信処理全体は証明の範囲外です。
 分散構成の期限判定は、各 Warpgate ノードの UTC 時刻に依存します。
 
-チャネルポリシーの証明は、どの要求がどの種類に当たるかの対応（サブシステム名の
-分類を含む）までは扱いません。その対応は `warpgate-protocol-ssh` と
-`warpgate-common` の Rust テストで確認します。
+### 空の証明にしないための確認
+
+- 各ハーネスには `kani::cover!` で「その場面が実際に起こりうる」ことを確認する
+  条件を入れています。満たせない cover があると `check.sh` は失敗します。
+- `security/kani/mutations.tsv` の各行は、判定を1行だけ壊す変更です。`check.sh`
+  は作業用のコピーにだけ変更を当て、対応するハーネスの検証が失敗することを
+  確認します。失敗しない（壊しても証明が通る）場合や、変更後のコードが
+  コンパイルできない場合は CI を失敗させます。壊した版はリポジトリには入れません。
 
 不変条件を満たさない場合、Kani は失敗した条件と、反例を実行し直すための
 Rust テストを CI ログに表示します。すべての検証ファイルを実行し、どれかが失敗したら

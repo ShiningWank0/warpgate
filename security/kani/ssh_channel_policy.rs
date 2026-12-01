@@ -48,6 +48,11 @@ fn switch(grants: &SshChannelGrants, kind: SshChannelKind) -> Option<bool> {
 fn a_kind_the_policy_does_not_allow_is_never_permitted() {
     let grants = any_grants();
     let kind = any_kind();
+    kani::cover!(!grants.permits(kind), "some request is refused");
+    kani::cover!(
+        grants.permits(SshChannelKind::Unclassified),
+        "an unrestricted policy permits unclassified requests"
+    );
     if grants.permits(kind) {
         match switch(&grants, kind) {
             Some(allowed) => assert!(allowed),
@@ -89,6 +94,10 @@ fn requests_accepted_before_the_policy_was_known_are_rechecked() {
     let grants = any_grants();
     let first = any_kind();
     let second = any_kind();
+    kani::cover!(
+        grants.permits(first) && !grants.permits(second),
+        "the second of two queued requests is the refused one"
+    );
     match first_refused(&grants, [first, second]) {
         Some(refused) => {
             assert!(refused == first || refused == second);

@@ -1,0 +1,17 @@
+# harness	source	from	to  (one-line breaks the harness must reject; see check.sh)
+ticket_redemption	warpgate-common/src/ticket_policy.rs	now < expiry	now <= expiry
+ticket_redemption	warpgate-common/src/ticket_policy.rs	uses_left != Some(1) || 	
+ticket_redemption	warpgate-common/src/ticket_policy.rs	remaining: remaining - 1,	remaining,
+ssh_session_deadline	warpgate-protocol-ssh/src/server/session_deadline.rs	observed_at >= at	observed_at > at
+ssh_session_deadline	warpgate-protocol-ssh/src/server/session_deadline.rs	Self::Active(_) => Ok(Some(self)),	Self::Active(_) => active_cutoff(observed_at).map(|at| Some(Self::Active(at))),
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Shell => self.shell,	SshChannelKind::Shell => true,
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Unclassified => self.is_unrestricted(),	SshChannelKind::Unclassified => self.exec,
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	.find(|kind| !grants.permits(*kind))	.find(|_| false)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role || (show_all_targets && !role_holders_only)	holds_role || show_all_targets
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role && auto_approve_existing_access && !target_requires_approval	holds_role && auto_approve_existing_access
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	!permanent && holds_role && auto_approve_existing_access	holds_role && auto_approve_existing_access
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	if !caller_is_requester || permanent || 	if permanent || 
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, RequestStatus::Approved)	matches!(status, RequestStatus::Denied)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	&& duration > max	&& false

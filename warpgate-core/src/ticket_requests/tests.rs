@@ -211,3 +211,61 @@ async fn a_role_holders_only_target_refuses_requests_from_users_without_the_role
     assert!(result.auto_approved_secret.is_none());
     assert_eq!(result.request.status, TicketRequestStatus::Pending);
 }
+
+/// The minted ticket's lifetime is capped by the five-minute rule for a
+/// permanent request approved as temporary, and by a maximum lowered between
+/// approval and activation. Both caps are read from the database when the
+/// ticket is minted, so this runs the real transaction path.
+#[tokio::test]
+async fn security_invariant_activation_caps_the_ticket_lifetime() {
+    let db = db().await;
+    let owner = requester(&db, "owner").await;
+    let target = targets::create(
+        &db,
+        Actor::Admin,
+        &target("ttl", json!({"ssh": {"host": "test.invalid"}})),
+    )
+    .await
+    .unwrap()
+    .skip_audit();
+
+    let lifetime =
+        |ticket: Ticket::Model| (ticket.expiry.unwrap() - ticket.created).whole_seconds();
+
+    // A permanent request approved as temporary: at most five minutes
+    let id = request(&db, owner, target.id, TicketRequestStatus::Pending, true).await;
+    let approved = approve_ticket_request(&db, id, None, Some(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(approved.requested_duration_seconds, Some(300));
+    let activated = activate_ticket_request(&db, id, owner).await.unwrap();
+    let ticket = Ticket::Entity::find_by_id(activated.request.ticket_id.unwrap())
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!((299..=300).contains(&lifetime(ticket)));
+
+    // A maximum lowered after approval shortens the ticket
+    let id = request(&db, owner, target.id, TicketRequestStatus::Pending, false).await;
+    approve_ticket_request(&db, id, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut row = Target::Entity::find_by_id(target.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    row.ticket_max_duration_seconds = Set(Some(120));
+    row.update(&db).await.unwrap();
+    let activated = activate_ticket_request(&db, id, owner).await.unwrap();
+    let ticket = Ticket::Entity::find_by_id(activated.request.ticket_id.unwrap())
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!((119..=120).contains(&lifetime(ticket)));
+}

@@ -16,6 +16,8 @@ fn target_authentication_cannot_replace_an_expired_opening_deadline() {
         })
         .unwrap();
 
+    kani::cover!(next.is_none(), "an expired opening deadline ends the session");
+    kani::cover!(next.is_some() && opening.is_some(), "a session opens in time");
     match opening {
         Some(cutoff) if cutoff <= observed_at => assert_eq!(next, None),
         _ => assert_eq!(next, Some(SessionDeadline::Active(active))),
