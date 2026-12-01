@@ -35,14 +35,31 @@ mkdir "$work_dir/src"
         security/kani/ssh_session_deadline.rs \
         warpgate-common/src/ticket_policy.rs \
         warpgate-protocol-ssh/src/server/session_deadline.rs \
+        security/kani/redact_*.rs \
+        warpgate-redact/src/core/*.rs \
         "$work_dir/src"
 )
 cd "$work_dir/src"
 status=0
-for harness in ticket_redemption ssh_session_deadline; do
+# KANI_FILES and KANI_HARNESS select a subset (used by the mutation job).
+for harness in ${KANI_FILES:-ticket_redemption ssh_session_deadline \
+    redact_matcher redact_path redact_types redact_tree}; do
     printf '\nVerifying %s\n' "$harness"
-    if ! RUSTUP_TOOLCHAIN="$toolchain" "$bundle/bin/kani-driver" "security/kani/$harness.rs" \
-        --output-format terse -Z concrete-playback --concrete-playback print; then
+    # Every redaction harness sets its own unwind bound; the default only
+    # guards against a loop left without one. A blow-up fails after the
+    # timeout instead of hanging the job.
+    unwind=()
+    [[ "$harness" == redact_* ]] && unwind=(--default-unwind 8)
+    if ! RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30 900 \
+        "$bundle/bin/kani-driver" "security/kani/$harness.rs" "${unwind[@]}" \
+        ${KANI_HARNESS:+--harness "$KANI_HARNESS"} \
+        --output-format terse -Z concrete-playback --concrete-playback print | tee "$work_dir/log"; then
+        status=1
+    fi
+    # Kani does not fail on an unsatisfied cover; treat one as a vacuous proof.
+    if grep -E '\*\* [0-9]+ of [0-9]+ cover properties satisfied' "$work_dir/log" |
+        awk '$2 != $4 { found = 1 } END { exit !found }'; then
+        printf 'Unsatisfied cover property in %s\n' "$harness" >&2
         status=1
     fi
 done
