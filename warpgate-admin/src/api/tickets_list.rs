@@ -170,6 +170,13 @@ impl Api {
             return Ok(CreateTicketResponse::NotFound);
         };
 
+        // Every grant to an agent is time-boxed.
+        if user.is_agent && body.expiry.is_none() {
+            return Ok(CreateTicketResponse::BadRequest(bad_request(
+                "a ticket for an agent account needs an expiry",
+            )));
+        }
+
         let secret = generate_ticket_secret();
         let values = Ticket::ActiveModel {
             id: Set(Uuid::new_v4()),

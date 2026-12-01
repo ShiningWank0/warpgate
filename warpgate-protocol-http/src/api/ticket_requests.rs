@@ -202,6 +202,7 @@ impl Api {
                 duration_seconds: body.duration_seconds,
                 permanent: body.permanent.unwrap_or_default(),
                 description: body.description.clone().unwrap_or_default(),
+                agents_auto_approve: ctx.services().config.lock().await.store.agents.auto_approve,
             },
         )
         .await;
@@ -215,6 +216,9 @@ impl Api {
             Err(CreateTicketRequestError::InvalidInput(msg)) => {
                 Ok(CreateTicketRequestResponse::BadRequest(bad_request(msg)))
             }
+            Err(CreateTicketRequestError::TargetNotFound) => Ok(
+                CreateTicketRequestResponse::BadRequest(bad_request("Target not found")),
+            ),
             Err(CreateTicketRequestError::Internal(e)) => Err(e),
         }
     }

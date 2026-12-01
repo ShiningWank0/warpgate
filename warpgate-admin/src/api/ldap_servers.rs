@@ -70,7 +70,10 @@ impl ImportApi {
                     ))
                     .one(db)
                     .await?;
-                if existing.is_none() {
+                // The agent- prefix is reserved for agent accounts.
+                if existing.is_none()
+                    && !warpgate_common::agent_policy::is_reserved_for_agents(&user.username)
+                {
                     let values = warpgate_db_entities::User::ActiveModel {
                         id: Set(UserId(Uuid::new_v4())),
                         username: Set(user.username.clone()),

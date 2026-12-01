@@ -61,6 +61,10 @@ pub async fn user_admin_permission_set(
     let Some(user_model) = User::Entity::find_by_id(user_id).one(db).await? else {
         return Ok(AdminPermissionSet::none());
     };
+    // An agent holds no admin permission, whatever assignment rows exist.
+    if user_model.is_agent {
+        return Ok(AdminPermissionSet::none());
+    }
 
     let roles = user_model.find_related(AdminRole::Entity).all(db).await?;
     Ok(AdminPermissionSet::from_roles(

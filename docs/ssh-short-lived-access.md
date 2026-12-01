@@ -29,6 +29,10 @@ using Warpgate's TOTP policy or the SSO provider's MFA policy. Protect the
 ticket as a secret until redemption and use the Warpgate host-key fingerprint
 when connecting.
 
+Automation and AI agents use [agent accounts](agent-accounts.md) instead of
+user accounts: they hold no standing login, reach only a small request API,
+and receive their tickets through the same approval queue.
+
 A forced SSH disconnect ends access through Warpgate. Processes deliberately
 detached on the target can outlive the connection. Use the target's service
 manager or session cgroup policy when detached processes must also end.

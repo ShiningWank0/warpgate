@@ -10,6 +10,7 @@ use sea_orm::{
 use time::{Duration, OffsetDateTime};
 use tracing::*;
 use uuid::Uuid;
+use warpgate_common::agent_policy::{AutoApproval, agent_may_request, may_auto_approve};
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
@@ -37,12 +38,19 @@ pub struct CreateTicketRequestParams {
     pub duration_seconds: Option<i64>,
     pub permanent: bool,
     pub description: String,
+    /// `agents.auto_approve` from the configuration file. Only consulted when
+    /// the requester is an agent.
+    pub agents_auto_approve: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateTicketRequestError {
     #[error("{0}")]
     InvalidInput(String),
+    /// The target does not exist or the requester may not see it. One variant
+    /// for both, so callers cannot reveal which.
+    #[error("Target not found")]
+    TargetNotFound,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -74,20 +82,36 @@ pub async fn create_ticket_request(
         .await?;
 
     let Some(target) = target else {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Target not found".into(),
-        ));
+        return Err(CreateTicketRequestError::TargetNotFound);
     };
 
     let has_access = config_provider
         .authorize_target_by_id(params.user_id, target.id)
         .await?;
 
-    // Return generic "not found" to avoid revealing target existence to unauthorized users
-    if !policy.ticket_request_show_all_targets && !has_access {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Target not found".into(),
-        ));
+    // Read from the database rather than trusted from the caller.
+    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(params.user_id)
+        .one(db_conn)
+        .await?
+        .is_some_and(|user| user.is_agent);
+
+    // Return generic "not found" to avoid revealing target existence to unauthorized users.
+    // An agent's roles bound what it may ask for, whatever the visibility setting.
+    if (requester_is_agent || !policy.ticket_request_show_all_targets) && !has_access {
+        return Err(CreateTicketRequestError::TargetNotFound);
+    }
+
+    if requester_is_agent {
+        if !agent_may_request(has_access, params.permanent) {
+            return Err(CreateTicketRequestError::InvalidInput(
+                "Agents cannot request permanent access".into(),
+            ));
+        }
+        if params.duration_seconds.is_none() {
+            return Err(CreateTicketRequestError::InvalidInput(
+                "Agents must request a duration".into(),
+            ));
+        }
     }
 
     if target.ticket_requests_disabled {
@@ -153,12 +177,55 @@ pub async fn create_ticket_request(
         ));
     }
 
-    let auto_approve = !params.permanent
-        && has_access
-        && policy.ticket_auto_approve_existing_access
-        && !target.ticket_require_approval;
+    let auto_approve = may_auto_approve(AutoApproval {
+        permanent: params.permanent,
+        has_role_access: has_access,
+        auto_approve_existing_access: policy.ticket_auto_approve_existing_access,
+        target_requires_approval: target.ticket_require_approval,
+        requester_is_agent,
+        agents_auto_approve: params.agents_auto_approve,
+    });
 
-    if auto_approve {
+    if auto_approve && requester_is_agent {
+        // An agent receives its ticket only through activation, so the secret
+        // has a single exit and the ticket's clock starts when it is used.
+        let request_id = Uuid::new_v4();
+        let now = OffsetDateTime::now_utc();
+        let request_model = TicketRequest::ActiveModel {
+            id: Set(request_id),
+            user_id: Set(params.user_id),
+            target_id: Set(target.id),
+            requested_duration_seconds: Set(effective_duration),
+            permanent: Set(false),
+            description: Set(params.description),
+            status: Set(TicketRequestStatus::Approved),
+            resolved_by_user_id: Set(None),
+            ticket_id: Set(None),
+            created: Set(now),
+            resolved_at: Set(Some(now)),
+            deny_reason: Set(None),
+        }
+        .insert(db_conn)
+        .await?;
+
+        info!(
+            target: "audit",
+            _type = "TicketApprovalDecided1",
+            %request_id,
+            user_id = %request_model.user_id,
+            target_id = %request_model.target_id,
+            principal_kind = "agent",
+            approved = true,
+            permanent = false,
+            "Agent ticket request approved automatically (agents.auto_approve)"
+        );
+
+        Ok(TicketRequestResult {
+            request: request_model,
+            target,
+            auto_approved_secret: None,
+        })
+    } else if auto_approve {
         let txn = begin_write(db_conn).await?;
 
         let (ticket_id, secret) = insert_self_service_ticket(
@@ -326,6 +393,16 @@ pub async fn approve_ticket_request(
     }
 
     let permanent = permanent.unwrap_or(request.permanent);
+    if permanent
+        && warpgate_db_entities::User::Entity::find_by_id(request.user_id)
+            .one(db_conn)
+            .await?
+            .is_some_and(|user| user.is_agent)
+    {
+        return Err(WarpgateError::InvalidRequest(
+            "Agents cannot be granted permanent access; approve as temporary".into(),
+        ));
+    }
     resolve_ticket_request(
         db,
         request,

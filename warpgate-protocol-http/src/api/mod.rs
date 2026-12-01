@@ -1,5 +1,6 @@
 use poem_openapi::OpenApi;
 
+pub mod agent;
 mod api_tokens;
 pub mod auth;
 mod auth_scheme;
@@ -32,5 +33,6 @@ pub fn get() -> impl OpenApi {
         ticket_request_targets::Api,
         web_ssh::Api,
         web_desktop::Api,
+        agent::Api,
     )
 }

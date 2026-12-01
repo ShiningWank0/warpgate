@@ -86,6 +86,8 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreatePasswordCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(&admin.services().db, *user_id, "A password")
+            .await?;
 
         let db = &admin.services().db;
 

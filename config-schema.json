@@ -3,6 +3,13 @@
   "title": "WarpgateConfigStore",
   "type": "object",
   "properties": {
+    "agents": {
+      "$ref": "#/$defs/AgentsConfig",
+      "default": {
+        "auto_approve": false,
+        "credential_max_lifetime": "30days"
+      }
+    },
     "database_url": {
       "description": "For SQLite, `sqlite:<directory>`: the database is\n`<directory>/db.sqlite3`, relative to the config file's directory.\nAs in any URL, write `%`, `?` and `#` in the path as `%25`, `%3F` and\n`%23`.",
       "type": "string",
@@ -139,6 +146,22 @@
     }
   },
   "$defs": {
+    "AgentsConfig": {
+      "description": "Limits for agent accounts (non-human identities). Kept in the\nconfiguration file rather than the admin UI so that a compromised\nadministrator session cannot widen them.",
+      "type": "object",
+      "properties": {
+        "auto_approve": {
+          "description": "Let agent ticket requests be approved without a human when the same\nrequest from a human would be (the agent holds a role for the target,\n`ticket_auto_approve_existing_access` is on and the target does not\nrequire approval). Off by default: every agent request waits for a human.",
+          "type": "boolean",
+          "default": false
+        },
+        "credential_max_lifetime": {
+          "description": "Longest lifetime an administrator may give an agent credential.",
+          "type": "string",
+          "default": "30days"
+        }
+      }
+    },
     "HttpConfig": {
       "type": "object",
       "properties": {

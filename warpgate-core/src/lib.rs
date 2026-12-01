@@ -1,5 +1,6 @@
 #![feature(gethostname)]
 
+pub mod agents;
 pub mod analytics;
 pub mod approvals;
 pub mod auth;

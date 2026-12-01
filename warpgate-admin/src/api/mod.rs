@@ -1,6 +1,7 @@
 use poem_openapi::OpenApi;
 
 mod admin_roles;
+mod agents;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
@@ -64,6 +65,7 @@ pub fn get() -> impl OpenApi {
             (targets::ListApi, targets::DetailApi, targets::RolesApi),
             (target_groups::ListApi, target_groups::DetailApi),
             (users::ListApi, users::DetailApi, users::RolesApi),
+            agents::Api,
             (
                 password_credentials::ListApi,
                 password_credentials::DetailApi,
