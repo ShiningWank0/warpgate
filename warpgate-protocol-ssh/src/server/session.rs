@@ -1146,7 +1146,10 @@ impl ServerSession {
                     }
                 }
                 Event::Menu(action) => {
-                    if let Err(err) = self.handle_menu_event(action).await {
+                    // In the session's span like the other handlers, so audit
+                    // events from a selection are linked to the session
+                    let span = self.make_logging_span();
+                    if let Err(err) = self.handle_menu_event(action).instrument(span).await {
                         error!(?err, "Menu loop action handler error");
                     }
                 }
