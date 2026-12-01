@@ -67,12 +67,11 @@ pub const fn requested_duration(
             if duration < MIN_REQUESTED_SECONDS {
                 return Err(DurationError::BelowMinimum);
             }
-            if let Some(max) = max
-                && duration > max
-            {
-                return Err(DurationError::AboveMaximum { max });
+            // No let chain: Kani compiles this file as Rust 2021
+            match max {
+                Some(max) if duration > max => Err(DurationError::AboveMaximum { max }),
+                _ => Ok(Some(duration)),
             }
-            Ok(Some(duration))
         }
         None => Ok(max),
     }

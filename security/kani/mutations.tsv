@@ -14,4 +14,4 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	if !caller_is_reque
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, RequestStatus::Approved)	matches!(status, RequestStatus::Denied)
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	&& duration > max	&& false
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max =>	Some(max) if false =>
