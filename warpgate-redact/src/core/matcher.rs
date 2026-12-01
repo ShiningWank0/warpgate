@@ -259,3 +259,171 @@ pub fn decide<'a, E>(
         Err(_) => Decision::Withdraw,
     }
 }
+
+/// Exhaustive bounded checks of the matcher and the gate against a plainly
+/// written specification. These replace model checking for the string
+/// scanning code: every input within the bounds below is tried.
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// Both letter cases, a second letter and every separator.
+    const ALPHABET: &[u8] = b"aAb.-_";
+
+    fn all_strings(max_len: usize) -> Vec<Vec<u8>> {
+        let mut out = vec![Vec::new()];
+        let mut layer = vec![Vec::new()];
+        for _ in 0..max_len {
+            let mut next = Vec::new();
+            for prefix in &layer {
+                for &byte in ALPHABET {
+                    let mut text = prefix.clone();
+                    text.push(byte);
+                    next.push(text);
+                }
+            }
+            out.extend(next.iter().cloned());
+            layer = next;
+        }
+        out
+    }
+
+    /// Lowercase A-Z, delete `.`, `-` and `_`.
+    fn spec_strip(text: &[u8]) -> Vec<u8> {
+        text.iter()
+            .filter(|byte| !b".-_".contains(byte))
+            .map(|byte| {
+                if byte.is_ascii_uppercase() {
+                    byte + 32
+                } else {
+                    *byte
+                }
+            })
+            .collect()
+    }
+
+    /// The entry and, when it has a dot, its labels in reverse order.
+    fn spec_spellings(entry: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = vec![entry.to_vec()];
+        if entry.contains(&b'.') {
+            let mut labels: Vec<&[u8]> = entry.split(|byte| *byte == b'.').collect();
+            labels.reverse();
+            out.push(labels.join(&b'.'));
+        }
+        out
+    }
+
+    /// Some substring of `text` strips to the stripped form of a spelling.
+    fn spec_found(text: &[u8], entry: &[u8]) -> bool {
+        spec_spellings(entry).iter().any(|spelling| {
+            let target = spec_strip(spelling);
+            (0..=text.len()).any(|start| {
+                (start..=text.len()).any(|end| spec_strip(&text[start..end]) == target)
+            })
+        })
+    }
+
+    /// Every text of up to 6 bytes against every entry of up to 3 bytes.
+    #[test]
+    fn scan_lookup_and_gate_match_the_specification() {
+        let texts = all_strings(6);
+        let mut found_count = 0;
+        for entry in all_strings(3).into_iter().filter(|entry| !entry.is_empty()) {
+            let Ok(matcher) = Matcher::new(std::slice::from_ref(&entry), 1) else {
+                assert_eq!(spec_strip(&entry), Vec::<u8>::new());
+                continue;
+            };
+            for text in &texts {
+                let expected = spec_found(text, &entry);
+                assert_eq!(
+                    matcher.found_anywhere(text),
+                    expected,
+                    "scan {entry:?} in {text:?}"
+                );
+                found_count += usize::from(expected);
+                match matcher.find(text) {
+                    Hit::None => assert!(!expected, "lookup {entry:?} in {text:?}"),
+                    Hit::Contains => assert!(expected),
+                    Hit::Exact(index) => {
+                        assert_eq!(index, 0);
+                        assert!(
+                            spec_spellings(&entry)
+                                .iter()
+                                .any(|spelling| spec_strip(spelling) == spec_strip(text))
+                        );
+                    }
+                }
+                match gate(&matcher, text) {
+                    Ok(approved) => {
+                        assert!(!expected);
+                        assert_eq!(approved.bytes(), text.as_slice());
+                    }
+                    Err(error) => {
+                        assert!(expected);
+                        assert_eq!(error, GateError::SecretFound);
+                    }
+                }
+            }
+            assert_eq!(matcher.canonical(0), Some(spec_strip(&entry).as_slice()));
+        }
+        assert!(found_count > 0);
+    }
+
+    /// The gate refuses any byte outside printable ASCII and newline, alone
+    /// or next to any other byte.
+    #[test]
+    fn the_gate_refuses_unprintable_bytes() {
+        let matcher = Matcher::new(&[b"secret".to_vec()], 1).unwrap();
+        for first in 0..=255u8 {
+            let printable = first == b'\n' || (0x20..=0x7e).contains(&first);
+            assert_eq!(gate(&matcher, &[first]).is_ok(), printable, "{first}");
+            for second in [b'a', b'\n', 0, 0x7f, 0xff] {
+                let both = printable && (second == b'\n' || (0x20..=0x7e).contains(&second));
+                assert_eq!(gate(&matcher, &[first, second]).is_ok(), both);
+            }
+        }
+    }
+
+    #[test]
+    fn short_entries_are_refused() {
+        assert_eq!(
+            Matcher::new(&[b"a.b-c".to_vec()], MIN_ENTRY_LEN).err(),
+            Some(EntryError::TooShort)
+        );
+        assert_eq!(
+            Matcher::new(&[b"--".to_vec()], 1).err(),
+            Some(EntryError::TooShort)
+        );
+        assert!(Matcher::new(&[b"ex.ample".to_vec()], MIN_ENTRY_LEN).is_ok());
+    }
+
+    /// Publication needs a rendered file, and both the name and the bytes
+    /// must pass the gate.
+    #[test]
+    fn publication_requires_every_check() {
+        let matcher = Matcher::new(&[b"example.invalid".to_vec()], MIN_ENTRY_LEN).unwrap();
+        let clean: Result<Vec<u8>, ()> = Ok(b"a: 1\n".to_vec());
+        let dirty: Result<Vec<u8>, ()> = Ok(b"a: Example-Invalid\n".to_vec());
+        let failed: Result<Vec<u8>, ()> = Err(());
+        assert!(
+            matches!(decide(&matcher, b"ok.yaml", &clean), Decision::Publish(a) if a.bytes() == b"a: 1\n")
+        );
+        assert!(matches!(
+            decide(&matcher, b"ok.yaml", &dirty),
+            Decision::Withdraw
+        ));
+        assert!(matches!(
+            decide(&matcher, b"ok.yaml", &failed),
+            Decision::Withdraw
+        ));
+        assert!(matches!(
+            decide(&matcher, b"invalid.example.yaml", &clean),
+            Decision::Withdraw
+        ));
+        assert!(matches!(
+            decide(&matcher, b"ok\x01.yaml", &clean),
+            Decision::Withdraw
+        ));
+    }
+}

@@ -41,26 +41,46 @@ mkdir "$work_dir/src"
 )
 cd "$work_dir/src"
 status=0
-# KANI_FILES and KANI_HARNESS select a subset (used by the mutation job).
-for harness in ${KANI_FILES:-ticket_redemption ssh_session_deadline \
-    redact_matcher redact_path redact_types redact_tree}; do
-    printf '\nVerifying %s\n' "$harness"
-    # Every redaction harness sets its own unwind bound; the default only
-    # guards against a loop left without one. A blow-up fails after the
-    # timeout instead of hanging the job.
-    unwind=()
-    [[ "$harness" == redact_* ]] && unwind=(--default-unwind 8)
-    if ! RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30 900 \
-        "$bundle/bin/kani-driver" "security/kani/$harness.rs" "${unwind[@]}" \
-        ${KANI_HARNESS:+--harness "$KANI_HARNESS"} \
-        --output-format terse -Z concrete-playback --concrete-playback print | tee "$work_dir/log"; then
+# The redaction harnesses run one at a time, each with its own time limit, so
+# a blow-up fails that harness (a timeout is a failure) instead of hanging the
+# job. The job's limit in security-invariants.yml must stay above the sum.
+redact_timeout=300  # per harness; 16 harnesses x 300 s = 80 min at most
+run_one() {
+    local file=$1 harness=$2 limit=$3 rc=0
+    shift 3
+    printf '\nVerifying %s%s\n' "$file" "${harness:+::$harness}"
+    RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30 "$limit" \
+        "$bundle/bin/kani-driver" "security/kani/$file.rs" "$@" ${harness:+--harness "$harness"} \
+        --output-format terse -Z concrete-playback --concrete-playback print >"$work_dir/log" 2>&1 || rc=$?
+    cat "$work_dir/log"
+    if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+        printf 'TIMEOUT after %ss: %s %s\n' "$limit" "$file" "$harness" >&2
+        status=1
+    elif [[ $rc -ne 0 ]]; then
         status=1
     fi
     # Kani does not fail on an unsatisfied cover; treat one as a vacuous proof.
     if grep -E '\*\* [0-9]+ of [0-9]+ cover properties satisfied' "$work_dir/log" |
         awk '$2 != $4 { found = 1 } END { exit !found }'; then
-        printf 'Unsatisfied cover property in %s\n' "$harness" >&2
+        printf 'Unsatisfied cover property in %s %s\n' "$file" "$harness" >&2
         status=1
     fi
+}
+harnesses_of() {
+    awk '/#\[kani::proof\]/ { proof = 1; next } proof && /^fn / { sub(/^fn /, ""); sub(/\(.*/, ""); print; proof = 0 }' \
+        "security/kani/$1.rs"
+}
+
+# KANI_FILES and KANI_HARNESS select a subset (used by the mutation job).
+for file in ${KANI_FILES:-ticket_redemption ssh_session_deadline redact_path redact_types redact_tree}; do
+    if [[ "$file" != redact_* ]]; then
+        run_one "$file" "" "$redact_timeout"
+        continue
+    fi
+    for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
+        SECONDS=0
+        run_one "$file" "$harness" "$redact_timeout" --default-unwind 8
+        printf 'Time %s::%s %ss\n' "$file" "$harness" "$SECONDS"
+    done
 done
 exit "$status"

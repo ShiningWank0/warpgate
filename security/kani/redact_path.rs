@@ -1,151 +1,90 @@
 // Property 3: path matching never matches a path the rule does not cover
 // (no prefix or wildcard confusion).
+//
+// `pattern_matches` and `names_key` are `steps_match` and `names_with` with
+// the real single-step function. Here the single-step outcome is an
+// arbitrary table, so the proof covers every possible step function: a
+// pattern matches only a path of the same length whose every step matches,
+// and a key is named only when the pattern is longer than its parent path,
+// the prefix matches, and the next step names it. Which step kinds match
+// which (literal, `*`, typed key, `[]`) is checked exhaustively by the unit
+// tests in warpgate-redact/src/core/path.rs.
 #[path = "../../warpgate-redact/src/core/path.rs"]
 mod path;
 #[path = "../../warpgate-redact/src/core/types.rs"]
 mod types;
 
-use path::{Pat, Seg, names_key, pattern_matches};
-use types::ValueType;
+use path::{names_with, steps_match};
 
-const MAX_STEPS: usize = 2;
+/// Up to four steps per pattern and path, each one of three step kinds.
+const N: usize = 4;
+const KINDS: usize = 3;
 
-fn any_key() -> Vec<u8> {
-    // Keys of one or two bytes over {a, b, .}: enough for equal and unequal
-    // keys, a key that is a prefix of another, dotted keys, and keys a typed
-    // step refuses.
-    let first = match kani::any::<u8>() % 3 {
-        0 => b'a',
-        1 => b'b',
-        _ => b'.',
-    };
-    if kani::any() { vec![first] } else { vec![first, b'a'] }
+struct Steps {
+    kinds: [u8; N],
+    len: usize,
 }
 
-fn any_pat() -> Pat {
-    match kani::any::<u8>() % 4 {
-        0 => Pat::Literal(any_key()),
-        1 => Pat::AnyKey,
-        2 => Pat::AnyIndex,
-        _ => Pat::TypedKey(ValueType::Identifier { max_len: 1 }),
-    }
-}
-
-fn any_pattern() -> Vec<Pat> {
-    let len: usize = kani::any();
-    kani::assume(len <= MAX_STEPS);
-    let mut out = Vec::new();
-    for _ in 0..MAX_STEPS {
-        if out.len() < len {
-            out.push(any_pat());
+impl Steps {
+    fn any() -> Self {
+        let kinds: [u8; N] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= N);
+        for kind in kinds {
+            kani::assume((kind as usize) < KINDS);
         }
+        Self { kinds, len }
     }
-    out
-}
 
-fn any_keys() -> Vec<Option<Vec<u8>>> {
-    let len: usize = kani::any();
-    kani::assume(len <= MAX_STEPS);
-    let mut out = Vec::new();
-    for _ in 0..MAX_STEPS {
-        if out.len() < len {
-            out.push(if kani::any() { Some(any_key()) } else { None });
-        }
-    }
-    out
-}
-
-fn as_path(keys: &[Option<Vec<u8>>]) -> Vec<Seg<'_>> {
-    keys.iter()
-        .map(|key| match key {
-            Some(key) => Seg::Key(key),
-            None => Seg::Index,
-        })
-        .collect()
-}
-
-/// The specification of one step: a literal covers exactly that key, `*`
-/// covers any key, a typed key covers a key of one letter, digit, `_` or `-`
-/// (identifier of length 1), and `[]` covers any sequence element.
-fn spec_step(pat: &Pat, step: &Option<Vec<u8>>) -> bool {
-    match (pat, step) {
-        (Pat::Literal(literal), Some(key)) => literal == key,
-        (Pat::AnyKey, Some(_)) => true,
-        (Pat::TypedKey(_), Some(key)) => {
-            key.len() == 1 && (key[0].is_ascii_alphanumeric() || key[0] == b'_' || key[0] == b'-')
-        }
-        (Pat::AnyIndex, None) => true,
-        _ => false,
+    fn get(&self) -> &[u8] {
+        &self.kinds[..self.len]
     }
 }
 
-fn spec_matches(pattern: &[Pat], path: &[Option<Vec<u8>>]) -> bool {
-    if pattern.len() != path.len() {
-        return false;
-    }
+#[kani::proof]
+#[kani::unwind(6)]
+fn a_pattern_matches_only_paths_of_its_length_whose_every_step_matches() {
+    let table: [[bool; KINDS]; KINDS] = kani::any();
+    let step = |pat: &u8, seg: &u8| table[*pat as usize][*seg as usize];
+    let pattern = Steps::any();
+    let path = Steps::any();
+    let matched = steps_match(pattern.get(), path.get(), step);
+
+    let mut spec = pattern.len == path.len;
     let mut i = 0;
-    while i < pattern.len() {
-        if !spec_step(&pattern[i], &path[i]) {
-            return false;
-        }
+    while spec && i < pattern.len {
+        spec = step(&pattern.kinds[i], &path.kinds[i]);
         i += 1;
     }
-    true
-}
-
-#[kani::proof]
-#[kani::unwind(4)]
-fn patterns_match_exactly_the_paths_they_cover() {
-    let pattern = any_pattern();
-    let keys = any_keys();
-    let matched = pattern_matches(&pattern, &as_path(&keys));
-    assert_eq!(matched, spec_matches(&pattern, &keys));
-    if matched {
-        // No prefix confusion: same number of steps.
-        assert_eq!(pattern.len(), keys.len());
-        // No wildcard confusion: every literal step is that exact key, and
-        // keys and sequence elements are never mixed up.
-        for (pat, key) in pattern.iter().zip(keys.iter()) {
-            match pat {
-                Pat::Literal(literal) => assert!(key.as_ref() == Some(literal)),
-                Pat::AnyIndex => assert!(key.is_none()),
-                Pat::AnyKey | Pat::TypedKey(_) => assert!(key.is_some()),
-            }
-        }
-    }
-    kani::cover!(matched && pattern.iter().any(|pat| *pat == Pat::AnyKey), "wildcard match");
-    kani::cover!(matched && pattern.iter().any(|pat| matches!(pat, Pat::TypedKey(_))), "typed key match");
+    assert_eq!(matched, spec);
+    kani::cover!(matched && pattern.len == N, "a full-length match");
     kani::cover!(
-        !matched
-            && pattern.len() > keys.len()
-            && spec_matches(&pattern[..keys.len()], &keys),
-        "a longer pattern whose prefix matches is refused"
+        !matched && pattern.len < path.len && steps_match(pattern.get(), &path.get()[..pattern.len], step),
+        "a pattern matching only a prefix of the path is refused"
     );
     kani::cover!(
-        !matched && pattern.len() < keys.len() && spec_matches(&pattern, &keys[..pattern.len()]),
-        "a shorter pattern that matches a prefix is refused"
+        !matched && pattern.len > path.len && steps_match(&pattern.get()[..path.len], path.get(), step),
+        "a path matching only a prefix of the pattern is refused"
     );
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
-fn keys_are_named_only_by_a_literal_or_typed_step() {
-    let pattern = any_pattern();
-    let parent = any_keys();
-    let key = any_key();
-    let named = names_key(&pattern, &as_path(&parent), &key);
-    let spec = pattern.len() > parent.len()
-        && spec_matches(&pattern[..parent.len()], &parent)
-        && match &pattern[parent.len()] {
-            Pat::Literal(literal) => *literal == key,
-            typed @ Pat::TypedKey(_) => spec_step(typed, &Some(key.clone())),
-            Pat::AnyKey | Pat::AnyIndex => false,
-        };
+#[kani::unwind(6)]
+fn a_key_is_named_only_after_a_matching_prefix_by_the_next_step() {
+    let table: [[bool; KINDS]; KINDS] = kani::any();
+    let names: [bool; KINDS] = kani::any();
+    let step = |pat: &u8, seg: &u8| table[*pat as usize][*seg as usize];
+    let pattern = Steps::any();
+    let parent = Steps::any();
+    let named = names_with(pattern.get(), parent.get(), step, |next: &u8| names[*next as usize]);
+
+    let spec = pattern.len > parent.len
+        && steps_match(&pattern.get()[..parent.len], parent.get(), step)
+        && names[pattern.kinds[parent.len] as usize];
     assert_eq!(named, spec);
-    kani::cover!(named && matches!(pattern[parent.len()], Pat::Literal(_)), "named literally");
-    kani::cover!(named && matches!(pattern[parent.len()], Pat::TypedKey(_)), "named by type");
+    kani::cover!(named && parent.len == N - 1, "named at depth three");
     kani::cover!(
-        !named && pattern.len() > parent.len() && pattern[parent.len()] == Pat::AnyKey,
-        "a plain wildcard never names a key"
+        !named && pattern.len == parent.len && steps_match(pattern.get(), parent.get(), step),
+        "a pattern that ends at the parent names nothing"
     );
 }

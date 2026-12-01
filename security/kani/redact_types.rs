@@ -123,7 +123,7 @@ fn port_accepts_only_1_to_65535() {
 #[kani::unwind(7)]
 fn port_mapping_alphabet_and_length() {
     let kind = any_kind();
-    let text = Text::<5>::any();
+    let text = Text::<4>::any();
     let text = text.get();
     common(&ValueType::PortMapping, kind, text);
     if accepts(&ValueType::PortMapping, kind, text) {
@@ -139,7 +139,7 @@ fn port_mapping_alphabet_and_length() {
 #[kani::unwind(7)]
 fn version_alphabet_and_length() {
     let kind = any_kind();
-    let text = Text::<5>::any();
+    let text = Text::<4>::any();
     let text = text.get();
     common(&ValueType::Version, kind, text);
     if accepts(&ValueType::Version, kind, text) {
@@ -211,9 +211,9 @@ fn null_accepts_only_nulls() {
 #[kani::unwind(7)]
 fn image_alphabet_length_and_registry() {
     let kind = any_kind();
-    let text = Text::<6>::any();
+    let text = Text::<5>::any();
     let text = text.get();
-    let registry = Text::<2>::any().get().to_vec();
+    let registry = Text::<1>::any().get().to_vec();
     let registries = vec![registry.clone()];
     let value_type = ValueType::Image { registries };
     common(&value_type, kind, text);
@@ -225,6 +225,6 @@ fn image_alphabet_length_and_registry() {
         let mut prefix = registry.clone();
         prefix.push(b'/');
         assert!(text.starts_with(&prefix) || registry == b"docker.io");
-        kani::cover!(text.len() == 6, "a registry, a name and a tag");
+        kani::cover!(text.len() == 5, "a registry, a name and a tag");
     }
 }

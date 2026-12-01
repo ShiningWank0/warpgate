@@ -1,10 +1,10 @@
 [package]
 name = "warpgate-redact"
 version = "0.31.0"
+description = "Publishes allow-list redacted copies of configuration files for read-only agents"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-description = "Publishes allow-list redacted copies of configuration files for read-only agents"
 
 [[bin]]
 name = "warpgate-redact"

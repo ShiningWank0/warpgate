@@ -68,11 +68,14 @@ For every byte published in the output directory:
    withdraws every source. Every run republishes or removes every file, so
    nothing published under an earlier dictionary or key survives a run.
 
-Items 1 to 3 are proved with Kani for bounded inputs (see
-[`security/README.md`](../security/README.md)); the parsers, emitters and
-file handling are covered by tests, including a property test that plants
-secrets in values, keys, comments, anchors, escapes and the allow-list
-itself in every format.
+How each item is checked is listed in
+[`security/README.md`](../security/README.md): Kani proves, for bounded
+inputs, the decision combination behind item 1 (default deny), the
+path-matching rules and the built-in types. The string matching and the final
+gate of items 2 and 3 are checked exhaustively for all short inputs over a
+small alphabet, and the parsers, emitters and file
+handling by tests, including a property test that plants secrets in values,
+keys, comments, anchors, escapes and the allow-list itself in every format.
 
 ## What is not guaranteed
 
