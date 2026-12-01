@@ -1,10 +1,10 @@
 [package]
 name = "warpgate-agent"
 version = "0.31.0"
+description = "Command-line client for Warpgate agent accounts"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-description = "Command-line client for Warpgate agent accounts"
 
 [dependencies]
 clap = { version = "4.0", default-features = false, features = [

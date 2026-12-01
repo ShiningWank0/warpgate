@@ -170,9 +170,10 @@ pub fn is_valid_agent_username(name: &str) -> bool {
         return false;
     };
     let bytes = rest.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 58
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+    bytes.len() <= 58
+        && bytes
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
@@ -181,9 +182,9 @@ pub fn is_valid_agent_username(name: &str) -> bool {
 /// Usernames with the agent prefix are reserved for agents, compared
 /// case-insensitively like all usernames.
 pub fn is_reserved_for_agents(name: &str) -> bool {
-    name.len() >= AGENT_USERNAME_PREFIX.len()
-        && name.as_bytes()[..AGENT_USERNAME_PREFIX.len()]
-            .eq_ignore_ascii_case(AGENT_USERNAME_PREFIX.as_bytes())
+    name.as_bytes()
+        .get(..AGENT_USERNAME_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(AGENT_USERNAME_PREFIX.as_bytes()))
 }
 
 #[cfg(test)]
