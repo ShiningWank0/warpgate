@@ -151,6 +151,16 @@ pub async fn create_ticket_request(
         None => max_duration,
     };
 
+    // Refused here rather than when the ticket is minted: a lifetime past the
+    // last representable time cannot be issued as asked
+    let created = OffsetDateTime::now_utc();
+    let expiry = effective_duration
+        .map(|duration| ticket_expiry(created, duration))
+        .transpose()
+        .map_err(|_| {
+            CreateTicketRequestError::InvalidInput("Ticket duration is out of range".into())
+        })?;
+
     // Uses are always admin-controlled (target-level or global policy), not user-specified
     let effective_uses = target.ticket_max_uses.or(policy.ticket_max_uses);
 
@@ -181,7 +191,8 @@ pub async fn create_ticket_request(
             &txn,
             params.user_id,
             target.id,
-            effective_duration,
+            created,
+            expiry,
             effective_uses,
             &params.description,
         )
@@ -279,24 +290,39 @@ fn audit_self_service_ticket(ticket_id: Uuid, user_id: UserId, username: String,
     .emit();
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DurationOutOfRange;
+
+/// The expiry of a ticket created at `created` that lives `duration_seconds`.
+/// Exact or refused: a lifetime that cannot be represented is never wrapped
+/// or saturated into a different one, and nothing here panics
+pub(crate) fn ticket_expiry(
+    created: OffsetDateTime,
+    duration_seconds: i64,
+) -> Result<OffsetDateTime, DurationOutOfRange> {
+    created
+        .checked_add(Duration::seconds(duration_seconds))
+        .ok_or(DurationOutOfRange)
+}
+
 async fn insert_self_service_ticket(
     db_conn: &impl ConnectionTrait,
     user_id: UserId,
     target_id: TargetId,
-    duration_seconds: Option<i64>,
+    created: OffsetDateTime,
+    expiry: Option<OffsetDateTime>,
     uses: Option<i16>,
     description: &str,
 ) -> Result<(Uuid, Secret<String>), WarpgateError> {
     let secret = generate_ticket_secret();
     let ticket_id = Uuid::new_v4();
-    let expiry = duration_seconds.map(|d| OffsetDateTime::now_utc() + Duration::seconds(d));
 
     let ticket = Ticket::ActiveModel {
         id: Set(ticket_id),
         secret_hash: Set(hash_secret(secret.expose_secret())),
         user_id: Set(user_id),
         target_id: Set(target_id),
-        created: Set(OffsetDateTime::now_utc()),
+        created: Set(created),
         expiry: Set(expiry),
         uses_left: Set(uses),
         description: Set(description.to_string()),
@@ -414,6 +440,14 @@ pub async fn activate_ticket_request(
         (None, max) => max,
     };
 
+    let created = OffsetDateTime::now_utc();
+    let expiry = effective_duration
+        .map(|duration| ticket_expiry(created, duration))
+        .transpose()
+        .map_err(|_| {
+            WarpgateError::InconsistentState("The ticket lifetime is out of range".into())
+        })?;
+
     let max_uses = target.ticket_max_uses.or(policy.ticket_max_uses);
 
     // Looked up before minting, so a failure here cannot leave a ticket the user never receives.
@@ -429,7 +463,8 @@ pub async fn activate_ticket_request(
         &txn,
         request.user_id,
         request.target_id,
-        effective_duration,
+        created,
+        expiry,
         max_uses,
         &request.description,
     )

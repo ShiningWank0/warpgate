@@ -103,13 +103,16 @@ impl Api {
         let user_model = &ctx.user;
 
         let parameters = ctx.parameters().await?;
-        if let Some(max_seconds) = parameters.max_api_token_duration_seconds {
-            let max_expiry = OffsetDateTime::now_utc() + Duration::seconds(max_seconds);
-            if body.expiry > max_expiry {
-                return Ok(CreateApiTokenResponse::BadRequest(bad_request(format!(
-                    "Token expiry exceeds maximum allowed duration of {max_seconds} seconds"
-                ))));
-            }
+        // A maximum reaching past the last representable time allows every
+        // expiry the request can carry
+        if let Some(max_seconds) = parameters.max_api_token_duration_seconds
+            && let Some(max_expiry) =
+                OffsetDateTime::now_utc().checked_add(Duration::seconds(max_seconds))
+            && body.expiry > max_expiry
+        {
+            return Ok(CreateApiTokenResponse::BadRequest(bad_request(format!(
+                "Token expiry exceeds maximum allowed duration of {max_seconds} seconds"
+            ))));
         }
 
         let secret = generate_ticket_secret();
