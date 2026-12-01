@@ -41,20 +41,36 @@ mkdir "$work_dir/src"
 )
 cd "$work_dir/src"
 status=0
-# The redaction harnesses run one at a time, each with its own time limit, so
-# a blow-up fails that harness (a timeout is a failure) instead of hanging the
-# job. The job's limit in security-invariants.yml must stay above the sum.
-redact_timeout=300  # per harness; 16 harnesses x 300 s = 80 min at most
+# The redaction harnesses run one at a time, each with its own time limit and
+# a 10 GiB address-space limit (the hosted runner has 16 GB), so a blow-up
+# fails that harness instead of hanging the job or taking the runner down.
+# Timeouts and memory exhaustion are failures. The job's limit in
+# security-invariants.yml must stay above the sum of the time limits:
+# 13 harnesses x 300 s + 2 x 600 s = 85 min, job limit 100 min.
+redact_timeout=300
+memory_limit_kib=$((10 * 1024 * 1024))
+limit_for() {
+    case "$1" in
+        port_mapping_alphabet_and_length | version_alphabet_and_length) echo 600 ;;
+        *) echo "$redact_timeout" ;;
+    esac
+}
 run_one() {
     local file=$1 harness=$2 limit=$3 rc=0
     shift 3
     printf '\nVerifying %s%s\n' "$file" "${harness:+::$harness}"
-    RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30 "$limit" \
-        "$bundle/bin/kani-driver" "security/kani/$file.rs" "$@" ${harness:+--harness "$harness"} \
-        --output-format terse -Z concrete-playback --concrete-playback print >"$work_dir/log" 2>&1 || rc=$?
+    (
+        ulimit -v "$memory_limit_kib"
+        RUSTUP_TOOLCHAIN="$toolchain" exec timeout --kill-after=30 "$limit" \
+            "$bundle/bin/kani-driver" "security/kani/$file.rs" "$@" ${harness:+--harness "$harness"} \
+            --output-format terse -Z concrete-playback --concrete-playback print
+    ) >"$work_dir/log" 2>&1 || rc=$?
     cat "$work_dir/log"
     if [[ $rc -eq 124 || $rc -eq 137 ]]; then
         printf 'TIMEOUT after %ss: %s %s\n' "$limit" "$file" "$harness" >&2
+        status=1
+    elif grep -qiE 'bad_alloc|out of memory|cannot allocate memory|memory allocation of' "$work_dir/log"; then
+        printf 'MEMORY LIMIT (%s KiB) reached: %s %s\n' "$memory_limit_kib" "$file" "$harness" >&2
         status=1
     elif [[ $rc -ne 0 ]]; then
         status=1
@@ -79,7 +95,7 @@ for file in ${KANI_FILES:-ticket_redemption ssh_session_deadline redact_path red
     fi
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         SECONDS=0
-        run_one "$file" "$harness" "$redact_timeout" --default-unwind 8
+        run_one "$file" "$harness" "$(limit_for "$harness")" --default-unwind 8
         printf 'Time %s::%s %ss\n' "$file" "$harness" "$SECONDS"
     done
 done

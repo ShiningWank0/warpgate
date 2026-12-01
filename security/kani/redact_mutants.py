@@ -87,7 +87,7 @@ MUTANTS = {
         "kani", "redact_types duration_alphabet_and_length"),
     "image-any-registry": (CORE + "types.rs",
         "if !registries", "if false && !registries",
-        "kani", "redact_types image_alphabet_length_and_registry"),
+        "test", "image_references_stay_in_alphabet_length_and_registry"),
 }
 
 

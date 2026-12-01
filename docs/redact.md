@@ -71,7 +71,8 @@ For every byte published in the output directory:
 How each item is checked is listed in
 [`security/README.md`](../security/README.md): Kani proves, for bounded
 inputs, the decision combination behind item 1 (default deny), the
-path-matching rules and the built-in types. The string matching and the final
+path-matching rules and the built-in types except image references, which
+are checked by an exhaustive test. The string matching and the final
 gate of items 2 and 3 are checked exhaustively for all short inputs over a
 small alphabet, and the parsers, emitters and file
 handling by tests, including a property test that plants secrets in values,

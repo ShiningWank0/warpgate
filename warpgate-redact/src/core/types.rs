@@ -388,6 +388,7 @@ fn is_duration(text: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::items_after_statements)]
 mod tests {
     use super::*;
 
@@ -428,6 +429,115 @@ mod tests {
             "65535-65535:65535-65535/sctp0000"
         ));
         assert!(ok(&ValueType::PortMapping, "65535-65535:65535-65535/sctp"));
+    }
+
+    /// The image reference type (not model checked: its parser was too large
+    /// for a CI runner). Every accepted string stays within the stated
+    /// alphabet and length and names a listed registry, or names none while
+    /// `docker.io` is listed.
+    fn check_image(text: &[u8], registries: &[Vec<u8>]) -> bool {
+        let value_type = ValueType::Image {
+            registries: registries.to_vec(),
+        };
+        if !accepts(&value_type, ScalarKind::Str, text) {
+            return false;
+        }
+        assert!(!text.is_empty() && text.len() <= MAX_IMAGE_LEN, "{text:?}");
+        assert!(
+            text.iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._/:@-".contains(byte)),
+            "{text:?}"
+        );
+        let names_listed = registries.iter().any(|registry| {
+            let mut prefix = registry.clone();
+            prefix.push(b'/');
+            text.starts_with(&prefix)
+        });
+        let first = text.split(|byte| *byte == b'/').next().unwrap_or_default();
+        let names_none = !text.contains(&b'/')
+            || !(first.contains(&b'.') || first.contains(&b':') || first == b"localhost");
+        assert!(
+            names_listed
+                || (names_none && registries.iter().any(|registry| registry == b"docker.io")),
+            "{text:?} with {registries:?}"
+        );
+        true
+    }
+
+    #[test]
+    fn image_references_stay_in_alphabet_length_and_registry() {
+        const ALPHABET: &[u8] = b"a1/:@.-_A";
+        let listings = [
+            vec![b"a".to_vec()],
+            vec![b"a.b".to_vec()],
+            vec![b"docker.io".to_vec()],
+        ];
+        // Every string of up to six bytes over a small alphabet.
+        let mut layer = vec![Vec::new()];
+        let mut accepted = 0;
+        for _ in 0..6 {
+            let mut next = Vec::with_capacity(layer.len() * ALPHABET.len());
+            for prefix in &layer {
+                for &byte in ALPHABET {
+                    let mut text: Vec<u8> = prefix.clone();
+                    text.push(byte);
+                    for registries in &listings {
+                        accepted += usize::from(check_image(&text, registries));
+                    }
+                    next.push(text);
+                }
+            }
+            layer = next;
+        }
+        assert!(accepted > 1000, "{accepted}");
+        // Random strings: arbitrary bytes, and pieces of real references.
+        const PIECES: &[&[u8]] = &[
+            b"docker.io",
+            b"ghcr.io",
+            b"localhost",
+            b"a.b",
+            b":5000",
+            b"/",
+            b":",
+            b"@",
+            b"sha256:",
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            b"app",
+            b"v1.2",
+            b"..",
+            b"-",
+            b"_",
+            b"A",
+            b"\xff",
+            b" ",
+            b"\n",
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let listings = [
+            vec![b"docker.io".to_vec(), b"ghcr.io".to_vec()],
+            vec![b"localhost:5000".to_vec()],
+        ];
+        let mut accepted = 0;
+        for _ in 0..300_000 {
+            let mut text = Vec::new();
+            for _ in 0..next(8) {
+                if next(4) == 0 {
+                    text.push(u8::try_from(next(256)).unwrap_or(0));
+                } else {
+                    text.extend_from_slice(PIECES[next(PIECES.len())]);
+                }
+            }
+            for registries in &listings {
+                accepted += usize::from(check_image(&text, registries));
+            }
+        }
+        assert!(accepted > 100, "{accepted}");
     }
 
     #[test]

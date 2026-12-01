@@ -1,5 +1,8 @@
 // Property 4: each built-in type accepts only strings within its stated
-// alphabet and length.
+// alphabet and length. The image reference type is checked by an exhaustive
+// test instead (warpgate-redact/src/core/types.rs): its parser was too large
+// for a CI runner even at five bytes (the runner stopped after about two
+// minutes).
 #[path = "../../warpgate-redact/src/core/types.rs"]
 mod types;
 
@@ -205,26 +208,4 @@ fn null_accepts_only_nulls() {
     let accepted = accepts(&ValueType::Null, kind, text);
     assert_eq!(accepted, kind == ScalarKind::Null);
     kani::cover!(accepted, "accepted");
-}
-
-#[kani::proof]
-#[kani::unwind(7)]
-fn image_alphabet_length_and_registry() {
-    let kind = any_kind();
-    let text = Text::<5>::any();
-    let text = text.get();
-    let registry = Text::<1>::any().get().to_vec();
-    let registries = vec![registry.clone()];
-    let value_type = ValueType::Image { registries };
-    common(&value_type, kind, text);
-    if accepts(&value_type, kind, text) {
-        assert!(text.len() >= 1 && text.len() <= 255);
-        assert!(all(text, |byte| digit(byte) || letter(byte) || b"._/:@-".contains(&byte)));
-        // Either the reference names the listed registry, or it names none
-        // and docker.io is the listed registry (never true within the bound).
-        let mut prefix = registry.clone();
-        prefix.push(b'/');
-        assert!(text.starts_with(&prefix) || registry == b"docker.io");
-        kani::cover!(text.len() == 5, "a registry, a name and a tag");
-    }
 }
