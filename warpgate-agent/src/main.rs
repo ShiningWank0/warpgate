@@ -1,0 +1,601 @@
+//! `warpgate-agent`: the command-line client for Warpgate agent accounts.
+//!
+//! An agent can identify itself, list the targets it may request, file a
+//! time-boxed request with a reason, wait for a human's decision, activate an
+//! approved request and run one command over SSH with the resulting ticket.
+//! See docs/agent-accounts.md.
+
+mod api;
+mod config;
+mod error;
+mod secret;
+mod ssh;
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::api::{Client, TicketRequest};
+use crate::error::{AgentError, ErrorKind, Result};
+
+const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const FIRST_POLL: Duration = Duration::from_secs(2);
+const MAX_POLL: Duration = Duration::from_secs(30);
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "warpgate-agent",
+    version,
+    about = "Request and use time-boxed access through a Warpgate gateway as an agent account",
+    after_help = "Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
+                  KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
+                  The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
+                  never from the command line."
+)]
+struct Cli {
+    /// Machine-readable output: one JSON object with a stable shape
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// KEY=VALUE configuration file (not for the credential)
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Show which agent the configured credential belongs to
+    Whoami,
+    /// List the targets this agent may request
+    Targets,
+    /// List this agent's recent requests
+    Requests,
+    /// Ask for time-boxed access to a target
+    Request {
+        target: String,
+        /// How long the ticket should last, e.g. 10m, 1h
+        #[arg(long, value_parser = parse_duration)]
+        duration: Duration,
+        /// Why the access is needed; shown to the human who approves
+        #[arg(long)]
+        reason: String,
+    },
+    /// Show the status of a request
+    Status { request: String },
+    /// Wait until a human approves or denies a request
+    Wait {
+        request: String,
+        /// Give up after this long
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        timeout: Duration,
+    },
+    /// Turn an approved request into a ticket and store its secret in a new file
+    Activate {
+        request: String,
+        /// New file (created with mode 0600) for the ticket secret; `-` prints only the secret to stdout
+        #[arg(long, value_name = "PATH")]
+        secret_file: PathBuf,
+    },
+    /// Request, wait, activate, and run one command on an SSH target
+    Ssh {
+        target: String,
+        /// How long the ticket should last
+        #[arg(long, value_parser = parse_duration, default_value = "10m")]
+        duration: Duration,
+        /// Why the access is needed (required unless --request is given)
+        #[arg(long, required_unless_present = "request")]
+        reason: Option<String>,
+        /// Use this approved request instead of filing a new one
+        #[arg(long)]
+        request: Option<String>,
+        /// How long to wait for a human's approval
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        timeout: Duration,
+        /// The command to run on the target
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+}
+
+fn parse_duration(text: &str) -> std::result::Result<Duration, String> {
+    let duration = humantime::parse_duration(text).map_err(|e| e.to_string())?;
+    if duration.is_zero() {
+        return Err("must be longer than zero".into());
+    }
+    if duration > MAX_DURATION {
+        return Err("must be at most 7 days".into());
+    }
+    Ok(duration)
+}
+
+/// Prints a result. JSON goes to `stdout` except for `ssh`, whose stdout
+/// belongs to the remote command.
+struct Output {
+    json: bool,
+    json_to_stderr: bool,
+}
+
+impl Output {
+    fn success(&self, data: &impl Serialize, human: impl FnOnce() -> String) {
+        if self.json {
+            self.emit_json(&json!({"ok": true, "data": data}));
+        } else {
+            let text = human();
+            if !text.is_empty() {
+                println!("{text}");
+            }
+        }
+    }
+
+    fn failure(&self, error: &AgentError) {
+        if self.json {
+            self.emit_json(&json!({"ok": false, "error": error}));
+        } else {
+            eprintln!("error: {error}");
+        }
+    }
+
+    fn emit_json(&self, value: &serde_json::Value) {
+        let text = value.to_string();
+        if self.json_to_stderr {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    }
+
+    /// Progress for humans; silent in JSON mode.
+    fn progress(&self, text: &str) {
+        if !self.json {
+            eprintln!("{text}");
+        }
+    }
+}
+
+fn describe(request: &TicketRequest) -> String {
+    let mut text = format!(
+        "request {} for {}: {}",
+        request.id, request.target, request.status
+    );
+    if let Some(reason) = &request.deny_reason {
+        text.push_str(&format!(" ({reason})"));
+    }
+    text
+}
+
+fn pending_hint(id: &str) -> String {
+    format!(
+        "a human must approve request {id} in the Warpgate admin UI; run `warpgate-agent wait {id}` to keep waiting"
+    )
+}
+
+/// What a request's status means for the caller.
+fn settled(request: &TicketRequest) -> Option<Result<()>> {
+    match request.status.as_str() {
+        "pending" => None,
+        "approved" => Some(Ok(())),
+        "activated" => Some(Err(AgentError::new(
+            ErrorKind::Expired,
+            format!("request {} was already activated", request.id),
+        )
+        .hint("file a new request")
+        .request(&request.id))),
+        "denied" => Some(Err(AgentError::new(
+            ErrorKind::Denied,
+            format!(
+                "request {} was denied{}",
+                request.id,
+                request
+                    .deny_reason
+                    .as_deref()
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default()
+            ),
+        )
+        .hint("do not retry the same request; ask the approver or file a different one")
+        .request(&request.id))),
+        other => Some(Err(AgentError::new(
+            ErrorKind::Server,
+            format!("request {} has an unknown status {other:?}", request.id),
+        ))),
+    }
+}
+
+/// Polls with exponential backoff (2 s to 30 s) until the request is decided.
+/// Transient network errors are retried until the deadline.
+async fn wait_for_decision(
+    client: &Client,
+    id: &str,
+    timeout: Duration,
+    out: &Output,
+) -> Result<TicketRequest> {
+    let deadline = Instant::now() + timeout;
+    let mut delay = FIRST_POLL;
+    let mut announced = false;
+    loop {
+        match client.request(id).await {
+            Ok(request) => match settled(&request) {
+                Some(Ok(())) => return Ok(request),
+                Some(Err(error)) => return Err(error),
+                None if !announced => {
+                    out.progress(&format!(
+                        "pending approval: {}; waiting up to {}",
+                        pending_hint(id),
+                        humantime::format_duration(timeout)
+                    ));
+                    announced = true;
+                }
+                None => {}
+            },
+            Err(error) if error.kind == ErrorKind::Network => {
+                out.progress(&format!("gateway unreachable, retrying: {}", error.message));
+            }
+            Err(error) => return Err(error),
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(AgentError::new(
+                ErrorKind::Timeout,
+                format!(
+                    "request {id} is still pending after {}",
+                    humantime::format_duration(timeout)
+                ),
+            )
+            .hint(pending_hint(id))
+            .request(id));
+        }
+        tokio::time::sleep(delay.min(deadline - now)).await;
+        delay = (delay * 3 / 2).min(MAX_POLL);
+    }
+}
+
+fn write_secret_file(path: &PathBuf, secret: &secret::Secret) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| {
+            AgentError::config(format!("cannot create {}: {e}", path.display()))
+                .hint("choose a path that does not exist yet")
+        })?;
+    file.write_all(secret.expose().as_bytes())
+        .map_err(|e| AgentError::config(format!("cannot write {}: {e}", path.display())))
+}
+
+async fn run(cli: Cli, out: &Output) -> Result<u8> {
+    let env = config::environment();
+    let settings = config::load_settings(cli.config.as_deref(), &env)?;
+    let config = config::build(&settings)?;
+    let client = Client::new(&config)?;
+
+    match cli.command {
+        Command::Whoami => {
+            let identity = client.whoami().await?;
+            let fingerprints: Vec<String> = config
+                .ssh_host_keys
+                .iter()
+                .map(ssh::HostKey::fingerprint)
+                .collect();
+            out.success(
+                &json!({"agent": identity, "gateway_ssh_host_key_fingerprints": fingerprints}),
+                || {
+                    let mut text = format!(
+                        "{} ({})\ncredential {} expires {}",
+                        identity.username,
+                        identity.id,
+                        identity.credential.label,
+                        identity.credential.expires_at
+                    );
+                    for fp in &fingerprints {
+                        text.push_str(&format!("\npinned gateway host key {fp}"));
+                    }
+                    text
+                },
+            );
+        }
+        Command::Targets => {
+            let targets = client.targets().await?;
+            out.success(&targets, || {
+                if targets.is_empty() {
+                    return "no targets: ask an administrator to give this agent an access role"
+                        .into();
+                }
+                targets
+                    .iter()
+                    .map(|t| {
+                        format!(
+                            "{}\t{}\t{}\t{}",
+                            t.name,
+                            t.kind,
+                            t.max_duration_seconds
+                                .map_or_else(|| "no limit".into(), |s| format!("max {s}s")),
+                            if t.requires_approval {
+                                "human approval"
+                            } else {
+                                "auto-approved"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        Command::Requests => {
+            let requests = client.requests().await?;
+            out.success(&requests, || {
+                requests.iter().map(describe).collect::<Vec<_>>().join("\n")
+            });
+        }
+        Command::Request {
+            target,
+            duration,
+            reason,
+        } => {
+            let request = client.create_request(&target, duration, &reason).await?;
+            out.success(&request, || {
+                let mut text = describe(&request);
+                if request.status == "pending" {
+                    text.push_str(&format!("\nnext: {}", pending_hint(&request.id)));
+                } else if request.status == "approved" {
+                    text.push_str(&format!(
+                        "\nnext: warpgate-agent ssh {} --request {} -- <command>",
+                        request.target, request.id
+                    ));
+                }
+                text
+            });
+        }
+        Command::Status { request } => {
+            let request = client.request(&request).await?;
+            out.success(&request, || describe(&request));
+        }
+        Command::Wait { request, timeout } => {
+            let request = wait_for_decision(&client, &request, timeout, out).await?;
+            out.success(&request, || describe(&request));
+        }
+        Command::Activate {
+            request,
+            secret_file,
+        } => {
+            let ticket = client.activate(&request).await?;
+            let to_stdout = secret_file.as_os_str() == "-";
+            if to_stdout {
+                // Explicitly asked for: the secret and nothing else.
+                print!("{}", ticket.secret.expose());
+                return Ok(0);
+            }
+            write_secret_file(&secret_file, &ticket.secret)?;
+            out.success(
+                &json!({
+                    "request": ticket.request,
+                    "target_kind": ticket.target_kind,
+                    "expires_at": ticket.expires_at,
+                    "uses_left": ticket.uses_left,
+                    "secret_file": secret_file,
+                }),
+                || {
+                    format!(
+                        "ticket for {} written to {} (expires {}, uses left {})",
+                        ticket.request.target,
+                        secret_file.display(),
+                        ticket.expires_at.as_deref().unwrap_or("never"),
+                        ticket
+                            .uses_left
+                            .map_or_else(|| "unlimited".into(), |u| u.to_string())
+                    )
+                },
+            );
+        }
+        Command::Ssh {
+            target,
+            duration,
+            reason,
+            request,
+            timeout,
+            command,
+        } => {
+            if config.ssh_host_keys.is_empty() {
+                return Err(AgentError::config("the gateway SSH host key is not configured").hint(
+                    "set WARPGATE_AGENT_SSH_HOST_KEY to the gateway's public host key (Warpgate admin UI → SSH keys)",
+                ));
+            }
+            let request = match request {
+                Some(id) => client.request(&id).await?,
+                None => {
+                    let reason = reason.unwrap_or_default();
+                    client.create_request(&target, duration, &reason).await?
+                }
+            };
+            if request.target != target {
+                return Err(AgentError::new(
+                    ErrorKind::NotAllowed,
+                    format!(
+                        "request {} is for {}, not {target}",
+                        request.id, request.target
+                    ),
+                ));
+            }
+            let request = match settled(&request) {
+                Some(Ok(())) => request,
+                Some(Err(error)) => return Err(error),
+                None => wait_for_decision(&client, &request.id, timeout, out).await?,
+            };
+            let ticket = client.activate(&request.id).await?;
+            if ticket.target_kind != "Ssh" {
+                return Err(AgentError::new(
+                    ErrorKind::NotAllowed,
+                    format!("{target} is not an SSH target"),
+                )
+                .request(&request.id));
+            }
+            let session = ssh::Session::prepare(
+                &config.ssh_host,
+                config.ssh_port,
+                &config.ssh_host_keys,
+                &ticket.secret,
+            )?;
+            drop(ticket.secret);
+            let status = ssh::run(ssh::command(&config.ssh_program, &session, &command)?)
+                .map_err(|e| e.request(&request.id))?;
+            drop(session);
+            if out.json {
+                out.emit_json(&json!({
+                    "ok": status == 0,
+                    "data": {
+                        "request": ticket.request,
+                        "remote_exit_status": status,
+                        "ticket_expires_at": ticket.expires_at,
+                    }
+                }));
+            }
+            return Ok(status);
+        }
+    }
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    if std::env::var_os(ssh::ASKPASS_ENV).is_some() {
+        return ssh::askpass_main();
+    }
+    let cli = Cli::parse();
+    let out = Output {
+        json: cli.json,
+        json_to_stderr: matches!(cli.command, Command::Ssh { .. }),
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            out.failure(&AgentError::config(format!("cannot start: {e}")));
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(run(cli, &out)) {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => {
+            out.failure(&error);
+            ExitCode::from(error.exit_code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    fn request(status: &str) -> TicketRequest {
+        TicketRequest {
+            id: "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b".into(),
+            target: "db".into(),
+            status: status.into(),
+            duration_seconds: Some(600),
+            reason: "r".into(),
+            created: "c".into(),
+            resolved_at: None,
+            deny_reason: Some("no".into()),
+        }
+    }
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("10m"), Ok(Duration::from_secs(600)));
+        assert_eq!(parse_duration("1h 30m"), Ok(Duration::from_secs(5400)));
+        assert!(parse_duration("0s").is_err());
+        assert!(parse_duration("8d").is_err());
+        assert!(parse_duration("ten minutes").is_err());
+    }
+
+    #[test]
+    fn parsing() {
+        let cli = Cli::try_parse_from([
+            "warpgate-agent",
+            "--json",
+            "ssh",
+            "db",
+            "--reason",
+            "check disk",
+            "--",
+            "df",
+            "-h",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Command::Ssh {
+            command, duration, ..
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(command, ["df", "-h"]);
+        assert_eq!(duration, Duration::from_secs(600));
+
+        // A reason or an existing request is required, and a command.
+        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--", "df"]).is_err());
+        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--reason", "r"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "ssh",
+                "db",
+                "--request",
+                "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+                "--",
+                "df"
+            ])
+            .is_ok()
+        );
+        // No flag takes the credential.
+        assert!(Cli::try_parse_from(["warpgate-agent", "--token", "x", "whoami"]).is_err());
+        assert!(Cli::try_parse_from(["warpgate-agent", "activate", "x"]).is_err());
+    }
+
+    #[test]
+    fn decisions() {
+        assert!(settled(&request("pending")).is_none());
+        assert!(matches!(settled(&request("approved")), Some(Ok(()))));
+        let denied = settled(&request("denied")).unwrap().unwrap_err();
+        assert_eq!(denied.kind, ErrorKind::Denied);
+        assert!(denied.message.contains("no"));
+        assert_eq!(
+            settled(&request("activated")).unwrap().unwrap_err().kind,
+            ErrorKind::Expired
+        );
+        assert_eq!(
+            settled(&request("weird")).unwrap().unwrap_err().kind,
+            ErrorKind::Server
+        );
+    }
+
+    #[test]
+    fn secret_file_is_private_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ticket");
+        let secret = secret::Secret::new("abc".into());
+        write_secret_file(&path, &secret).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(write_secret_file(&path, &secret).is_err());
+    }
+}
