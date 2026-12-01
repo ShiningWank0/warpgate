@@ -53,6 +53,18 @@ impl From<sea_orm::DbErr> for CreateTicketRequestError {
     }
 }
 
+/// Whether a user may see a target among the requestable targets and request
+/// a ticket for it. Role holders always may. Everyone else only when the
+/// global setting shows all targets and the target is not limited to role
+/// holders. `ticket_requests_disabled` is checked separately.
+pub const fn may_request_ticket_for(
+    show_all_targets: bool,
+    role_holders_only: bool,
+    holds_role: bool,
+) -> bool {
+    holds_role || (show_all_targets && !role_holders_only)
+}
+
 pub async fn create_ticket_request(
     db: &sea_orm::DatabaseConnection,
     config_provider: &Arc<ConfigProviderEnum>,
@@ -84,7 +96,11 @@ pub async fn create_ticket_request(
         .await?;
 
     // Return generic "not found" to avoid revealing target existence to unauthorized users
-    if !policy.ticket_request_show_all_targets && !has_access {
+    if !may_request_ticket_for(
+        policy.ticket_request_show_all_targets,
+        target.ticket_requests_role_holders_only,
+        has_access,
+    ) {
         return Err(CreateTicketRequestError::InvalidInput(
             "Target not found".into(),
         ));

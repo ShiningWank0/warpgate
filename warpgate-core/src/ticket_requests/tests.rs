@@ -1,8 +1,10 @@
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel};
 use serde_json::json;
-use warpgate_db_entities::User;
+use warpgate_db_entities::{TargetRoleAssignment, User, UserRoleAssignment};
 
 use super::*;
+use crate::DatabaseConfigProvider;
+use crate::resources::roles::{self, RoleDataRequest};
 use crate::resources::tests::{db, target};
 use crate::resources::{Actor, targets};
 
@@ -97,4 +99,115 @@ async fn security_invariant_only_the_owner_can_activate_an_approved_temporary_re
     assert_eq!(approved.request.ticket_id, Some(ticket.id));
     assert_eq!(ticket.user_id, owner);
     assert_eq!(ticket.target_id, target.id);
+}
+
+#[test]
+fn only_role_holders_may_request_a_role_holders_only_target() {
+    for show_all in [false, true] {
+        assert!(may_request_ticket_for(show_all, true, true));
+        assert!(!may_request_ticket_for(show_all, true, false));
+        assert!(may_request_ticket_for(show_all, false, true));
+    }
+    // Without the per-target option, the global setting decides as before
+    assert!(may_request_ticket_for(true, false, false));
+    assert!(!may_request_ticket_for(false, false, false));
+}
+
+async fn enable_self_service(db: &DatabaseConnection, show_all_targets: bool) {
+    let mut parameters = Parameters::Entity::get(db)
+        .await
+        .unwrap()
+        .into_active_model();
+    parameters.ticket_self_service_enabled = Set(true);
+    parameters.ticket_request_show_all_targets = Set(show_all_targets);
+    parameters.ticket_auto_approve_existing_access = Set(false);
+    parameters.update(db).await.unwrap();
+}
+
+fn params(user_id: UserId, target_name: &str) -> CreateTicketRequestParams {
+    CreateTicketRequestParams {
+        user_id,
+        username: String::new(),
+        target_name: target_name.into(),
+        duration_seconds: Some(300),
+        permanent: false,
+        description: "maintenance".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_role_holders_only_target_refuses_requests_from_users_without_the_role() {
+    let db = db().await;
+    // The global setting would show every target to everyone
+    enable_self_service(&db, true).await;
+    let config_provider = Arc::new(DatabaseConfigProvider::new(&db).into());
+
+    let holder = requester(&db, "holder").await;
+    let outsider = requester(&db, "outsider").await;
+    let mut data = target("admin-tier", json!({"ssh": {"host": "test.invalid"}}));
+    data.ticket_requests_role_holders_only = true;
+    data.ticket_require_approval = true;
+    let admin_target = targets::create(&db, Actor::Admin, &data)
+        .await
+        .unwrap()
+        .skip_audit();
+    targets::create(
+        &db,
+        Actor::Admin,
+        &target("observe-tier", json!({"ssh": {"host": "test.invalid"}})),
+    )
+    .await
+    .unwrap()
+    .skip_audit();
+
+    let role = roles::create(
+        &db,
+        Actor::Admin,
+        &RoleDataRequest {
+            name: "admins".into(),
+            description: None,
+            is_default: Some(false),
+        },
+    )
+    .await
+    .unwrap()
+    .skip_audit();
+    TargetRoleAssignment::ActiveModel {
+        target_id: Set(admin_target.id),
+        role_id: Set(role.id),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    UserRoleAssignment::ActiveModel {
+        user_id: Set(holder),
+        role_id: Set(role.id),
+        granted_at: Set(None),
+        expires_at: Set(None),
+        revoked_at: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    // The refusal is the same as for a target that does not exist
+    let Err(CreateTicketRequestError::InvalidInput(message)) =
+        create_ticket_request(&db, &config_provider, params(outsider, "admin-tier")).await
+    else {
+        panic!("a user without the role must not be able to request the target");
+    };
+    assert_eq!(message, "Target not found");
+    assert_eq!(TicketRequest::Entity::find().count(&db).await.unwrap(), 0);
+
+    // Other targets stay requestable as the global setting says
+    create_ticket_request(&db, &config_provider, params(outsider, "observe-tier"))
+        .await
+        .unwrap();
+
+    // A role holder can request it, and it still needs approval
+    let result = create_ticket_request(&db, &config_provider, params(holder, "admin-tier"))
+        .await
+        .unwrap();
+    assert!(result.auto_approved_secret.is_none());
+    assert_eq!(result.request.status, TicketRequestStatus::Pending);
 }

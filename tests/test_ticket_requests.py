@@ -647,3 +647,69 @@ class TestTicketRequests:
                 assert result.json()["request"]["requested_duration_seconds"] == 300
         finally:
             _disable_self_service(url)
+
+    def test_role_holders_only_target_is_hidden_from_everyone_else(
+        self,
+        echo_server_port,
+        shared_wg: WarpgateProcess,
+    ):
+        """With all targets shown for requests, a target limited to role
+        holders is neither listed nor requestable for a user without its
+        role, and the refusal looks like a missing target."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            holder, target, _ = self._setup_user_and_target(api, echo_server_port)
+            outsider = api.create_user(
+                sdk.CreateUserRequest(username=f"user-{uuid4()}")
+            )
+            api.create_password_credential(
+                outsider.id, sdk.NewPasswordCredential(password="123")
+            )
+            api.update_target(
+                target.id,
+                sdk.TargetDataRequest(
+                    name=target.name,
+                    options=target.options,
+                    require_approval=False,
+                    ticket_requests_disabled=False,
+                    ticket_requests_role_holders_only=True,
+                    ticket_require_approval=True,
+                ),
+            )
+            api.update_parameters(
+                _default_params(
+                    ticket_self_service_enabled=True,
+                    ticket_request_show_all_targets=True,
+                )
+            )
+
+        try:
+            session = self._login(url, outsider.username)
+            listed = session.get(f"{url}/@warpgate/api/ticket-request-targets")
+            listed.raise_for_status()
+            assert target.name not in {item["name"] for item in listed.json()}
+            refused = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"target_name": target.name, "description": "root please"},
+            )
+            assert refused.status_code == 400
+            assert "Target not found" in refused.text
+
+            session = self._login(url, holder.username)
+            listed = session.get(f"{url}/@warpgate/api/ticket-request-targets")
+            listed.raise_for_status()
+            assert target.name in {item["name"] for item in listed.json()}
+            created = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"target_name": target.name, "description": "maintenance"},
+            )
+            assert created.status_code == 201
+            assert created.json()["request"]["status"] == "Pending"
+        finally:
+            with admin_client(url) as api:
+                api.update_parameters(
+                    _default_params(
+                        ticket_self_service_enabled=False,
+                        ticket_request_show_all_targets=False,
+                    )
+                )
