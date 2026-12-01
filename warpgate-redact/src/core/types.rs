@@ -388,7 +388,7 @@ fn is_duration(text: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::items_after_statements)]
+#[allow(clippy::indexing_slicing, clippy::items_after_statements, clippy::naive_bytecount)]
 mod tests {
     use super::*;
 
@@ -536,6 +536,81 @@ mod tests {
             for registries in &listings {
                 accepted += usize::from(check_image(&text, registries));
             }
+        }
+        assert!(accepted > 100, "{accepted}");
+    }
+
+    /// The port mapping type (not model checked: it did not fit the CI
+    /// runner's memory limit). Every accepted string stays within its
+    /// alphabet and length and has at most one `:`, so no host address.
+    #[test]
+    fn port_mappings_stay_in_alphabet_and_length() {
+        const ALPHABET: &[u8] = b"019:/-tcpudsx.";
+        let check = |text: &[u8]| {
+            if !accepts(&ValueType::PortMapping, ScalarKind::Str, text) {
+                return false;
+            }
+            assert!(
+                !text.is_empty() && text.len() <= MAX_PORT_MAPPING_LEN,
+                "{text:?}"
+            );
+            assert!(
+                text.iter()
+                    .all(|byte| byte.is_ascii_digit() || b":/-tcpuds".contains(byte)),
+                "{text:?}"
+            );
+            assert!(
+                text.iter().filter(|byte| **byte == b':').count() <= 1,
+                "{text:?}"
+            );
+            true
+        };
+        let mut layer = vec![Vec::new()];
+        let mut accepted = 0;
+        for _ in 0..6 {
+            let mut next = Vec::with_capacity(layer.len() * ALPHABET.len());
+            for prefix in &layer {
+                for &byte in ALPHABET {
+                    let mut text: Vec<u8> = prefix.clone();
+                    text.push(byte);
+                    accepted += usize::from(check(&text));
+                    next.push(text);
+                }
+            }
+            layer = next;
+        }
+        assert!(accepted > 100, "{accepted}");
+        let mut state: u64 = 0x1234_5678_9abc_def1;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        const PIECES: &[&[u8]] = &[
+            b"65535",
+            b"8080",
+            b"0",
+            b"1",
+            b":",
+            b"-",
+            b"/tcp",
+            b"/udp",
+            b"/sctp",
+            b"127.0.0.1",
+            b"::",
+        ];
+        let mut accepted = 0;
+        for _ in 0..300_000 {
+            let mut text = Vec::new();
+            for _ in 0..next(7) {
+                if next(5) == 0 {
+                    text.push(u8::try_from(next(256)).unwrap_or(0));
+                } else {
+                    text.extend_from_slice(PIECES[next(PIECES.len())]);
+                }
+            }
+            accepted += usize::from(check(&text));
         }
         assert!(accepted > 100, "{accepted}");
     }

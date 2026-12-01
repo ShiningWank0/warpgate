@@ -46,12 +46,12 @@ status=0
 # fails that harness instead of hanging the job or taking the runner down.
 # Timeouts and memory exhaustion are failures. The job's limit in
 # security-invariants.yml must stay above the sum of the time limits:
-# 13 harnesses x 300 s + 2 x 600 s = 85 min, job limit 100 min.
+# 13 harnesses x 300 s + 1 x 600 s = 75 min, job limit 100 min.
 redact_timeout=300
 memory_limit_kib=$((10 * 1024 * 1024))
 limit_for() {
     case "$1" in
-        port_mapping_alphabet_and_length | version_alphabet_and_length) echo 600 ;;
+        version_alphabet_and_length) echo 600 ;;
         *) echo "$redact_timeout" ;;
     esac
 }
@@ -73,6 +73,13 @@ run_one() {
         printf 'MEMORY LIMIT (%s KiB) reached: %s %s\n' "$memory_limit_kib" "$file" "$harness" >&2
         status=1
     elif [[ $rc -ne 0 ]]; then
+        # Terse output hides CBMC's own messages: a failure without any failed
+        # check means the solver stopped, usually at the memory limit.
+        if grep -qE '\*\* 0 of [0-9]+ failed' "$work_dir/log" &&
+            ! grep -qE 'cover properties satisfied' "$work_dir/log"; then
+            printf 'STOPPED without a failed check (likely the %s KiB memory limit): %s %s\n' \
+                "$memory_limit_kib" "$file" "$harness" >&2
+        fi
         status=1
     fi
     # Kani does not fail on an unsatisfied cover; treat one as a vacuous proof.

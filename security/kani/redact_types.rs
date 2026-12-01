@@ -1,8 +1,9 @@
 // Property 4: each built-in type accepts only strings within its stated
-// alphabet and length. The image reference type is checked by an exhaustive
-// test instead (warpgate-redact/src/core/types.rs): its parser was too large
-// for a CI runner even at five bytes (the runner stopped after about two
-// minutes).
+// alphabet and length. The image reference and port mapping types are
+// checked by exhaustive tests instead (warpgate-redact/src/core/types.rs):
+// their parsers did not finish within the CI runner's limits (image: the
+// runner stopped after about two minutes at five bytes; port mapping: CBMC
+// stopped at the 10 GiB memory limit at four bytes).
 #[path = "../../warpgate-redact/src/core/types.rs"]
 mod types;
 
@@ -119,22 +120,6 @@ fn port_accepts_only_1_to_65535() {
         assert!(text[0] != b'0');
         assert!(value(text) >= 1 && value(text) <= 65535);
         kani::cover!(text.len() == 5, "five digits");
-    }
-}
-
-#[kani::proof]
-#[kani::unwind(7)]
-fn port_mapping_alphabet_and_length() {
-    let kind = any_kind();
-    let text = Text::<4>::any();
-    let text = text.get();
-    common(&ValueType::PortMapping, kind, text);
-    if accepts(&ValueType::PortMapping, kind, text) {
-        assert!(text.len() >= 1 && text.len() <= 32);
-        assert!(all(text, |byte| digit(byte) || b":/-tcpuds".contains(&byte)));
-        // No host address: at most one ':'.
-        assert!(text.iter().filter(|&&byte| byte == b':').count() <= 1);
-        kani::cover!(text.contains(&b':'), "host and container ports");
     }
 }
 
