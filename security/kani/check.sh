@@ -44,9 +44,22 @@ mkdir "$work_dir/src"
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv "$work_dir/src"
 )
 
+# Every harness is small: loops run at most a handful of times and the
+# solver finishes in seconds. The limits make a blow-up fail fast instead of
+# exhausting the machine: an explicit unwind bound, a wall-clock limit per
+# harness file and a cap on the address space of the driver, the compiler and
+# CBMC (in KiB). Raise none of them to make a proof pass.
+unwind=16
+time_limit=10m
+memory_limit_kib=$((12 * 1024 * 1024))
+
 kani() {
-    RUSTUP_TOOLCHAIN="$toolchain" "$bundle/bin/kani-driver" "security/kani/$1.rs" \
-        --output-format terse "${@:2}"
+    (
+        ulimit -v "$memory_limit_kib"
+        RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30s "$time_limit" \
+            "$bundle/bin/kani-driver" "security/kani/$1.rs" \
+            --default-unwind "$unwind" --output-format terse "${@:2}"
+    )
 }
 
 # A harness passes only if every property holds and every `kani::cover!` is
