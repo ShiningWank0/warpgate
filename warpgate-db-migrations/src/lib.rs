@@ -105,6 +105,12 @@ mod m00097_ssh_client_key_provider;
 mod m00098_gitops_sync;
 mod m00099_unique_admin_role_names;
 mod m00100_admin_role_builtin;
+mod m00101_s3_blank_prefix_keys;
+mod m00102_recording_node_id;
+mod m00103_ldap_object_uuid_type;
+// Fork migrations. Upstream reused the numbers 00101-00102 for its own
+// migrations; SeaORM tracks applied migrations by full name, so both sets
+// keep their names and databases migrated by either side stay valid.
 mod m00101_ticket_notification_outbox;
 mod m00102_permanent_access_requests;
 
@@ -216,6 +222,10 @@ impl MigratorTrait for Migrator {
             Box::new(m00098_gitops_sync::Migration),
             Box::new(m00099_unique_admin_role_names::Migration),
             Box::new(m00100_admin_role_builtin::Migration),
+            Box::new(m00101_s3_blank_prefix_keys::Migration),
+            Box::new(m00102_recording_node_id::Migration),
+            Box::new(m00103_ldap_object_uuid_type::Migration),
+            // Fork migrations (see the module list above)
             Box::new(m00101_ticket_notification_outbox::Migration),
             Box::new(m00102_permanent_access_requests::Migration),
         ]
@@ -351,11 +361,12 @@ pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-    use sea_orm::SqlxSqliteConnector;
     use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sea_orm::{SqlxSqliteConnector, TransactionTrait};
+    use sea_orm_migration::{MigrationTrait, MigratorTrait};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 
-    use super::{migrate_database, migrate_database_down, migrate_database_up};
+    use super::{Migrator, migrate_database, migrate_database_down, migrate_database_up};
 
     /// The full chain, and a step back and forth, through a pooled file-backed
     /// SQLite connection - the shape a real install uses.
@@ -378,5 +389,65 @@ mod tests {
         migrate_database_up(&db, 1).await.unwrap();
 
         db.close().await.unwrap();
+    }
+
+    /// Upstream migrations that share their numbers with fork migrations
+    const UPSTREAM_AFTER_FORK: [&str; 3] = [
+        "m00101_s3_blank_prefix_keys",
+        "m00102_recording_node_id",
+        "m00103_ldap_object_uuid_type",
+    ];
+
+    /// The migration list the fork shipped before it merged upstream v0.31.0
+    struct ForkBeforeV0310;
+
+    impl MigratorTrait for ForkBeforeV0310 {
+        fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+            Migrator::migrations()
+                .into_iter()
+                .filter(|m| !UPSTREAM_AFTER_FORK.contains(&m.name()))
+                .collect()
+        }
+    }
+
+    /// A database the fork already migrated (with its own m00101/m00102) picks
+    /// up upstream's m00101-m00103 and ends with every migration applied.
+    #[tokio::test]
+    async fn fork_migrated_database_takes_upstream_migrations() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("fork.sqlite3"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+
+        // Inside a transaction, as `migrate_database` runs on SQLite
+        let tx = db.begin().await.unwrap();
+        ForkBeforeV0310::up(&tx, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let pending: Vec<String> = Migrator::get_pending_migrations(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.name().to_owned())
+            .collect();
+        assert_eq!(pending, UPSTREAM_AFTER_FORK);
+
+        migrate_database(&db).await.unwrap();
+        assert!(
+            Migrator::get_pending_migrations(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            Migrator::get_applied_migrations(&db).await.unwrap().len(),
+            Migrator::migrations().len()
+        );
     }
 }

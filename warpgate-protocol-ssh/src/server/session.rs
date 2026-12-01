@@ -277,7 +277,7 @@ impl StampedTargetSession {
             if let Some(recorder) = self.traffic_recorders.get(&key).and_then(Weak::upgrade) {
                 recorder
             } else {
-                let Some(recorder) = recordings.start(&self.id, None, metadata).await? else {
+                let Some(recorder) = recordings.start(&self.id, metadata).await? else {
                     return Ok(None);
                 };
                 let recorder = Arc::new(recorder);
@@ -2053,7 +2053,7 @@ impl ServerSession {
             let recorder = self
                 .services
                 .recordings
-                .start::<TerminalRecorder, _>(&target_session_id, None, metadata)
+                .start::<TerminalRecorder, _>(&target_session_id, metadata)
                 .await?;
             if let Some(recorder) = &recorder
                 && let Some(request) = self
@@ -2344,9 +2344,12 @@ impl ServerSession {
             Ok(AuthResult::Rejected) => {
                 reject_with_allowed_auth_methods(self.allowed_auth_methods.clone())
             }
+            // Need = required minus valid, so the publickey was accepted unless it is
+            // still needed; say so (RFC 4252 §5.1), or clients that only continue
+            // on partial success give up.
             Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
+                partial_success: !kinds.contains(&CredentialKind::PublicKey),
                 proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
-                partial_success: false,
             },
             Err(error) => {
                 error!(?error, "Failed to verify credentials");
@@ -2382,9 +2385,12 @@ impl ServerSession {
         match result {
             Ok(AuthResult::Accepted { .. }) => russh::server::Auth::Accept,
             Ok(AuthResult::Rejected) => russh::server::Auth::reject(),
+            // Need = required minus valid, so the password was accepted unless it is
+            // still needed; say so (RFC 4252 §5.1), or clients that only continue
+            // on partial success give up.
             Ok(AuthResult::Need(kinds)) => russh::server::Auth::Reject {
+                partial_success: !kinds.contains(&CredentialKind::Password),
                 proceed_with_methods: Some(self.get_remaining_auth_methods(kinds)),
-                partial_success: false,
             },
             Err(error) => {
                 error!(?error, "Failed to verify credentials");
