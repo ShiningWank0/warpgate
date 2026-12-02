@@ -42,6 +42,12 @@ These properties are enforced by the gateway, not by the client:
   `may_request_permanent` and `auto_approves_request` add the agent
   conditions to the human rule. Kani proves they are never wider for agents
   than for people (`security/kani/ticket_requests.rs`).
+* An approval is not a standing grant. Activation decides again, from the
+  state at that moment, whether the requester could still request the target
+  (`may_request_target`): an agent whose role was removed after approval
+  cannot activate it, and gets 403 with `TicketActivationRefused1` in the
+  audit log. The same holds for people on a target since limited to role
+  holders.
 * Agent requests must name a duration. Tickets are capped by the target's and
   the global maximum, and their lifetime starts at activation.
 * Admin-issued tickets for an agent need an expiry.
@@ -122,7 +128,9 @@ An agent can file a report with Warpgate: a **periodic check**
 (`periodic_check`), a **vulnerability** investigation (`vulnerability`) or a
 **work log** (`work_log`). A report has a title (one line, at most 200
 characters), a severity (`info`, `low`, `medium`, `high`, `critical`), a
-plain-text body (at most 32 KiB of UTF-8) and, optionally, the target, the
+plain-text body (at most 32 KiB of UTF-8, and at most 48 KiB once JSON-encoded,
+where control characters such as terminal colour codes take up to six bytes;
+the CLI checks both before sending) and, optionally, the target, the
 ticket request and the session it is about. The target must be one the
 agent's roles grant; the request and the session must be the agent's own.
 
@@ -153,6 +161,7 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
+| `TicketActivationRefused1` | An approved request was not activated because its requester may no longer request the target |
 
 Requests, approvals and tickets produce the existing
 `TicketApprovalRequested1`, `TicketApprovalDecided1` and `TicketCreated1`
@@ -202,7 +211,7 @@ Every command accepts `--json`.
 | `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied` |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
 | `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file (never to standard output) |
-| `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, and is not printed back |
+| `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
 | `ssh <target> [--duration 10m] [--reason <text> \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
 
@@ -262,8 +271,12 @@ warpgate-agent ssh db-replica --duration 10m \
 ## What remains the operator's job
 
 * **Network reachability.** Expose the gateway's HTTPS and SSH listeners to
-  agents only over the private network (for example the tailnet), and set the
-  agent's and the credential's source ranges to it.
+  agents only over the private network (for example the tailnet), and limit
+  the agent to it in two places. The agent's own allowed IP ranges apply to
+  everything it does, the agent API and the use of its tickets on the
+  listeners. A credential's `allowed_source_ranges` apply only to calls to the
+  agent API made with that credential (requests, activation); they do not
+  restrict where a ticket, once handed out, is used.
 * **The target-side account.** The gateway connects to the target as the
   account configured on the target, not as the agent. Give that account only
   what the tier needs: for a read-only tier, no write access; for commands

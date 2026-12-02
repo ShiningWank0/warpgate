@@ -29,9 +29,23 @@ use crate::error::{AgentError, ErrorKind, Result};
 const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FIRST_POLL: Duration = Duration::from_secs(2);
 const MAX_POLL: Duration = Duration::from_secs(30);
-/// Same as the gateway's limit (`MAX_REPORT_BODY_BYTES`), checked here first
-/// so an oversized body is refused before anything is sent.
+/// The gateway's limits (`MAX_REPORT_BODY_BYTES`, `MAX_REPORT_BODY_JSON_BYTES`
+/// in `warpgate_common::agent_policy`), checked here first with the same
+/// measure, so a body the gateway would refuse is refused before anything is
+/// sent, and one it accepts always fits its request size limit.
 const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+const MAX_REPORT_BODY_JSON_BYTES: usize = 48 * 1024;
+
+/// Same as `warpgate_common::agent_policy::json_string_bytes`.
+fn json_string_bytes(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum ReportKindArg {
@@ -198,8 +212,18 @@ fn read_report_body(path: &PathBuf) -> Result<String> {
         )
         .hint("shorten it, or split it into several reports"));
     }
-    String::from_utf8(bytes)
-        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))
+    let body = String::from_utf8(bytes)
+        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))?;
+    if json_string_bytes(&body) > MAX_REPORT_BODY_JSON_BYTES {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            format!(
+                "the report body is larger than {MAX_REPORT_BODY_JSON_BYTES} bytes once JSON-encoded (control characters, such as terminal colour codes, take up to six bytes each)"
+            ),
+        )
+        .hint("strip terminal escape codes, shorten it, or split it into several reports"));
+    }
+    Ok(body)
 }
 
 fn describe_report(report: &Report) -> String {
@@ -426,18 +450,55 @@ fn ssh_summary(request: &TicketRequest, expires_at: Option<&str>, status: u8) ->
     })
 }
 
-fn write_secret_file(path: &PathBuf, secret: &secret::Secret) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| {
-            AgentError::config(format!("cannot create {}: {e}", path.display()))
-                .hint("choose a path that does not exist yet")
-        })?;
-    file.write_all(secret.expose().as_bytes())
-        .map_err(|e| AgentError::config(format!("cannot write {}: {e}", path.display())))
+/// A new, empty mode-0600 file reserved for a ticket secret *before* the
+/// one-time activation, so that a path that exists or cannot be written is
+/// found while the secret can still be collected later. Unless the secret is
+/// stored in full, the file is removed again: no empty or partial file stays.
+struct SecretFile {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    stored: bool,
+}
+
+impl SecretFile {
+    fn create(path: &std::path::Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| {
+                AgentError::config(format!("cannot create {}: {e}", path.display()))
+                    .hint("choose a new path in a directory you can write")
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file: Some(file),
+            stored: false,
+        })
+    }
+
+    fn store(mut self, secret: &secret::Secret) -> Result<()> {
+        let path = self.path.clone();
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| AgentError::config(format!("cannot write {}", path.display())))?;
+        file.write_all(secret.expose().as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| AgentError::config(format!("cannot write {}: {e}", path.display())))?;
+        self.stored = true;
+        Ok(())
+    }
+}
+
+impl Drop for SecretFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.stored {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 async fn run(cli: Cli, out: &Output) -> Result<u8> {
@@ -537,8 +598,11 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
         } => {
             // Refused before activating: activation hands the secret out once
             check_secret_destination(&secret_file)?;
+            // The file exists before the server hands out the secret; on any
+            // failure below it is removed again
+            let reserved = SecretFile::create(&secret_file)?;
             let ticket = client.activate(&request).await?;
-            write_secret_file(&secret_file, &ticket.secret)?;
+            reserved.store(&ticket.secret)?;
             let (data, text) = activation_summary(&ticket, &secret_file);
             out.success(&data, || text);
         }
@@ -611,6 +675,20 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                 Some(Err(error)) => return Err(error),
                 None => wait_for_decision(&client, &request.id, timeout, out).await?,
             };
+            // Checked before activating, which spends the approval
+            let kind = client
+                .targets()
+                .await?
+                .into_iter()
+                .find(|t| t.name == request.target)
+                .map(|t| t.kind);
+            if kind.as_deref() != Some("Ssh") {
+                return Err(AgentError::new(
+                    ErrorKind::NotAllowed,
+                    format!("{target} is not an SSH target this agent may use"),
+                )
+                .request(&request.id));
+            }
             let ticket = client.activate(&request.id).await?;
             if ticket.target_kind != "Ssh" {
                 return Err(AgentError::new(
@@ -817,6 +895,29 @@ mod tests {
             ErrorKind::Rejected
         );
         assert!(read_report_body(&dir.path().join("missing")).is_err());
+        // Within 32 KiB but too long on the wire: refused here, not by a 413
+        std::fs::write(&path, "\u{1b}[0m".repeat(MAX_REPORT_BODY_BYTES / 4)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+    }
+
+    #[test]
+    fn report_json_measure_matches_serde_json() {
+        for s in [
+            "plain",
+            "q\"\\",
+            "\n\r\t\u{8}\u{c}",
+            "\u{0}\u{1b}[31m\u{1f}\u{7f}",
+            "日本語 😀 \u{2028}",
+        ] {
+            assert_eq!(
+                json_string_bytes(s),
+                serde_json::to_string(s).unwrap().len() - 2,
+                "{s:?}"
+            );
+        }
     }
 
     #[test]
@@ -895,9 +996,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ticket");
         let secret = secret::Secret::new("abc".into());
-        write_secret_file(&path, &secret).unwrap();
+        SecretFile::create(&path).unwrap().store(&secret).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert!(write_secret_file(&path, &secret).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abc");
+        // An existing path is refused before anything is activated
+        assert!(SecretFile::create(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abc");
+    }
+
+    #[test]
+    fn a_reserved_file_is_removed_unless_the_secret_was_stored() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // Activation failed after the file was reserved
+        let path = dir.path().join("ticket");
+        drop(SecretFile::create(&path).unwrap());
+        assert!(!path.exists());
+        // A directory without write permission is found before activation
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(SecretFile::create(&locked.join("ticket")).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    Set,
+    QuerySelect, Set,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -59,7 +59,7 @@ impl From<sea_orm::DbErr> for SubmitReportError {
 }
 
 /// Stores a report. The per-agent limit is checked in the same write
-/// transaction as the insert.
+/// transaction as the insert, after locking the agent's row.
 pub async fn submit_report(
     db: &DatabaseConnection,
     agent: &ReportingAgent,
@@ -89,7 +89,14 @@ pub async fn submit_report(
         }
     }
 
+    // Serialised per agent: its row is locked first (FOR UPDATE on
+    // PostgreSQL and MySQL; SQLite's write transaction already excludes other
+    // writers), so concurrent submissions cannot both see room below the cap.
     let txn = begin_write(db).await?;
+    warpgate_db_entities::User::Entity::find_by_id(agent.id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?;
     let stored = AgentReport::Entity::find()
         .filter(AgentReport::Column::AgentId.eq(agent.id))
         .count(&txn)
@@ -136,14 +143,25 @@ pub async fn submit_report(
     Ok(model)
 }
 
+/// The time before which reports are deleted, or `None` when `retention`
+/// reaches back further than time can be represented (nothing is that old).
+/// Never panics: the caller runs inside the gateway's cleanup loop, and a
+/// panic there would stop log and recording cleanup too.
+pub fn retention_cutoff(now: OffsetDateTime, retention: Duration) -> Option<OffsetDateTime> {
+    time::Duration::try_from(retention)
+        .ok()
+        .and_then(|retention| now.checked_sub(retention))
+}
+
 /// Deletes reports older than `retention`. Returns how many went.
 pub async fn purge_expired_reports(
     db: &DatabaseConnection,
     retention: Duration,
 ) -> Result<u64, WarpgateError> {
-    let cutoff = OffsetDateTime::now_utc()
-        - time::Duration::try_from(retention)
-            .map_err(|e| WarpgateError::InvalidRequest(e.to_string()))?;
+    let Some(cutoff) = retention_cutoff(OffsetDateTime::now_utc(), retention) else {
+        // A retention reaching before the earliest representable time keeps everything
+        return Ok(0);
+    };
     let deleted = AgentReport::Entity::delete_many()
         .filter(AgentReport::Column::Created.lt(cutoff))
         .exec(db)
@@ -157,6 +175,32 @@ pub async fn purge_expired_reports(
         .emit();
     }
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use time::OffsetDateTime;
+
+    use super::retention_cutoff;
+
+    #[test]
+    fn an_unrepresentable_retention_deletes_nothing_and_never_panics() {
+        let now = OffsetDateTime::now_utc();
+        assert_eq!(
+            retention_cutoff(now, Duration::from_secs(86_400)),
+            Some(now - time::Duration::days(1))
+        );
+        assert_eq!(retention_cutoff(now, Duration::ZERO), Some(now));
+        for huge in [
+            Duration::from_secs(u64::MAX),
+            Duration::MAX,
+            Duration::from_secs(400_000 * 365 * 86_400),
+        ] {
+            assert_eq!(retention_cutoff(now, huge), None, "{huge:?}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -224,6 +268,18 @@ mod db_tests {
         .await
         .unwrap();
         id
+    }
+
+    #[tokio::test]
+    async fn concurrent_reports_stop_at_the_cap() {
+        let db = db().await;
+        let a = agent(&db, "agent-a").await;
+        let results = futures::future::join_all(
+            (0..6).map(|i| submit_report(&db, &a, report(&format!("r{i}"), ""), 3)),
+        )
+        .await;
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3);
+        assert_eq!(AgentReport::Entity::find().all(&db).await.unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -311,6 +367,13 @@ mod db_tests {
         old.update(&db).await.unwrap();
         assert_eq!(
             purge_expired_reports(&db, Duration::from_secs(11 * 86_400))
+                .await
+                .unwrap(),
+            0
+        );
+        // A retention past the representable range keeps everything
+        assert_eq!(
+            purge_expired_reports(&db, Duration::from_secs(u64::MAX))
                 .await
                 .unwrap(),
             0

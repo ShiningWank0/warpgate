@@ -29,11 +29,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock, mpsc};
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
-use warpgate_common::{DiscordConfig, Secret, SecretRef};
+use warpgate_common::{DiscordConfig, Secret, SecretRef, WarpgateConfig};
 use warpgate_core::Services;
 
 pub use crate::http::is_snowflake;
@@ -117,6 +117,22 @@ impl Settings {
         })
     }
 
+    /// Nothing configured: no channels, no chat approval.
+    pub fn disabled() -> Self {
+        Self {
+            approvals_channel: None,
+            alerts_channel: None,
+            periodic_checks_channel: None,
+            vulnerabilities_channel: None,
+            work_logs_channel: None,
+            chat_targets: HashSet::new(),
+            chat_max_duration_seconds: 0,
+            alert_events: HashSet::new(),
+            record_thread_comments: false,
+            admin_url: None,
+        }
+    }
+
     pub fn intents(&self) -> u64 {
         let mut intents = gateway::INTENT_GUILDS;
         if self.record_thread_comments {
@@ -130,9 +146,42 @@ impl Settings {
 pub(crate) struct Bot {
     pub db: DatabaseConnection,
     pub http: http::DiscordHttp,
-    pub settings: Settings,
+    /// Warpgate's configuration as it is now: it is reloaded while running,
+    /// and every scan and every button press reads its `discord` section
+    /// afresh through [`Bot::settings`].
+    pub config: Arc<Mutex<WarpgateConfig>>,
+    /// The settings at start. Only what cannot change without reconnecting
+    /// comes from here: the Gateway intents.
+    pub started: Settings,
     /// The bot's own user id, once READY arrived; its messages are not comments.
     pub bot_user_id: RwLock<Option<String>>,
+    /// Whether a configuration that does not validate was already reported.
+    pub reported_invalid: std::sync::atomic::AtomicBool,
+}
+
+impl Bot {
+    /// The settings in force now. `None` when the integration was switched
+    /// off or the reloaded `discord` section no longer validates: then nothing
+    /// is posted and no button decides anything until it is fixed.
+    pub async fn settings(&self) -> Option<Settings> {
+        use std::sync::atomic::Ordering;
+        let config = self.config.lock().await;
+        if !config.store.discord.enabled {
+            return None;
+        }
+        match Settings::from_config(&config.store.discord, config.store.external_host.as_deref()) {
+            Ok(settings) => {
+                self.reported_invalid.store(false, Ordering::Relaxed);
+                Some(settings)
+            }
+            Err(e) => {
+                if !self.reported_invalid.swap(true, Ordering::Relaxed) {
+                    error!(error = %e, "Discord settings no longer valid; posting and buttons are paused");
+                }
+                None
+            }
+        }
+    }
 }
 
 async fn load_token(
@@ -202,8 +251,10 @@ pub async fn spawn(services: &Services) {
         Arc::new(Bot {
             db: services.db.clone(),
             http,
-            settings,
+            config: services.config.clone(),
+            started: settings,
             bot_user_id: RwLock::new(None),
+            reported_invalid: std::sync::atomic::AtomicBool::new(false),
         }),
         token,
         None,
@@ -217,8 +268,9 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
     let (events_tx, mut events_rx) = mpsc::channel(256);
     let gateway = gateway::Gateway {
         token,
-        intents: bot.settings.intents(),
+        intents: bot.started.intents(),
         allow_plaintext: gateway_url.is_some(),
+        hello_timeout: gateway::HELLO_TIMEOUT,
     };
     tokio::spawn({
         let bot = bot.clone();
@@ -262,9 +314,11 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
                         tokio::spawn(async move { interactions::handle(&bot, &data).await });
                     }
                     gateway::Event::MessageCreate(data) => {
-                        if bot.settings.record_thread_comments
-                            && let Err(e) = comments::record(&bot, &data).await
-                        {
+                        let record = bot
+                            .settings()
+                            .await
+                            .is_some_and(|s| s.record_thread_comments);
+                        if record && let Err(e) = comments::record(&bot, &data).await {
                             warn!(error = %e, "Could not record a Discord thread comment");
                         }
                     }

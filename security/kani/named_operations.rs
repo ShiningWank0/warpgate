@@ -29,12 +29,8 @@ fn a_change_operation_runs_only_when_granted() {
 #[kani::proof]
 #[kani::unwind(6)]
 fn arguments_are_matched_exactly_once() {
-    // Names are only compared for equality, and seven names (three declared,
-    // four given) have at most seven distinct values: names from 0 to 7
-    // cover every pattern of equal and unequal names
     let declared_all: [u8; 3] = kani::any();
     let provided_all: [u8; 4] = kani::any();
-    kani::assume(declared_all.iter().chain(provided_all.iter()).all(|name| *name < 8));
     let declared_len: usize = kani::any();
     let provided_len: usize = kani::any();
     kani::assume(declared_len <= 3 && provided_len <= 4);
@@ -97,7 +93,14 @@ fn each_value_stays_inside_its_own_element() {
         any_part(&literal, &prefix),
     ];
 
-    match assemble(&parts, &values) {
+    // Computed once: the covers below reuse it
+    let result = assemble(&parts, &values);
+    let all_values = parts.iter().all(|p| matches!(p, Part::Value { .. }));
+    kani::cover!(
+        all_values && result.is_some(),
+        "an argument vector made only of values"
+    );
+    match result {
         None => assert!(parts.iter().any(|p| matches!(p, Part::Value { param, .. } if *param >= 2))),
         Some(argv) => {
             assert_eq!(argv.len(), parts.len());
@@ -114,8 +117,4 @@ fn each_value_stays_inside_its_own_element() {
             }
         }
     }
-    kani::cover!(
-        parts.iter().all(|p| matches!(p, Part::Value { .. })) && assemble(&parts, &values).is_some(),
-        "an argument vector made only of values"
-    );
 }

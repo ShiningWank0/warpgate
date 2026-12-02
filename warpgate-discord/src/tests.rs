@@ -1,7 +1,6 @@
 //! The bot against a local mock of Discord's REST API and Gateway. Nothing
 //! here talks to Discord.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,13 +16,15 @@ use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
-use warpgate_common::{Secret, TargetId, UserId};
+use warpgate_common::{
+    DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, DiscordComment, DiscordPost, DiscordUserLink, Target, TicketRequest, User,
-    UserAdminRoleAssignment,
+    AdminRole, DiscordComment, DiscordOutbox, DiscordPost, DiscordUserLink, LogEntry, Target,
+    TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::{Bot, Settings, http, notify};
@@ -314,19 +315,33 @@ async fn request(
     id
 }
 
-fn settings() -> Settings {
-    Settings {
-        approvals_channel: Some(CHANNEL.into()),
-        alerts_channel: None,
-        periodic_checks_channel: None,
-        vulnerabilities_channel: None,
-        work_logs_channel: None,
-        chat_targets: HashSet::from(["db-replica".to_string(), "db-limited".to_string()]),
-        chat_max_duration_seconds: 3600,
-        alert_events: HashSet::new(),
-        record_thread_comments: true,
-        admin_url: Some("https://gateway.example.invalid/@warpgate/admin".into()),
-    }
+fn discord_config() -> DiscordConfig {
+    let mut config = DiscordConfig::default();
+    config.enabled = true;
+    config.channels.approvals = Some(CHANNEL.into());
+    config.chat_approval.targets = vec!["db-replica".into(), "db-limited".into()];
+    config.chat_approval.max_duration = Duration::from_secs(3600);
+    config.alert_events = vec![];
+    config.record_thread_comments = true;
+    config.admin_url = Some("https://gateway.example.invalid/@warpgate/admin".into());
+    config
+}
+
+/// A bot reading its settings from a live configuration, as in the gateway.
+fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<Bot> {
+    let started = Settings::from_config(&discord, None).unwrap();
+    let store = WarpgateConfigStore {
+        discord,
+        ..Default::default()
+    };
+    Arc::new(Bot {
+        db: db.clone(),
+        http: http::DiscordHttp::new(Secret::new(TOKEN.into()), rest).unwrap(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        started,
+        bot_user_id: RwLock::new(None),
+        reported_invalid: std::sync::atomic::AtomicBool::new(false),
+    })
 }
 
 fn press(interaction: &str, presser: &str, action: &str, request_id: Uuid) -> Value {
@@ -364,12 +379,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = db().await;
     let (rest, calls) = mock_rest().await;
-    let bot = Arc::new(Bot {
-        db: db.clone(),
-        http: http::DiscordHttp::new(Secret::new(TOKEN.into()), rest).unwrap(),
-        settings: settings(),
-        bot_user_id: RwLock::new(None),
-    });
+    let bot = bot_with(&db, rest, discord_config());
 
     let approver = user(&db, "alice", false).await;
     grant_request_management(&db, approver).await;
@@ -582,6 +592,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     // The decision is posted and the request's buttons removed
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
+    let calls_for_reload = calls.clone();
     let calls = calls.lock().await;
     assert!(
         calls
@@ -595,6 +606,211 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     }));
     // The bot token never appears in anything sent as content
     assert!(calls.iter().all(|(_, _, b)| !b.to_string().contains(TOKEN)));
+    drop(calls);
+
+    // The configuration is reloaded while running: every press decides
+    // under the settings in force at that moment
+    let fresh = request(&db, agent, listed, 600, false).await;
+    let change = |edit: fn(&mut DiscordConfig)| {
+        let bot = bot.clone();
+        async move {
+            let mut config = bot.config.lock().await;
+            edit(&mut config.store.discord);
+        }
+    };
+    change(|d| d.chat_approval.targets = vec!["db-limited".into()]).await;
+    events
+        .send(press("9101", APPROVER, "approve", fresh))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls_for_reload, "9101")
+            .await
+            .contains("not enabled")
+    );
+    change(|d| {
+        d.chat_approval.targets = vec!["db-replica".into()];
+        d.chat_approval.max_duration = Duration::from_secs(300);
+    })
+    .await;
+    events
+        .send(press("9102", APPROVER, "approve", fresh))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls_for_reload, "9102")
+            .await
+            .contains("over the chat approval limit")
+    );
+    change(|d| {
+        d.chat_approval.max_duration = Duration::from_secs(3600);
+        d.enabled = false;
+    })
+    .await;
+    events
+        .send(press("9103", APPROVER, "approve", fresh))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls_for_reload, "9103")
+            .await
+            .contains("chat approval is off")
+    );
+    change(|d| {
+        d.enabled = true;
+        d.chat_approval.targets = vec![];
+    })
+    .await;
+    events
+        .send(press("9104", APPROVER, "approve", fresh))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls_for_reload, "9104")
+            .await
+            .contains("chat approval is off")
+    );
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(fresh)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
+    );
+    // And back: the same press now decides
+    change(|d| d.chat_approval.targets = vec!["db-replica".into()]).await;
+    events
+        .send(press("9105", APPROVER, "approve", fresh))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls_for_reload, "9105")
+            .await
+            .starts_with("Approved")
+    );
+}
+
+/// More rows than one page in a single window: every scan still reads them
+/// all, queues each once, and moves on.
+#[tokio::test]
+async fn a_burst_larger_than_a_page_is_queued_once_and_the_scan_moves_on() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, _calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    discord.alert_events = vec!["AgentRequestRefused1".into()];
+    let bot = bot_with(&db, rest, discord);
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+
+    notify::scan(&bot).await.unwrap();
+    let burst = usize::try_from(notify::SCAN_LIMIT).unwrap() * 2 + 7;
+    let now = OffsetDateTime::now_utc();
+    for i in 0..burst {
+        // Same timestamp for all: the worst case for a position-based scan
+        let id = Uuid::new_v4();
+        TicketRequest::ActiveModel {
+            id: Set(id),
+            user_id: Set(agent),
+            target_id: Set(listed),
+            requested_duration_seconds: Set(Some(600)),
+            permanent: Set(false),
+            description: Set(format!("burst {i}")),
+            status: Set(TicketRequestStatus::Pending),
+            resolved_by_user_id: Set(None),
+            ticket_id: Set(None),
+            created: Set(now),
+            resolved_at: Set(None),
+            deny_reason: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        LogEntry::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            text: Set("Agent credential refused outside the agent API".into()),
+            target: Set("audit".into()),
+            values: Set(json!({"_type": "AgentRequestRefused1"})),
+            timestamp: Set(now),
+            session_id: Set(None),
+            username: Set(None),
+            related_users: Set(None),
+            related_access_roles: Set(None),
+            related_admin_roles: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    let queued = |kind: &'static str| {
+        let db = db.clone();
+        async move {
+            DiscordOutbox::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|o| o.kind == kind)
+                .count()
+        }
+    };
+    notify::scan(&bot).await.unwrap();
+    assert_eq!(queued(notify::KIND_REQUEST).await, burst);
+    assert_eq!(queued(notify::KIND_ALERT).await, burst);
+    // Scanning again neither adds nor stalls
+    notify::scan(&bot).await.unwrap();
+    assert_eq!(queued(notify::KIND_REQUEST).await, burst);
+    assert_eq!(queued(notify::KIND_ALERT).await, burst);
+}
+
+/// A server that accepts the WebSocket and stays silent is left after the
+/// Hello timeout, through the normal reconnect path.
+#[tokio::test]
+async fn a_silent_gateway_is_left_and_reconnected() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        let mut open = vec![];
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Accept the WebSocket, then say nothing
+            if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                open.push(ws);
+            }
+        }
+    });
+    let gateway = crate::gateway::Gateway {
+        token: Secret::new(TOKEN.into()),
+        intents: 1,
+        allow_plaintext: true,
+        hello_timeout: Duration::from_millis(200),
+    };
+    let (tx, _rx) = mpsc::channel(4);
+    let run = tokio::spawn(async move {
+        gateway
+            .run(
+                move || {
+                    let url = url.clone();
+                    async move { Some(url) }
+                },
+                tx,
+            )
+            .await
+    });
+    for _ in 0..100 {
+        if accepted.load(std::sync::atomic::Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    run.abort();
 }
 
 #[test]

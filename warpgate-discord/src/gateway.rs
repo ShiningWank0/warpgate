@@ -81,7 +81,12 @@ pub struct Gateway {
     pub intents: u64,
     /// Accept `ws://` Gateway URLs. Only for tests.
     pub allow_plaintext: bool,
+    /// How long to wait for the connection to open and for Hello.
+    pub hello_timeout: Duration,
 }
+
+/// Discord sends Hello right after the connection opens.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 
 enum Outcome {
     /// Reconnect, resuming if possible.
@@ -187,12 +192,26 @@ impl Gateway {
         session: &mut Session,
         events: &mpsc::Sender<Event>,
     ) -> Result<Outcome, tokio_tungstenite::tungstenite::Error> {
-        let (ws, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
+        let Ok(connected) = tokio::time::timeout(
+            self.hello_timeout,
+            tokio_tungstenite::connect_async(url.as_str()),
+        )
+        .await
+        else {
+            warn!(timeout = ?self.hello_timeout, "Discord Gateway did not complete the connection; reconnecting");
+            return Ok(Outcome::Reconnect);
+        };
+        let (ws, _) = connected?;
         let (mut tx, mut rx) = ws.split();
 
-        // Hello comes first
+        // Hello comes first; a server that stays silent is left for another
+        let hello_by = tokio::time::Instant::now() + self.hello_timeout;
         let interval = loop {
-            match rx.next().await {
+            let Ok(message) = tokio::time::timeout_at(hello_by, rx.next()).await else {
+                warn!(timeout = ?self.hello_timeout, "Discord Gateway sent no Hello; reconnecting");
+                return Ok(Outcome::Reconnect);
+            };
+            match message {
                 Some(Ok(Message::Text(text))) => {
                     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                     if crate::at(&value, "/op").as_u64() == Some(OP_HELLO) {

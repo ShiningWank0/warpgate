@@ -51,6 +51,41 @@ fn active_role_assignment_query() -> sea_orm::sea_query::SelectStatement {
         .to_owned()
 }
 
+/// Whether the user holds an active role that grants the target, read through
+/// `conn` (a transaction, for example). With `lock`, the matching user and
+/// target role assignment rows are locked `FOR UPDATE` on PostgreSQL and
+/// MySQL until the transaction ends, so a concurrent revocation or removal
+/// waits for it; SQLite has no row locks, and its write transaction already
+/// excludes other writers.
+pub async fn holds_role_for_target(
+    conn: &impl sea_orm::ConnectionTrait,
+    user_id: UserId,
+    target_id: TargetId,
+    lock: bool,
+) -> Result<bool, WarpgateError> {
+    let mut query = active_role_assignment_query();
+    query
+        .and_where(
+            Expr::col((
+                entities::UserRoleAssignment::Entity,
+                entities::UserRoleAssignment::Column::UserId,
+            ))
+            .eq(user_id),
+        )
+        .and_where(
+            Expr::col((
+                entities::TargetRoleAssignment::Entity,
+                entities::TargetRoleAssignment::Column::TargetId,
+            ))
+            .eq(target_id),
+        )
+        .expr(Expr::val(1));
+    if lock {
+        query.lock(sea_orm::sea_query::LockType::Update);
+    }
+    Ok(conn.query_one(&query).await?.is_some())
+}
+
 /// SQL `EXISTS`-style check for a query built with [`Query::select`].
 trait SelectExists {
     /// Whether the query matches at least one row; selects a constant instead

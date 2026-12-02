@@ -149,6 +149,10 @@ enum ActivateTicketRequestResponse {
     AlreadyActivated(Json<String>),
     #[oai(status = 410)]
     TargetGone(Json<String>),
+    /// The requester may no longer request the target (a role was removed
+    /// after approval, ...); the approval cannot be used.
+    #[oai(status = 403)]
+    NoLongerEligible(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -324,6 +328,11 @@ impl Api {
             Err(ActivateTicketRequestError::TargetGone) => {
                 Ok(ActivateTicketRequestResponse::TargetGone(Json(
                     "The target no longer exists".into(),
+                )))
+            }
+            Err(ActivateTicketRequestError::NoLongerEligible) => {
+                Ok(ActivateTicketRequestResponse::NoLongerEligible(Json(
+                    "You can no longer request this target, so the approval cannot be used".into(),
                 )))
             }
             Err(ActivateTicketRequestError::Internal(e)) => Err(e),
