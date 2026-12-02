@@ -38,6 +38,10 @@ For exact process execution and file access, collect target OS audit events
 and join them through the trusted session-start evidence. Treat environment
 values read from an already-running user shell as user-controlled.
 
+`SshChannelDenied1` records a request the target's
+[SSH channel policy](ssh-channel-policy.md) refused, with the same session
+ID and, for requests on an open channel, the channel ID.
+
 This channel metadata applies to shell, exec and subsystem requests. SSH port
 forwarding channels have no session environment. Warpgate's SSH traffic
 recordings associate those channels with their target session independently.

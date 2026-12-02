@@ -9,6 +9,7 @@ pub mod fuzzy;
 pub mod helpers;
 pub mod http_headers;
 pub mod secrets;
+pub mod ssh_channel_policy;
 mod state;
 pub mod ticket_policy;
 mod try_macro;

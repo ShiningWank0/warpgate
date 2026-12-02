@@ -52,6 +52,7 @@ fn set_data(
     model.group_id = Set(data.group_id);
     model.ticket_max_duration_seconds = Set(data.ticket_max_duration_seconds);
     model.ticket_requests_disabled = Set(data.ticket_requests_disabled);
+    model.ticket_requests_role_holders_only = Set(data.ticket_requests_role_holders_only);
     model.ticket_require_approval = Set(data.ticket_require_approval);
     model.require_approval = Set(data.require_approval);
     model.ticket_max_uses = Set(data.ticket_max_uses);
@@ -131,6 +132,7 @@ pub(super) fn row(
             rate_limit_bytes_per_second: target.rate_limit_bytes_per_second,
             ticket_max_duration_seconds: target.ticket_max_duration_seconds,
             ticket_requests_disabled: target.ticket_requests_disabled,
+            ticket_requests_role_holders_only: target.ticket_requests_role_holders_only,
             ticket_require_approval: target.ticket_require_approval,
             require_approval: target.require_approval,
             ticket_max_uses: target.ticket_max_uses,

@@ -113,6 +113,9 @@ mod m00103_ldap_object_uuid_type;
 // keep their names and databases migrated by either side stay valid.
 mod m00101_ticket_notification_outbox;
 mod m00102_permanent_access_requests;
+// Later fork migrations use the `mfork` prefix so their names cannot collide
+// with upstream's `mNNNNN_` series. They run after every other migration.
+mod mfork00001_ticket_requests_role_holders_only;
 
 pub(crate) mod helpers;
 
@@ -228,6 +231,7 @@ impl MigratorTrait for Migrator {
             // Fork migrations (see the module list above)
             Box::new(m00101_ticket_notification_outbox::Migration),
             Box::new(m00102_permanent_access_requests::Migration),
+            Box::new(mfork00001_ticket_requests_role_holders_only::Migration),
         ]
     }
 }
