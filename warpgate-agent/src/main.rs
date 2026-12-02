@@ -82,7 +82,8 @@ enum Command {
     /// Turn an approved request into a ticket and store its secret in a new file
     Activate {
         request: String,
-        /// New file (created with mode 0600) for the ticket secret; `-` prints only the secret to stdout
+        /// New file (created with mode 0600) for the ticket secret. The secret
+        /// is never printed: standard output tends to end up in logs.
         #[arg(long, value_name = "PATH")]
         secret_file: PathBuf,
     },
@@ -125,6 +126,18 @@ struct Output {
     json_to_stderr: bool,
 }
 
+/// Writes one line. A closed pipe (`warpgate-agent targets | head`) ends
+/// output quietly instead of panicking as `println!` would.
+fn write_line(to_stderr: bool, text: &str) {
+    let result = if to_stderr {
+        writeln!(std::io::stderr().lock(), "{text}")
+    } else {
+        writeln!(std::io::stdout().lock(), "{text}")
+    };
+    // A failed write (closed pipe, full disk) has nowhere left to be reported
+    let _ = result;
+}
+
 impl Output {
     fn success(&self, data: &impl Serialize, human: impl FnOnce() -> String) {
         if self.json {
@@ -132,7 +145,7 @@ impl Output {
         } else {
             let text = human();
             if !text.is_empty() {
-                println!("{text}");
+                write_line(false, &text);
             }
         }
     }
@@ -141,23 +154,18 @@ impl Output {
         if self.json {
             self.emit_json(&json!({"ok": false, "error": error}));
         } else {
-            eprintln!("error: {error}");
+            write_line(true, &format!("error: {error}"));
         }
     }
 
     fn emit_json(&self, value: &serde_json::Value) {
-        let text = value.to_string();
-        if self.json_to_stderr {
-            eprintln!("{text}");
-        } else {
-            println!("{text}");
-        }
+        write_line(self.json_to_stderr, &value.to_string());
     }
 
     /// Progress for humans; silent in JSON mode.
     fn progress(&self, text: &str) {
         if !self.json {
-            eprintln!("{text}");
+            write_line(true, text);
         }
     }
 }
@@ -368,13 +376,15 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             request,
             secret_file,
         } => {
-            let ticket = client.activate(&request).await?;
-            let to_stdout = secret_file.as_os_str() == "-";
-            if to_stdout {
-                // Explicitly asked for: the secret and nothing else.
-                print!("{}", ticket.secret.expose());
-                return Ok(0);
+            // Refused before activating: activation hands the secret out once
+            if secret_file.as_os_str() == "-" {
+                return Err(AgentError::new(
+                    ErrorKind::Rejected,
+                    "the ticket secret is only written to a file, never to standard output",
+                )
+                .hint("pass --secret-file with the path of a new file"));
             }
+            let ticket = client.activate(&request).await?;
             write_secret_file(&secret_file, &ticket.secret)?;
             out.success(
                 &json!({
