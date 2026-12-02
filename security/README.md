@@ -64,6 +64,7 @@ flowchart LR
 | 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
 | 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
 | 有効化時の期間の再上限 | `ticket_request_policy.rs` の `activation_duration` | Kani、SQLite |
+| 期間から有効期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `ticket_expiry`。申請時と有効化時に、書き込みの前に使う | Rust（境界値と乱数の総当たり `ticket_expiry_is_total_and_exact`）、SQLite（`security_invariant_an_unrepresentable_ticket_lifetime_is_refused`、`security_invariant_activation_refuses_an_unrepresentable_lifetime`）。`time` クレートの日時は Kani の範囲外 |
 | 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
 | 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `resolve_ticket_request`（`status = pending` の条件付き UPDATE） | e2e（承認・却下の流れ、権限）。同時に決定した場合のテストはなし。DB の条件なので証明の範囲外 |
 | 誰がどの状態で有効化できるか | `ticket_request_policy.rs` の `activation`。同時実行は条件付き UPDATE | Kani、SQLite |
@@ -86,7 +87,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ticket_redemption` | 時刻は UTC のナノ秒を `i128`、残回数は `i16`、寿命の上限は `u128` の全値。時計の正しさとロックは範囲外 |
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
-| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人かは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分は範囲外 |
+| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人かは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
 
 どのハーネスもループの展開は最大 16 回（`--default-unwind 16`）で足ります。
 `check.sh` は検証ファイルごとに 10 分の制限時間と 12 GiB のアドレス空間の上限を
