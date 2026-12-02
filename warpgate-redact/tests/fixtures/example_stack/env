@@ -1,4 +1,4 @@
-# Pangolin stack settings
+# Example application settings
 DOMAIN=example.invalid
 ACME_EMAIL=admin@example.invalid
 TZ=UTC

@@ -13,9 +13,9 @@ mod common;
 use common::{Site, leaks, options, write};
 use warpgate_redact::pipeline;
 
-const RULES: &str = include_str!("fixtures/pangolin/rules.toml");
-const COMPOSE: &[u8] = include_bytes!("fixtures/pangolin/docker-compose.yml");
-const ENV: &[u8] = include_bytes!("fixtures/pangolin/env");
+const RULES: &str = include_str!("fixtures/example_stack/rules.toml");
+const COMPOSE: &[u8] = include_bytes!("fixtures/example_stack/docker-compose.yml");
+const ENV: &[u8] = include_bytes!("fixtures/example_stack/env");
 const SECRETS: &[&[u8]] = &[
     b"example.invalid",
     b"admin@example.invalid",
@@ -46,11 +46,11 @@ fn the_stack_is_published_without_secrets() {
     assert_eq!(report.withdrawn, Vec::<(String, String)>::new());
     assert_eq!(
         site.listing(),
-        vec!["containers.json", "docker-compose.yaml", "pangolin.env"]
+        vec!["containers.json", "docker-compose.yaml", "exampleapp.env"]
     );
     assert_clean(&site);
 
-    let env = String::from_utf8(site.output("pangolin.env").unwrap()).unwrap();
+    let env = String::from_utf8(site.output("exampleapp.env").unwrap()).unwrap();
     let lines: Vec<&str> = env.lines().collect();
     // Clear keys first (sorted), then tokens.
     assert_eq!(lines.len(), 5);
@@ -62,7 +62,7 @@ fn the_stack_is_published_without_secrets() {
 
     let compose = String::from_utf8(site.output("docker-compose.yaml").unwrap()).unwrap();
     for expected in [
-        "    image: \"docker.io/fosrl/pangolin:1.2.0\"",
+        "    image: \"docker.io/example/app:1.2.0\"",
         "    restart: \"unless-stopped\"",
         "      - \"51820:51820/udp\"",
         "      - \"443:443\"",
@@ -76,7 +76,7 @@ fn the_stack_is_published_without_secrets() {
             "missing {expected:?} in\n{compose}"
         );
     }
-    // The merge key was applied: gerbil's logging has the merged options.
+    // The merge key was applied: the tunnel's logging has the merged options.
     assert!(compose.contains("max-file"));
     // The domain in DOMAIN's own token equals the one in the env file.
     let domain_token = lines[1].trim_start_matches("DOMAIN=");
@@ -89,7 +89,7 @@ fn the_stack_is_published_without_secrets() {
     assert!(!compose.contains('#'));
 
     let containers = String::from_utf8(site.output("containers.json").unwrap()).unwrap();
-    assert!(containers.contains("\"Names\": \"pangolin\""));
+    assert!(containers.contains("\"Names\": \"app\""));
     assert!(containers.contains("\"State\": \"running\""));
     assert!(
         containers.contains("[x:"),
@@ -105,7 +105,7 @@ fn runs_are_stable_and_tokens_are_shared_across_files() {
     site.generate(RULES);
     assert_eq!(first, site.output("docker-compose.yaml").unwrap());
 
-    let env = String::from_utf8(site.output("pangolin.env").unwrap()).unwrap();
+    let env = String::from_utf8(site.output("exampleapp.env").unwrap()).unwrap();
     let domain = env
         .lines()
         .find_map(|line| line.strip_prefix("DOMAIN="))
@@ -140,7 +140,7 @@ fn a_broken_source_is_withdrawn_and_marked() {
         site.output("docker-compose.yaml.unavailable").as_deref(),
         Some(&b"unavailable\n"[..])
     );
-    assert!(site.output("pangolin.env").is_some());
+    assert!(site.output("exampleapp.env").is_some());
     // Fixing it removes the marker.
     write(&site.path("stack/docker-compose.yml"), COMPOSE, 0o644);
     assert_eq!(site.generate(RULES).exit_code(), 0);
@@ -216,7 +216,7 @@ fn incomplete_dictionaries_stop_everything() {
             vec![
                 "containers.json.unavailable",
                 "docker-compose.yaml.unavailable",
-                "pangolin.env.unavailable"
+                "exampleapp.env.unavailable"
             ]
         );
     }
@@ -288,7 +288,7 @@ fn stale_files_are_removed() {
     site.generate(RULES);
     assert_eq!(
         site.listing(),
-        vec!["containers.json", "docker-compose.yaml", "pangolin.env"]
+        vec!["containers.json", "docker-compose.yaml", "exampleapp.env"]
     );
 }
 
@@ -300,11 +300,11 @@ fn explain_prints_paths_and_reasons_but_no_values() {
     for secret in SECRETS {
         assert!(!leaks(text.as_bytes(), secret));
     }
-    assert!(text.contains("/services/pangolin/image  clear"));
+    assert!(text.contains("/services/app/image  clear"));
     assert!(text.contains("redacted  no rule"));
     assert!(text.contains("secret[0] matched 1 value(s)"));
     assert!(
-        !text.contains("fosrl"),
+        !text.contains("example/app"),
         "values must not be printed:\n{text}"
     );
 }

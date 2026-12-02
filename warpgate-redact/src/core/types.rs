@@ -628,7 +628,7 @@ mod tests {
             "nginx",
             "library/nginx:1.25",
             "ghcr.io/acme/app:v2",
-            "docker.io/fosrl/pangolin:1.2.0",
+            "docker.io/example/app:1.2.0",
         ] {
             assert!(ok(&image, good), "{good}");
         }
