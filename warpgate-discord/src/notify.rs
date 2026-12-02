@@ -23,7 +23,7 @@ use warpgate_db_entities::{
 
 use crate::interactions::{chat_request, refusal_text};
 use crate::text::{inline, message};
-use crate::{Bot, http};
+use crate::{Bot, Settings, http};
 
 pub const KIND_REQUEST: &str = "ticket_request";
 pub const KIND_DECISION: &str = "ticket_decision";
@@ -35,7 +35,8 @@ pub const KIND_REPORT: &str = "agent_report";
 /// still seen: each scan looks this far behind its position. The outbox's
 /// uniqueness absorbs the overlap.
 const LOOKBACK: Duration = Duration::seconds(60);
-const SCAN_LIMIT: u64 = 200;
+/// Rows per page of a scan; a scan reads as many pages as its window holds.
+pub(crate) const SCAN_LIMIT: u64 = 200;
 const DELIVERY_BATCH: u64 = 20;
 const MAX_ATTEMPTS: i32 = 20;
 
@@ -104,64 +105,96 @@ pub async fn enqueue(
     Ok(())
 }
 
-/// Queues what happened since the last scan.
+/// Every row of `select` whose `time` lies in `(since, until]`, read in
+/// pages of [`SCAN_LIMIT`] ordered by `(time, id)` until a page comes back
+/// short. However many rows share one window, the scan reads them all and
+/// its position then moves to `until`, so it never gets stuck re-reading the
+/// first page. Paging is by offset within the fixed window: a row committed
+/// meanwhile can shift a page and be read twice, which the outbox absorbs,
+/// but never be passed over.
+async fn window<E>(
+    db: &sea_orm::DatabaseConnection,
+    select: sea_orm::Select<E>,
+    time: E::Column,
+    id: E::Column,
+    since: OffsetDateTime,
+    until: OffsetDateTime,
+) -> Result<Vec<E::Model>, sea_orm::DbErr>
+where
+    E: EntityTrait,
+{
+    let mut rows = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = select
+            .clone()
+            .filter(time.gt(since))
+            .filter(time.lte(until))
+            .order_by_asc(time)
+            .order_by_asc(id)
+            .offset(offset)
+            .limit(SCAN_LIMIT)
+            .all(db)
+            .await?;
+        let read = page.len() as u64;
+        rows.extend(page);
+        if read < SCAN_LIMIT {
+            return Ok(rows);
+        }
+        offset += read;
+    }
+}
+
+/// Queues what happened since the last scan, under the settings in force now.
 pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
-    let s = &bot.settings;
+    let Some(s) = bot.settings().await else {
+        return Ok(());
+    };
     let now = OffsetDateTime::now_utc();
 
     if s.approvals_channel.is_some() {
         let since = cursor(bot, "requests_created").await? - LOOKBACK;
-        let rows = TicketRequest::Entity::find()
-            .filter(TicketRequest::Column::Created.gt(since))
-            .filter(TicketRequest::Column::Created.lte(now))
-            .order_by_asc(TicketRequest::Column::Created)
-            .limit(SCAN_LIMIT)
-            .all(&bot.db)
-            .await?;
-        let mut last = None;
-        for r in rows {
-            enqueue(&bot.db, KIND_REQUEST, &r.id.to_string()).await?;
-            last = Some(r.created);
-        }
-        advance(
-            bot,
-            "requests_created",
-            last.unwrap_or(now - LOOKBACK).max(since + LOOKBACK),
+        for r in window(
+            &bot.db,
+            TicketRequest::Entity::find(),
+            TicketRequest::Column::Created,
+            TicketRequest::Column::Id,
+            since,
+            now,
         )
-        .await?;
+        .await?
+        {
+            enqueue(&bot.db, KIND_REQUEST, &r.id.to_string()).await?;
+        }
+        advance(bot, "requests_created", now).await?;
 
         let since = cursor(bot, "requests_resolved").await? - LOOKBACK;
-        let rows = TicketRequest::Entity::find()
-            .filter(TicketRequest::Column::ResolvedAt.gt(since))
-            .filter(TicketRequest::Column::ResolvedAt.lte(now))
-            .order_by_asc(TicketRequest::Column::ResolvedAt)
-            .limit(SCAN_LIMIT)
-            .all(&bot.db)
-            .await?;
-        let mut last = None;
-        for r in rows {
-            enqueue(&bot.db, KIND_DECISION, &r.id.to_string()).await?;
-            last = r.resolved_at;
-        }
-        advance(
-            bot,
-            "requests_resolved",
-            last.unwrap_or(now - LOOKBACK).max(since + LOOKBACK),
+        for r in window(
+            &bot.db,
+            TicketRequest::Entity::find(),
+            TicketRequest::Column::ResolvedAt,
+            TicketRequest::Column::Id,
+            since,
+            now,
         )
-        .await?;
+        .await?
+        {
+            enqueue(&bot.db, KIND_DECISION, &r.id.to_string()).await?;
+        }
+        advance(bot, "requests_resolved", now).await?;
 
         // A ticket handed out for a request reached its expiry
         let since = cursor(bot, "tickets_expired").await? - LOOKBACK;
-        let tickets = Ticket::Entity::find()
-            .filter(Ticket::Column::Expiry.gt(since))
-            .filter(Ticket::Column::Expiry.lte(now))
-            .order_by_asc(Ticket::Column::Expiry)
-            .limit(SCAN_LIMIT)
-            .all(&bot.db)
-            .await?;
-        let mut last = None;
-        for t in tickets {
-            last = t.expiry;
+        for t in window(
+            &bot.db,
+            Ticket::Entity::find(),
+            Ticket::Column::Expiry,
+            Ticket::Column::Id,
+            since,
+            now,
+        )
+        .await?
+        {
             if let Some(r) = TicketRequest::Entity::find()
                 .filter(TicketRequest::Column::TicketId.eq(t.id))
                 .one(&bot.db)
@@ -170,27 +203,21 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
                 enqueue(&bot.db, KIND_EXPIRED, &r.id.to_string()).await?;
             }
         }
-        advance(
-            bot,
-            "tickets_expired",
-            last.unwrap_or(now - LOOKBACK).max(since + LOOKBACK),
-        )
-        .await?;
+        advance(bot, "tickets_expired", now).await?;
     }
 
     if s.alerts_channel.is_some() && !s.alert_events.is_empty() {
         let since = cursor(bot, "audit").await? - LOOKBACK;
-        let rows = LogEntry::Entity::find()
-            .filter(LogEntry::Column::Target.eq("audit"))
-            .filter(LogEntry::Column::Timestamp.gt(since))
-            .filter(LogEntry::Column::Timestamp.lte(now))
-            .order_by_asc(LogEntry::Column::Timestamp)
-            .limit(SCAN_LIMIT * 5)
-            .all(&bot.db)
-            .await?;
-        let mut last = None;
-        for entry in rows {
-            last = Some(entry.timestamp);
+        for entry in window(
+            &bot.db,
+            LogEntry::Entity::find().filter(LogEntry::Column::Target.eq("audit")),
+            LogEntry::Column::Timestamp,
+            LogEntry::Column::Id,
+            since,
+            now,
+        )
+        .await?
+        {
             if crate::at(&entry.values, "/_type")
                 .as_str()
                 .is_some_and(|t| s.alert_events.contains(t))
@@ -198,12 +225,7 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
                 enqueue(&bot.db, KIND_ALERT, &entry.id.to_string()).await?;
             }
         }
-        advance(
-            bot,
-            "audit",
-            last.unwrap_or(now - LOOKBACK).max(since + LOOKBACK),
-        )
-        .await?;
+        advance(bot, "audit", now).await?;
     }
 
     if s.periodic_checks_channel.is_some()
@@ -211,24 +233,19 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
         || s.work_logs_channel.is_some()
     {
         let since = cursor(bot, "reports").await? - LOOKBACK;
-        let rows = AgentReport::Entity::find()
-            .filter(AgentReport::Column::Created.gt(since))
-            .filter(AgentReport::Column::Created.lte(now))
-            .order_by_asc(AgentReport::Column::Created)
-            .limit(SCAN_LIMIT)
-            .all(&bot.db)
-            .await?;
-        let mut last = None;
-        for r in rows {
-            enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
-            last = Some(r.created);
-        }
-        advance(
-            bot,
-            "reports",
-            last.unwrap_or(now - LOOKBACK).max(since + LOOKBACK),
+        for r in window(
+            &bot.db,
+            AgentReport::Entity::find(),
+            AgentReport::Column::Created,
+            AgentReport::Column::Id,
+            since,
+            now,
         )
-        .await?;
+        .await?
+        {
+            enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
+        }
+        advance(bot, "reports", now).await?;
     }
     Ok(())
 }
@@ -256,9 +273,8 @@ fn body(lines: &[String], components: Option<Value>) -> Value {
     body
 }
 
-fn link(bot: &Bot, fragment: &str) -> Option<String> {
-    bot.settings
-        .admin_url
+fn link(s: &Settings, fragment: &str) -> Option<String> {
+    s.admin_url
         .as_ref()
         .map(|base| format!("<{base}#{fragment}>"))
 }
@@ -296,10 +312,10 @@ fn duration_text(request: &TicketRequest::Model) -> String {
 /// (the object is gone, or its channel is not configured).
 pub(crate) async fn compose(
     bot: &Bot,
+    s: &Settings,
     kind: &str,
     ref_id: &str,
 ) -> Result<Option<Post>, sea_orm::DbErr> {
-    let s = &bot.settings;
     let Ok(id) = Uuid::parse_str(ref_id) else {
         return Ok(None);
     };
@@ -327,7 +343,7 @@ pub(crate) async fn compose(
                     lines.push(format!("Duration: {}", duration_text(&request)));
                     lines.push(format!("Reason: {}", inline(&request.description, 300)));
                     lines.push(format!("Request: `{}`", request.id));
-                    match check_chat_request(chat_request(bot, &request).await?) {
+                    match check_chat_request(chat_request(bot, Some(s), &request).await?) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,
@@ -344,7 +360,7 @@ pub(crate) async fn compose(
                             ));
                         }
                     }
-                    if let Some(l) = link(bot, "/status/requests") {
+                    if let Some(l) = link(s, "/status/requests") {
                         lines.push(l);
                     }
                     if s.record_thread_comments {
@@ -410,7 +426,7 @@ pub(crate) async fn compose(
                 lines.push(format!("Target: {}", inline(target, 100)));
             }
             lines.push(format!("Log entry: `{}`", entry.id));
-            if let Some(l) = link(bot, "/log") {
+            if let Some(l) = link(s, "/log") {
                 lines.push(l);
             }
             Ok(Some(Post {
@@ -446,7 +462,7 @@ pub(crate) async fn compose(
                 lines.push(format!("Target: {}", inline(target, 100)));
             }
             lines.push(format!("Report: `{}`", report.id));
-            if let Some(l) = link(bot, &format!("/status/agent-reports/{}", report.id)) {
+            if let Some(l) = link(s, &format!("/status/agent-reports/{}", report.id)) {
                 lines.push(l);
             }
             Ok(Some(Post {
@@ -463,6 +479,10 @@ pub(crate) async fn compose(
 
 /// Posts due outbox rows.
 pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
+    // Paused while the integration is off or its settings do not validate
+    let Some(settings) = bot.settings().await else {
+        return Ok(());
+    };
     let now = OffsetDateTime::now_utc();
     let due = DiscordOutbox::Entity::find()
         .filter(DiscordOutbox::Column::DeliveredAt.is_null())
@@ -490,7 +510,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
         if claim.rows_affected != 1 {
             continue;
         }
-        let done = match deliver(bot, &item).await {
+        let done = match deliver(bot, &settings, &item).await {
             Ok(()) => true,
             Err(e) => {
                 warn!(kind = %item.kind, error = %e, "Discord notification will be retried");
@@ -519,8 +539,12 @@ enum DeliverError {
     Http(#[from] http::HttpError),
 }
 
-async fn deliver(bot: &Bot, item: &DiscordOutbox::Model) -> Result<(), DeliverError> {
-    let Some(post) = compose(bot, &item.kind, &item.ref_id).await? else {
+async fn deliver(
+    bot: &Bot,
+    settings: &Settings,
+    item: &DiscordOutbox::Model,
+) -> Result<(), DeliverError> {
+    let Some(post) = compose(bot, settings, &item.kind, &item.ref_id).await? else {
         debug!(kind = %item.kind, "Nothing to post");
         return Ok(());
     };
