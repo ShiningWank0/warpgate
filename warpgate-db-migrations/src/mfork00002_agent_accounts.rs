@@ -1,6 +1,6 @@
 //! Agent accounts: a flag on `users` and the `agent_credentials` table.
 //!
-//! Fork migrations are named `fork_NNNNN_*` so they cannot collide with
+//! Fork migrations are named `mforkNNNNN_*` so they cannot collide with
 //! upstream's `mNNNNN_*` names (SeaORM records applied migrations by name).
 
 use sea_orm_migration::prelude::*;

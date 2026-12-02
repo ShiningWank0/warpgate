@@ -26,6 +26,7 @@ members = [
     "warpgate-protocol-rdp",
     "warpgate-protocol-ssh",
     "warpgate-protocol-vnc",
+    "warpgate-redact",
     "warpgate-desktop-ui",
     "warpgate-sso",
     "warpgate-web",

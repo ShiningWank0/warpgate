@@ -49,6 +49,7 @@ spec:
   rate_limit_bytes_per_second: 1048576
   ticket_max_duration_seconds: 3600
   ticket_requests_disabled: false
+  ticket_requests_role_holders_only: true
   ticket_require_approval: true
   require_approval: true
   ticket_max_uses: 5
@@ -59,6 +60,18 @@ spec:
       username: deploy
       allow_insecure_algos: false
       jump_host: ssh-iam
+      channel_policy:
+        shell: false
+        exec: true
+        sftp: true
+        other_subsystems: false
+        pty: false
+        local_port_forwarding: false
+        remote_port_forwarding: false
+        local_socket_forwarding: false
+        remote_socket_forwarding: false
+        x11_forwarding: false
+        agent_forwarding: false
       auth:
         kind: password
         password: secret://vault/kv/ssh#password

@@ -129,38 +129,10 @@ pub const fn check_credential_expiry(
     Ok(())
 }
 
-/// Inputs of the auto-approval decision for a self-service ticket request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AutoApproval {
-    pub permanent: bool,
-    /// The requester holds a role granting the target.
-    pub has_role_access: bool,
-    /// Global `ticket_auto_approve_existing_access`.
-    pub auto_approve_existing_access: bool,
-    /// Per-target `ticket_require_approval`.
-    pub target_requires_approval: bool,
-    pub requester_is_agent: bool,
-    /// `agents.auto_approve` in the configuration file.
-    pub agents_auto_approve: bool,
-}
-
-/// Whether a request is approved without a human. For a human this is the
-/// gateway's existing rule; an agent additionally needs the operator's
-/// `agents.auto_approve` opt-in, so the rule is never wider for agents.
-pub const fn may_auto_approve(a: AutoApproval) -> bool {
-    let existing_rule = !a.permanent
-        && a.has_role_access
-        && a.auto_approve_existing_access
-        && !a.target_requires_approval;
-    existing_rule && (!a.requester_is_agent || a.agents_auto_approve)
-}
-
-/// Whether an agent may file a request at all. An agent's roles bound what it
-/// can ever reach: unlike a human it cannot ask for a target outside them, and
-/// it can never ask for permanent access.
-pub const fn agent_may_request(has_role_access: bool, permanent: bool) -> bool {
-    has_role_access && !permanent
-}
+// Which targets an agent may request, that it never asks for permanent
+// access, and when its requests are approved without a human are decided
+// with everyone else's in `crate::ticket_request_policy`
+// (`may_request_target`, `may_request_permanent`, `auto_approves_request`).
 
 /// `agent-` followed by 1-58 lowercase letters, digits or hyphens, starting
 /// with a letter or digit. The narrow alphabet keeps agent names inert in
@@ -296,50 +268,6 @@ mod tests {
             check_credential_expiry(i64::MIN, i64::MAX, u64::MAX - 1),
             Err(ExpiryRejection::BeyondMaximum)
         );
-    }
-
-    #[test]
-    fn auto_approval_is_never_wider_for_agents() {
-        for bits in 0u8..64 {
-            let bit = |n: u8| bits & (1 << n) != 0;
-            let input = AutoApproval {
-                permanent: bit(0),
-                has_role_access: bit(1),
-                auto_approve_existing_access: bit(2),
-                target_requires_approval: bit(3),
-                requester_is_agent: bit(4),
-                agents_auto_approve: bit(5),
-            };
-            let as_human = may_auto_approve(AutoApproval {
-                requester_is_agent: false,
-                ..input
-            });
-            if may_auto_approve(input) {
-                assert!(as_human, "{input:?}");
-                assert!(!input.target_requires_approval && !input.permanent);
-            }
-            if input.requester_is_agent && !input.agents_auto_approve {
-                assert!(!may_auto_approve(input), "{input:?}");
-            }
-            if !input.requester_is_agent {
-                // Unchanged for humans
-                assert_eq!(
-                    may_auto_approve(input),
-                    !input.permanent
-                        && input.has_role_access
-                        && input.auto_approve_existing_access
-                        && !input.target_requires_approval
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn agents_request_only_within_their_roles() {
-        assert!(agent_may_request(true, false));
-        assert!(!agent_may_request(false, false));
-        assert!(!agent_may_request(true, true));
-        assert!(!agent_may_request(false, true));
     }
 
     #[test]
