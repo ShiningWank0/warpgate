@@ -38,6 +38,17 @@ fn mkdir(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// 32 bytes from the operating system's random source, for key files.
+pub fn random_key() -> Vec<u8> {
+    use std::io::Read;
+    let mut key = Vec::new();
+    fs::File::open("/dev/urandom")
+        .and_then(|source| source.take(32).read_to_end(&mut key))
+        .unwrap();
+    assert_eq!(key.len(), 32);
+    key
+}
+
 pub fn write(path: &Path, contents: &[u8], mode: u32) {
     let _ = fs::remove_file(path);
     fs::write(path, contents).unwrap();
@@ -58,7 +69,7 @@ impl Site {
         for sub in ["etc", "stack", "view"] {
             mkdir(&dir.join(sub));
         }
-        write(&dir.join("etc/token.key"), &[7; 32], 0o600);
+        write(&dir.join("etc/token.key"), &random_key(), 0o600);
         Self { dir }
     }
 
