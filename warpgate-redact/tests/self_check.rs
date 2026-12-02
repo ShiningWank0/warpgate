@@ -31,7 +31,14 @@ fn the_reader_must_not_reach_sources_or_secrets() {
         fs::create_dir_all(dir.join(sub)).unwrap();
         fs::set_permissions(dir.join(sub), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    write(&dir.join("etc/token.key"), &[9; 32], 0o600);
+    let mut key = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(fs::File::open("/dev/urandom").unwrap(), 32),
+        &mut key,
+    )
+    .unwrap();
+    assert_eq!(key.len(), 32);
+    write(&dir.join("etc/token.key"), &key, 0o600);
     write(
         &dir.join("stack/.env"),
         b"DOMAIN=example.invalid\nTZ=UTC\n",
