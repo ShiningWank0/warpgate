@@ -73,13 +73,18 @@ fn only_the_requester_activates_an_approved_temporary_request_once() {
     let status = any_status();
     let permanent: bool = kani::any();
     let activated: bool = kani::any();
-    let decision = activation(is_requester, status, permanent, activated);
+    let eligible: bool = kani::any();
+    let decision = activation(is_requester, status, permanent, activated, eligible);
 
     if decision == Activation::Allowed {
         assert!(is_requester);
         assert_eq!(status, RequestStatus::Approved);
         assert!(!permanent);
         assert!(!activated);
+        assert!(eligible);
+    }
+    if decision == Activation::NoLongerEligible {
+        assert!(is_requester && !eligible);
     }
     // Someone else's request looks the same whatever its state
     if !is_requester {
@@ -89,6 +94,10 @@ fn only_the_requester_activates_an_approved_temporary_request_once() {
     kani::cover!(
         decision == Activation::AlreadyActivated,
         "a second activation is reported"
+    );
+    kani::cover!(
+        decision == Activation::NoLongerEligible,
+        "an approval outlived the requester's eligibility"
     );
 }
 
@@ -216,4 +225,30 @@ fn agents_request_only_within_their_roles_and_never_permanently() {
         assert!(may_request_target(show_all, role_holders_only, holds_role, false));
     }
     kani::cover!(!may && is_agent && show_all && !role_holders_only, "an agent is refused a target people may request");
+}
+
+/// An approved request is activated only while its requester could still ask
+/// for the target: an agent whose role was removed after approval, or a person
+/// once the target is limited to role holders they are not, is refused.
+#[kani::proof]
+fn activation_needs_the_eligibility_that_a_new_request_would() {
+    let show_all: bool = kani::any();
+    let role_holders_only: bool = kani::any();
+    let holds_role: bool = kani::any();
+    let is_agent: bool = kani::any();
+    let eligible = may_request_target(show_all, role_holders_only, holds_role, is_agent);
+    let decision = activation(true, RequestStatus::Approved, false, false, eligible);
+
+    if decision == Activation::Allowed {
+        if is_agent {
+            assert!(holds_role);
+        }
+        if role_holders_only {
+            assert!(holds_role);
+        }
+    }
+    kani::cover!(
+        is_agent && !holds_role && decision == Activation::NoLongerEligible,
+        "an agent without its role is refused"
+    );
 }

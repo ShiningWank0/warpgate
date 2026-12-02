@@ -42,6 +42,12 @@ These properties are enforced by the gateway, not by the client:
   `may_request_permanent` and `auto_approves_request` add the agent
   conditions to the human rule. Kani proves they are never wider for agents
   than for people (`security/kani/ticket_requests.rs`).
+* An approval is not a standing grant. Activation decides again, from the
+  state at that moment, whether the requester could still request the target
+  (`may_request_target`): an agent whose role was removed after approval
+  cannot activate it, and gets 403 with `TicketActivationRefused1` in the
+  audit log. The same holds for people on a target since limited to role
+  holders.
 * Agent requests must name a duration. Tickets are capped by the target's and
   the global maximum, and their lifetime starts at activation.
 * Admin-issued tickets for an agent need an expiry.
@@ -152,6 +158,7 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
+| `TicketActivationRefused1` | An approved request was not activated because its requester may no longer request the target |
 
 Requests, approvals and tickets produce the existing
 `TicketApprovalRequested1`, `TicketApprovalDecided1` and `TicketCreated1`
@@ -261,8 +268,12 @@ warpgate-agent ssh db-replica --duration 10m \
 ## What remains the operator's job
 
 * **Network reachability.** Expose the gateway's HTTPS and SSH listeners to
-  agents only over the private network (for example the tailnet), and set the
-  agent's and the credential's source ranges to it.
+  agents only over the private network (for example the tailnet), and limit
+  the agent to it in two places. The agent's own allowed IP ranges apply to
+  everything it does, the agent API and the use of its tickets on the
+  listeners. A credential's `allowed_source_ranges` apply only to calls to the
+  agent API made with that credential (requests, activation); they do not
+  restrict where a ticket, once handed out, is used.
 * **The target-side account.** The gateway connects to the target as the
   account configured on the target, not as the agent. Give that account only
   what the tier needs: for a read-only tier, no write access; for commands

@@ -21,5 +21,6 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	    !requester_is_a
 agent_policy	warpgate-common/src/agent_policy.rs	    now < expiry	    now <= expiry
 agent_policy	warpgate-common/src/agent_policy.rs	    if lifetime > max_lifetime {	    if false {
 agent_policy	warpgate-common/src/agent_policy.rs	    if expiry <= now {	    if expiry < now {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !still_eligible {	    if false {
 agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.stored >= shape.max_stored {	    } else if shape.stored > shape.max_stored {
 agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES {	    } else if false {

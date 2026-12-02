@@ -17,8 +17,8 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    # Above the 210 min worst case of the per-run limits in security/kani/check.sh.
-    timeout-minutes: 225
+    # Above the 215 min worst case of the per-run limits in security/kani/check.sh.
+    timeout-minutes: 230
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
