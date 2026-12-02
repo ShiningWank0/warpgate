@@ -29,8 +29,12 @@ fn a_change_operation_runs_only_when_granted() {
 #[kani::proof]
 #[kani::unwind(6)]
 fn arguments_are_matched_exactly_once() {
+    // Names are only compared for equality, and seven names (three declared,
+    // four given) have at most seven distinct values: names from 0 to 7
+    // cover every pattern of equal and unequal names
     let declared_all: [u8; 3] = kani::any();
     let provided_all: [u8; 4] = kani::any();
+    kani::assume(declared_all.iter().chain(provided_all.iter()).all(|name| *name < 8));
     let declared_len: usize = kani::any();
     let provided_len: usize = kani::any();
     kani::assume(declared_len <= 3 && provided_len <= 4);
@@ -71,7 +75,9 @@ fn any_part<'a>(literal: &'a [u8], prefix: &'a [u8]) -> Part<'a> {
     match kani::any::<u8>() % 3 {
         0 => Part::Literal(literal),
         1 => Part::Value { prefix, param: 0 },
-        _ => Part::Value { prefix: &[], param: kani::any() },
+        // Every index from 2 up is out of range for two values and behaves
+        // the same, so 0, 1 and 2 cover all of them
+        _ => Part::Value { prefix: &[], param: (kani::any::<u8>() % 3) as usize },
     }
 }
 
