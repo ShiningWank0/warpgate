@@ -18,9 +18,11 @@
 | Kani | エージェントが申請できるのは自分のロールで許可されたターゲットだけで、恒久の申請はできない。エージェントの自動承認は `agents.auto_approve` を有効にしたときだけで、人間の規則より広くならない |
 | Kani | エージェント認証情報は有効期限の瞬間から使えず、発行時の有効期限は未来かつ設定上限以内に限る |
 | Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が 32 KiB 以内かつ JSON にした長さが 48 KiB 以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける。JSON にした長さの測り方（`json_string_bytes`）が serde_json と一致することは Rust のテストで確かめる |
+| Kani | Discord のボタンで決定できるのは、設定ファイルで許可したターゲットの未決定・一時的・上限時間以内の申請を、紐づけ済みで申請を決定する権限を持つ申請者以外の人が押した場合だけ。既定(未設定)では何も決定できない。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
 | SQLite | エージェントはロール外の接続先や恒久アクセスを申請できず、承認必須の接続先は人間の承認を待つ。標準の認証情報（パスワード等）ではログインできない |
 | Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
+| 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
 | SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
@@ -69,6 +71,7 @@ flowchart LR
 | エージェントの申請範囲と自動承認（人間の規則に条件を足すだけ） | `ticket_request_policy.rs` の `may_request_target`、`may_request_permanent`、`auto_approves_request`。`ticket_requests.rs` は申請のたびにこれだけを呼ぶ | Kani、Rust、SQLite、e2e |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
+| Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数（条件付き UPDATE）で行う | Kani、Rust、模擬 Discord |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
 | 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
 | 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
@@ -91,7 +94,8 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 [SSH の期限遷移](../warpgate-protocol-ssh/src/server/session_deadline.rs)、
 [SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs)、
 [チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs)、
-[エージェントの判定](../warpgate-common/src/agent_policy.rs) を、
+[エージェントの判定](../warpgate-common/src/agent_policy.rs)、
+[Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs) を、
 コピーせずにそのまま読み込みます。各ハーネスの前提は次のとおりです。
 
 | ハーネス | 入力の範囲と前提 |
@@ -100,16 +104,17 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
 | `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
+| `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 
-上の 5 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
+上の 6 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
-`check.sh` は、上の 5 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
+`check.sh` は、上の 6 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
-最悪の場合の合計（5 ファイル + 変異 26 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 220 分）より、
-ジョブの上限（235 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
+最悪の場合の合計（6 ファイル + 変異 36 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 275 分）より、
+ジョブの上限（290 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
 Actions（Linux x86-64）でだけ実行し、開発用の Mac では実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを

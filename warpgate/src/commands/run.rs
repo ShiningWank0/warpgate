@@ -239,6 +239,12 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     supervisors.push(tls_listener!("RDP", RdpProtocolServer, rdp));
 
     warpgate_core::ticket_notifications::spawn(&services.db)?;
+    // In its own task, so a slow secret backend cannot hold up startup. It
+    // logs and stays off on any problem; it never stops the gateway.
+    tokio::spawn({
+        let services = services.clone();
+        async move { warpgate_discord::spawn(&services).await }
+    });
 
     tokio::spawn({
         let services = services.clone();

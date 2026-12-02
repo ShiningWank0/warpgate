@@ -98,6 +98,37 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_discord_user_links",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.get_discord_user_links_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_discord_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.create_discord_user_link_with_http_info(
+            sdk.NewDiscordUserLink(
+                discord_user_id=str(uuid4().int % 10**17 + 10**17),
+                user_id=r["user_id"],
+            )
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="delete_discord_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.delete_discord_user_link_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="get_discord_comments",
+        permission="sessions_view",
+        call=lambda api, r: api.get_discord_comments_with_http_info(
+            kind="agent_report", ref_id=str(uuid4())
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_agent_reports",
         permission="sessions_view",
         call=lambda api, r: api.get_agent_reports_with_http_info(),

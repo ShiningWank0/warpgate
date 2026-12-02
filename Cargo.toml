@@ -13,6 +13,7 @@ members = [
     "warpgate-tls",
     "warpgate-core",
     "warpgate-desktop-auth",
+    "warpgate-discord",
     "warpgate-gitops",
     "warpgate-resources",
     "warpgate-db-migrations",

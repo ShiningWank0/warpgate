@@ -1,6 +1,7 @@
 pub mod agent_policy;
 pub mod api;
 pub mod auth;
+pub mod chat_approval_policy;
 mod config;
 pub mod consts;
 pub mod encryption;

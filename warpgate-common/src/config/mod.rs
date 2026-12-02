@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use defaults::{
     _default_agent_credential_max_lifetime, _default_agent_report_max_per_agent,
-    _default_agent_report_retention, _default_audit_retention, _default_cookie_max_age,
-    _default_database_url, _default_false, _default_http_listen, _default_kubernetes_listen,
-    _default_mysql_advertised_version, _default_mysql_listen, _default_postgres_listen,
-    _default_rdp_listen, _default_recordings_path, _default_retention, _default_session_max_age,
-    _default_ssh_inactivity_timeout, _default_ssh_listen, _default_ssh_target_handshake_timeout,
-    _default_vnc_listen,
+    _default_agent_report_retention, _default_audit_retention, _default_chat_approval_max_duration,
+    _default_cookie_max_age, _default_database_url, _default_discord_alert_events, _default_false,
+    _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
+    _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
+    _default_retention, _default_session_max_age, _default_ssh_inactivity_timeout,
+    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -1011,6 +1011,9 @@ pub struct WarpgateConfigStore {
 
     #[serde(default)]
     pub agents: AgentsConfig,
+
+    #[serde(default)]
+    pub discord: DiscordConfig,
 }
 
 /// Limits for agent accounts (non-human identities). Kept in the
@@ -1043,6 +1046,113 @@ impl Default for AgentsConfig {
             credential_max_lifetime: _default_agent_credential_max_lifetime(),
             auto_approve: false,
             reports: <_>::default(),
+        }
+    }
+}
+
+/// The Discord integration: a bot inside Warpgate that connects out to
+/// Discord's Gateway to post notifications and receive button presses.
+/// Warpgate opens no inbound endpoint for Discord. Off by default.
+///
+/// The bot token never goes in this file: it comes from the
+/// `WARPGATE_DISCORD_BOT_TOKEN` environment variable, or from a
+/// `secret://` reference to a configured secret backend in `bot_token`.
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordConfig {
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// A `secret://backend/mount/path#field` reference to the bot token.
+    /// Without it the token is read from `WARPGATE_DISCORD_BOT_TOKEN`.
+    #[serde(default)]
+    pub bot_token: Option<String>,
+
+    /// Base URL of the Warpgate admin interface used in links, such as
+    /// `https://gateway.example.net/@warpgate/admin`. Defaults to one built
+    /// from `external_host`.
+    #[serde(default)]
+    pub admin_url: Option<String>,
+
+    /// Channel IDs (numeric) per kind of notification. A kind without a
+    /// channel is not posted.
+    #[serde(default)]
+    pub channels: DiscordChannels,
+
+    #[serde(default)]
+    pub chat_approval: ChatApprovalConfig,
+
+    /// Audit event types posted to the alerts channel.
+    #[serde(default = "_default_discord_alert_events")]
+    pub alert_events: Vec<String>,
+
+    /// Open a thread under each request and report message and keep what
+    /// people write there in Warpgate. Needs the privileged Message Content
+    /// intent enabled for the bot in the Discord developer portal.
+    #[serde(default)]
+    pub record_thread_comments: bool,
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_token: None,
+            admin_url: None,
+            channels: <_>::default(),
+            chat_approval: <_>::default(),
+            alert_events: _default_discord_alert_events(),
+            record_thread_comments: false,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordChannels {
+    /// Ticket requests and their decisions.
+    #[serde(default)]
+    pub approvals: Option<String>,
+    /// Security alerts (see `alert_events`).
+    #[serde(default)]
+    pub alerts: Option<String>,
+    /// Agent reports of kind `periodic_check`.
+    #[serde(default)]
+    pub periodic_checks: Option<String>,
+    /// Agent reports of kind `vulnerability`.
+    #[serde(default)]
+    pub vulnerabilities: Option<String>,
+    /// Agent reports of kind `work_log`.
+    #[serde(default)]
+    pub work_logs: Option<String>,
+}
+
+/// Which ticket requests may be approved or denied with Discord buttons.
+/// Nothing is, unless targets are listed here. Even then, only temporary
+/// requests no longer than `max_duration`, for targets not limited to role
+/// holders, by a person an administrator linked to a Warpgate user who may
+/// decide requests and did not file this one. Everything else is decided in
+/// the admin interface only.
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatApprovalConfig {
+    /// Target names whose requests may be decided from Discord.
+    #[serde(default)]
+    pub targets: Vec<String>,
+
+    #[serde(
+        default = "_default_chat_approval_max_duration",
+        with = "humantime_serde"
+    )]
+    #[schemars(with = "String")]
+    pub max_duration: Duration,
+}
+
+impl Default for ChatApprovalConfig {
+    fn default() -> Self {
+        Self {
+            targets: vec![],
+            max_duration: _default_chat_approval_max_duration(),
         }
     }
 }
@@ -1087,6 +1197,7 @@ impl Default for WarpgateConfigStore {
             rdp: <_>::default(),
             log: <_>::default(),
             agents: <_>::default(),
+            discord: <_>::default(),
         }
     }
 }

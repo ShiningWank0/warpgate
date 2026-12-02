@@ -1,6 +1,10 @@
 <script lang="ts">
     import { Alert } from '@sveltestrap/sveltestrap'
-    import { type AgentReportDetail, api } from 'admin/lib/api'
+    import {
+        type AgentReportDetail,
+        api,
+        type DiscordCommentView,
+    } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
@@ -19,9 +23,15 @@
     let error: string | null = $state(null)
     setCurrentSidebarSubtitle(() => report?.title)
 
+    let comments: DiscordCommentView[] = $state([])
+
     const loadPromise = (async () => {
         try {
             report = await api.getAgentReport({ id: params.id })
+            comments = await api.getDiscordComments({
+                kind: 'agent_report',
+                refId: params.id,
+            })
         } catch (e) {
             error = await stringifyError(e)
         }
@@ -101,6 +111,24 @@
             </p>
             <!-- Text interpolation only: never {@html} for agent output. -->
             <pre class="report-body">{report.body}</pre>
+
+            {#if comments.length}
+                <h2 class="h5 mt-4">Discussion from Discord</h2>
+                <p class="text-muted small">
+                    Recorded from the report's Discord thread. Shown as plain
+                    text.
+                </p>
+                {#each comments as comment (comment.id)}
+                    <div class="comment mb-3">
+                        <small class="text-muted">
+                            {comment.authorUsername ??
+                                `Discord ${comment.authorDiscordId}`}
+                            · <RelativeDate date={comment.created} />
+                        </small>
+                        <pre class="comment-body">{comment.content}</pre>
+                    </div>
+                {/each}
+            {/if}
         {/if}
     </Loadable>
 </PermissionGate>
@@ -108,6 +136,12 @@
 <style lang="scss">
     .title {
         overflow-wrap: anywhere;
+    }
+
+    .comment-body {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin: 0;
     }
 
     .report-body {

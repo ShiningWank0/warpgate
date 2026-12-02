@@ -19,6 +19,33 @@
       "type": "string",
       "default": "sqlite:data/db"
     },
+    "discord": {
+      "$ref": "#/$defs/DiscordConfig",
+      "default": {
+        "admin_url": null,
+        "alert_events": [
+          "SshChannelDenied1",
+          "AgentRequestRefused1",
+          "AgentCredentialSourceRejected1",
+          "AgentCredentialExpired1",
+          "ChatTicketDecisionRefused1"
+        ],
+        "bot_token": null,
+        "channels": {
+          "alerts": null,
+          "approvals": null,
+          "periodic_checks": null,
+          "vulnerabilities": null,
+          "work_logs": null
+        },
+        "chat_approval": {
+          "max_duration": "1h",
+          "targets": []
+        },
+        "enabled": false,
+        "record_thread_comments": false
+      }
+    },
     "external_host": {
       "type": [
         "string",
@@ -190,6 +217,135 @@
           }
         }
       }
+    },
+    "ChatApprovalConfig": {
+      "description": "Which ticket requests may be approved or denied with Discord buttons.\nNothing is, unless targets are listed here. Even then, only temporary\nrequests no longer than `max_duration`, for targets not limited to role\nholders, by a person an administrator linked to a Warpgate user who may\ndecide requests and did not file this one. Everything else is decided in\nthe admin interface only.",
+      "type": "object",
+      "properties": {
+        "max_duration": {
+          "type": "string",
+          "default": "1h"
+        },
+        "targets": {
+          "description": "Target names whose requests may be decided from Discord.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiscordChannels": {
+      "type": "object",
+      "properties": {
+        "alerts": {
+          "description": "Security alerts (see `alert_events`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "approvals": {
+          "description": "Ticket requests and their decisions.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "periodic_checks": {
+          "description": "Agent reports of kind `periodic_check`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "vulnerabilities": {
+          "description": "Agent reports of kind `vulnerability`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "work_logs": {
+          "description": "Agent reports of kind `work_log`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiscordConfig": {
+      "description": "The Discord integration: a bot inside Warpgate that connects out to\nDiscord's Gateway to post notifications and receive button presses.\nWarpgate opens no inbound endpoint for Discord. Off by default.\n\nThe bot token never goes in this file: it comes from the\n`WARPGATE_DISCORD_BOT_TOKEN` environment variable, or from a\n`secret://` reference to a configured secret backend in `bot_token`.",
+      "type": "object",
+      "properties": {
+        "admin_url": {
+          "description": "Base URL of the Warpgate admin interface used in links, such as\n`https://gateway.example.net/@warpgate/admin`. Defaults to one built\nfrom `external_host`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "alert_events": {
+          "description": "Audit event types posted to the alerts channel.",
+          "type": "array",
+          "default": [
+            "SshChannelDenied1",
+            "AgentRequestRefused1",
+            "AgentCredentialSourceRejected1",
+            "AgentCredentialExpired1",
+            "ChatTicketDecisionRefused1"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "bot_token": {
+          "description": "A `secret://backend/mount/path#field` reference to the bot token.\nWithout it the token is read from `WARPGATE_DISCORD_BOT_TOKEN`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "channels": {
+          "description": "Channel IDs (numeric) per kind of notification. A kind without a\nchannel is not posted.",
+          "$ref": "#/$defs/DiscordChannels",
+          "default": {
+            "alerts": null,
+            "approvals": null,
+            "periodic_checks": null,
+            "vulnerabilities": null,
+            "work_logs": null
+          }
+        },
+        "chat_approval": {
+          "$ref": "#/$defs/ChatApprovalConfig",
+          "default": {
+            "max_duration": "1h",
+            "targets": []
+          }
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "record_thread_comments": {
+          "description": "Open a thread under each request and report message and keep what\npeople write there in Warpgate. Needs the privileged Message Content\nintent enabled for the bot in the Discord developer portal.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "HttpConfig": {
       "type": "object",

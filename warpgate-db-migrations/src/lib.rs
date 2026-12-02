@@ -118,6 +118,7 @@ mod m00102_permanent_access_requests;
 mod mfork00001_ticket_requests_role_holders_only;
 mod mfork00002_agent_accounts;
 mod mfork00003_agent_reports;
+mod mfork00004_discord;
 
 pub(crate) mod helpers;
 
@@ -236,6 +237,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00001_ticket_requests_role_holders_only::Migration),
             Box::new(mfork00002_agent_accounts::Migration),
             Box::new(mfork00003_agent_reports::Migration),
+            Box::new(mfork00004_discord::Migration),
         ]
     }
 }
