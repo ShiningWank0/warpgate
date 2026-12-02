@@ -15,14 +15,20 @@ from .test_ssh_proto import common_args, setup_user_and_target
 from .util import wait_port
 
 CATALOG = (Path(__file__).parent / "images/dispatcher-server/catalog").read_text()
-DISPATCHER_CONFIG = """
-Match User warpgate-agent
-    ForceCommand /usr/local/libexec/warpgate-dispatcher
-    PermitTTY no
-    AllowTcpForwarding no
-    AllowAgentForwarding no
-    X11Forwarding no
-"""
+
+def documented_sshd_config():
+    """The sshd settings docs/named-operations.md asks for, used as they are"""
+    doc = (Path(__file__).parent.parent / "docs/named-operations.md").read_text()
+    blocks = [
+        block.split("```", 1)[0]
+        for block in doc.split("```sshconfig\n")[1:]
+        if block.startswith("Match User warpgate-agent")
+    ]
+    assert len(blocks) == 1, "the document has one sshd block for the agent account"
+    return blocks[0]
+
+
+DISPATCHER_CONFIG = documented_sshd_config()
 
 # Exit codes of the dispatcher
 TIMEOUT, OUTPUT_LIMIT, REFUSED = 124, 125, 126
@@ -123,6 +129,21 @@ class Test:
 
         code, out, _ = run("echo-word word=alpha")
         assert (code, out) == (0, b"alpha\n")
+        # The client's environment variables do not reach the target
+        client = processes.start_ssh_client(
+            f"{user.username}:{target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            "-T",
+            "-o",
+            "SetEnv=LD_PRELOAD=/tmp/x.so",
+            *common_args,
+            "echo-word word=beta",
+            password="123",
+            stderr=subprocess.PIPE,
+        )
+        out, _ = client.communicate(timeout=timeout)
+        assert (client.returncode, out) == (0, b"beta\n")
         # The operation runs as its own account through the sudo rule
         code, out, _ = run("whoami-observe")
         assert (code, out) == (0, b"warpgate-observe\n")
@@ -155,9 +176,26 @@ class Test:
         assert "echo-word word=alpha" in {entry.get("request") for entry in requested}
         finished = logged(shared_wg, user.username, "SshNamedOperationFinished1")
         assert any(
-            entry.get("operation") == "echo-word" and str(entry.get("exit_code")) == "0"
+            entry.get("operation") == "echo-word"
+            and entry.get("ended") == "exit_status"
+            and str(entry.get("exit_code")) == "0"
             for entry in finished
         )
+        # One finished record per accepted operation
+        deadline = time.monotonic() + 15
+        while True:
+            requested = logged(shared_wg, user.username, "SshNamedOperationRequested1")
+            finished = logged(shared_wg, user.username, "SshNamedOperationFinished1")
+            if len(finished) == len(requested) or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        assert len(finished) == len(requested), (finished, requested)
+        env_denied = [
+            entry
+            for entry in logged(shared_wg, user.username, "SshChannelDenied1")
+            if entry.get("kind") == "env"
+        ]
+        assert any(entry.get("variable") == "LD_PRELOAD" for entry in env_denied)
 
     def test_the_dispatcher_stops_requests_that_skip_warpgate(
         self, processes: ProcessManager, timeout, dispatcher_port

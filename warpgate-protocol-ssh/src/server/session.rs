@@ -54,6 +54,7 @@ use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
+use super::named_running::{Ending, NamedRunning};
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_deadline::SessionDeadline;
@@ -200,8 +201,8 @@ pub struct ServerSession {
     channel_policy: ChannelPolicyState,
     /// The selected target's named operations, if it has any
     named_operations: Option<NamedGate>,
-    /// The operation each channel runs, for the record of its exit status
-    named_running: HashMap<Uuid, String>,
+    /// Accepted operations until each has its one finished record
+    named_running: NamedRunning,
 }
 
 /// The named-operations gate of the selected target
@@ -568,7 +569,7 @@ impl ServerSession {
             client_closer: Some(client_closer),
             channel_policy: ChannelPolicyState::Unknown,
             named_operations: None,
-            named_running: HashMap::new(),
+            named_running: NamedRunning::default(),
         };
 
         let mut so_rx = this.service_output.subscribe();
@@ -1060,7 +1061,11 @@ impl ServerSession {
             .as_ref()
             .map(|u| u.username.clone())
             .unwrap_or_default();
-        let decision = gate.check(request);
+        // An operation the gateway cannot tie to a channel could never get
+        // its finished record, so it is not accepted
+        let decision = gate
+            .check(request)
+            .and_then(|accepted| channel_id.map(|_| accepted).ok_or("unknown_channel"));
         match decision {
             Ok((operation, canonical)) => {
                 info!(
@@ -1074,8 +1079,10 @@ impl ServerSession {
                     request = %canonical,
                     "Named operation requested"
                 );
-                if let Some(channel_id) = channel_id {
-                    self.named_running.insert(channel_id, operation);
+                if let Some(channel_id) = channel_id
+                    && let Some(replaced) = self.named_running.start(channel_id, operation)
+                {
+                    self.record_named_finished(channel_id, &replaced, &Ending::Replaced);
                 }
                 Some(canonical)
             }
@@ -1095,6 +1102,32 @@ impl ServerSession {
                 );
                 None
             }
+        }
+    }
+
+    /// The one finished record of an accepted operation
+    fn record_named_finished(&self, channel: Uuid, operation: &str, ending: &Ending) {
+        let (exit_code, signal) = match ending {
+            Ending::ExitStatus(code) => (code.to_string(), String::new()),
+            Ending::ExitSignal(signal) => (String::new(), signal.clone()),
+            _ => (String::new(), String::new()),
+        };
+        info!(
+            target: "audit",
+            _type = "SshNamedOperationFinished1",
+            session = %self.id,
+            channel_id = %channel,
+            operation = %operation,
+            ended = ending.kind(),
+            exit_code = %exit_code,
+            signal = %signal,
+            "Named operation finished"
+        );
+    }
+
+    fn finish_named_operation(&mut self, channel: Uuid, ending: &Ending) {
+        if let Some(operation) = self.named_running.finish(&channel) {
+            self.record_named_finished(channel, &operation, ending);
         }
     }
 
@@ -1606,6 +1639,41 @@ impl ServerSession {
                 return Ok(());
             }
         }
+        // Only the canonical request line may reach a target with named
+        // operations: the client's environment variables are not passed on
+        let event = match event {
+            ServerHandlerEvent::EnvRequest(channel, name, _, reply)
+                if self.named_operations.is_some() =>
+            {
+                warn!(
+                    target: "audit",
+                    _type = "SshChannelDenied1",
+                    session = %self.id,
+                    channel_id = %self
+                        .channels
+                        .uuid_for(channel)
+                        .map(|id| id.to_string())
+                        .unwrap_or_default(),
+                    target_name = %self
+                        .named_operations
+                        .as_ref()
+                        .map(|gate| gate.target.as_str())
+                        .unwrap_or_default(),
+                    user = %self
+                        .user_info
+                        .as_ref()
+                        .map(|u| u.username.as_str())
+                        .unwrap_or_default(),
+                    kind = "env",
+                    requested_by = "client",
+                    variable = %name.as_bytes().get(..64).unwrap_or(name.as_bytes()).escape_ascii(),
+                    "Environment variable refused on a target with named operations"
+                );
+                let _ = reply.send(());
+                return Ok(());
+            }
+            event => event,
+        };
         // An exec request on a target with named operations must be one of
         // them. What goes on to the target is the request rebuilt from what
         // was accepted
@@ -1907,7 +1975,7 @@ impl ServerSession {
                 }
             }
             RCEvent::Close(channel) => {
-                self.named_running.remove(&channel);
+                self.finish_named_operation(channel, &Ending::ClosedWithoutStatus);
                 match self.client_channel(&channel) {
                     Ok(Some((handle, id))) => {
                         self.release_held_eof(&channel, &handle, id)?;
@@ -1932,17 +2000,7 @@ impl ServerSession {
                 }
             }
             RCEvent::ExitStatus(channel, code) => {
-                if let Some(operation) = self.named_running.remove(&channel) {
-                    info!(
-                        target: "audit",
-                        _type = "SshNamedOperationFinished1",
-                        session = %self.id,
-                        channel_id = %channel,
-                        operation = %operation,
-                        exit_code = code,
-                        "Named operation finished"
-                    );
-                }
+                self.finish_named_operation(channel, &Ending::ExitStatus(code));
                 if let Some((handle, id)) = self.client_channel(&channel)? {
                     self.channel_writer.exit_status(handle.clone(), id, code)?;
                     self.release_held_eof(&channel, &handle, id)?;
@@ -1955,6 +2013,10 @@ impl ServerSession {
                 error_message,
                 lang_tag,
             } => {
+                self.finish_named_operation(
+                    channel,
+                    &Ending::ExitSignal(format!("{signal_name:?}")),
+                );
                 if let Some((handle, id)) = self.client_channel(&channel)? {
                     self.channel_writer.exit_signal(
                         handle.clone(),
@@ -3328,6 +3390,9 @@ impl ServerSession {
 
 impl Drop for ServerSession {
     fn drop(&mut self) {
+        for (channel, operation) in self.named_running.drain() {
+            self.record_named_finished(channel, &operation, &Ending::SessionEnded);
+        }
         let _ = self.rc_abort_tx.send(());
         info!("Closed session");
         debug!("Dropped");

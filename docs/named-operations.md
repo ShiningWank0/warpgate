@@ -186,6 +186,13 @@ Match User warpgate-agent
     PermitTunnel no
 ```
 
+環境変数: このアカウントにはクライアントの環境変数を渡しません。`AcceptEnv` は
+足し算で、`Match` の中から全体の設定を打ち消すことはできません（sshd_config(5)）。
+配布元の既定の `AcceptEnv LANG LC_*`（Debian）を全体の設定から外し、必要なら
+ほかのアカウントの `Match` の中に書いてください。Warpgate は名前付きの操作の
+ターゲットへ `env` の要求を送らず、dispatcher はプログラムに固定の環境変数だけを
+渡します。
+
 ```text
 # /etc/sudoers.d/warpgate-dispatcher
 Defaults!/usr/local/libexec/warpgate-dispatcher env_reset, !requiretty
@@ -237,14 +244,19 @@ spec:
 - ターゲット選択メニューからは選べません（メニューで出した要求は、この検査を通らずに
   ためられるため）。接続するときにターゲット名を指定します。
 - Web SSH はチャネルポリシー（シェルと PTY が必要）で開けません。
+- クライアントの `env` の要求（環境変数）はターゲットへ送らず、`SshChannelDenied1`
+  （`kind` は `env`）として記録します。ターゲットへ届くのは、正規化した要求の 1 行だけです。
+- Warpgate がチャネルを特定できない要求は受け付けません（理由 `unknown_channel`）。
+  受け付けたものには必ず終了の記録が 1 つ残るようにするためです。
 
 ### 監査と記録
 
 | イベント | 内容 |
 | --- | --- |
 | `SshNamedOperationRequested1` | 受け付けた操作。`operation`、正規化した `request`、`target_name`、`user`、`session`、`channel_id` |
-| `SshNamedOperationDenied1` | 拒否。`reason`（`malformed` `too_long` `unknown_operation` `unknown_argument` `duplicate_argument` `missing_argument` `invalid_value` `not_permitted` `catalog_invalid` `channel_policy_not_exec_only` `menu_selection`）と、表示用に制御文字をエスケープした要求（512 バイトまで） |
-| `SshNamedOperationFinished1` | 終了。`operation` と `exit_code` |
+| `SshNamedOperationDenied1` | 拒否。`reason`（`malformed` `too_long` `unknown_operation` `unknown_argument` `duplicate_argument` `missing_argument` `invalid_value` `not_permitted` `catalog_invalid` `channel_policy_not_exec_only` `menu_selection` `unknown_channel`）と、表示用に制御文字をエスケープした要求（512 バイトまで） |
+| `SshNamedOperationFinished1` | 終了。受け付けた操作ごとにちょうど 1 つ。`operation`、終わり方の `ended`（`exit_status` 終了コードあり、`exit_signal` シグナルで終了、`closed_without_status` 終了コードもシグナルも無くチャネルが閉じた、`session_ended` 実行中にセッションが終わった）、`exit_code`、`signal` |
+| `SshChannelDenied1`（`kind` が `env`） | 名前付きの操作のターゲットで拒否した環境変数の要求。変数名（64 バイトまで、エスケープ済み） |
 | `SshExecRequested1` | 従来どおり。正規化した要求が記録される |
 
 出力は、従来の exec の記録（セッションの録画）に残ります。出力の量は、ターゲットの
