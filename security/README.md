@@ -15,11 +15,18 @@
 | Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
 | Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
 | Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで |
+| Kani | エージェントが申請できるのは自分のロールで許可されたターゲットだけで、恒久の申請はできない。エージェントの自動承認は `agents.auto_approve` を有効にしたときだけで、人間の規則より広くならない |
+| Kani | エージェント認証情報は有効期限の瞬間から使えず、発行時の有効期限は未来かつ設定上限以内に限る |
+| Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が上限以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける |
+| Kani | Discord のボタンで決定できるのは、設定ファイルで許可したターゲットの未決定・一時的・上限時間以内の申請を、紐づけ済みで申請を決定する権限を持つ申請者以外の人が押した場合だけ。既定(未設定)では何も決定できない。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
+| SQLite | エージェントはロール外の接続先や恒久アクセスを申請できず、承認必須の接続先は人間の承認を待つ。標準の認証情報（パスワード等）ではログインできない |
 | Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
 | Kani | 名前付きの操作: 変更の操作は名前で許可されたときだけ実行でき、読み取りの許可では動かない |
 | Kani | 名前付きの操作: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
 | Kani | 名前付きの操作: カタログの各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
 | Kani | 名前付きの操作を設定したターゲットで操作を実行するのは、チャネルポリシーが exec だけを許すときに限る（「exec のみ」の判定は exec 以外をすべて拒否するポリシーと一致する） |
+| SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
+| 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
 | SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
@@ -65,6 +72,11 @@ flowchart LR
 | チケットを申請できるか（`may_request_ticket_for`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請対象一覧で使う | Kani、Rust、SQLite、e2e |
 | `ticket_requests_disabled` | `warpgate-core/src/ticket_requests.rs`、`ticket_request_targets.rs` | e2e |
 | 自動承認の条件 | `ticket_request_policy.rs` の `auto_approves` | Kani、Rust、e2e |
+| エージェントの申請範囲と自動承認（人間の規則に条件を足すだけ） | `ticket_request_policy.rs` の `may_request_target`、`may_request_permanent`、`auto_approves_request`。`ticket_requests.rs` は申請のたびにこれだけを呼ぶ | Kani、Rust、SQLite、e2e |
+| エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
+| エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
+| Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数（条件付き UPDATE）で行う | Kani、Rust、模擬 Discord |
+| エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで数える | Kani、Rust、SQLite、e2e |
 | 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
 | 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
 | 有効化時の期間の再上限 | `ticket_request_policy.rs` の `activation_duration` | Kani、SQLite |
@@ -80,6 +92,8 @@ flowchart LR
 | Warpgate 側の名前付きの操作の検査（抜け道の要求、exec のみでない構成、壊れたカタログ、変更の操作の許可） | `warpgate-protocol-ssh/src/server/session.rs` の `NamedGate` | Rust、e2e（`test_named_operations.py`）。判定の中身は `warpgate-named-ops` と同じ |
 | dispatcher の設定ファイルの所有者、実行アカウント、時間と出力の上限 | `warpgate-named-ops/src/bin/warpgate-dispatcher.rs` | Rust、e2e。証明の範囲外 |
 | ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
+| 伏せ字ビュー: 値とキーを平文にしてよいか（許可リスト、型、辞書） | `warpgate-redact/src/core/tree.rs` の `combine_scalar`、`combine_key` と `types.rs`、`path.rs` | Kani（組み合わせ、パスの照合、型）、Rust（全数・ランダム）。下の「伏せ字ビュー」を参照 |
+| 伏せ字ビュー: 秘密の照合と公開前の最終チェック | `warpgate-redact/src/core/matcher.rs` の `gate`、`decide` | Rust（全数テスト、秘密を埋め込んだランダム文書）。証明の範囲外 |
 | MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
 
 ## Kani の前提と範囲
@@ -87,7 +101,9 @@ flowchart LR
 Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket_policy.rs)、
 [SSH の期限遷移](../warpgate-protocol-ssh/src/server/session_deadline.rs)、
 [SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs)、
-[チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs) を、
+[チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs)、
+[エージェントの判定](../warpgate-common/src/agent_policy.rs)、
+[Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs) を、
 コピーせずにそのまま読み込みます。各ハーネスの前提は次のとおりです。
 
 | ハーネス | 入力の範囲と前提 |
@@ -96,12 +112,18 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
 | `named_operations` | 区分は 2 値、許可は真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。文字列の解析と型の検査は範囲外（Rust のテストで確認） |
-| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人かは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
+| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
+| `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
+| `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 
-どのハーネスもループの展開は最大 16 回（`--default-unwind 16`）で足ります。
-`check.sh` は検証ファイルごとに 10 分の制限時間と 12 GiB のアドレス空間の上限を
-付けて実行し、超えた場合は失敗にします。証明を通すためにこれらの上限を
-引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
+上の 6 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
+伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
+`check.sh` は、上の 6 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
+どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
+10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
+満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
+最悪の場合の合計（6 ファイル + 変異 34 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 265 分）より、
+ジョブの上限（280 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
 Actions（Linux x86-64）でだけ実行し、開発用の Mac では実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを
@@ -127,3 +149,34 @@ CI と同じチェックは次のコマンドです（Linux x86-64 の CI 用。
 bash security/kani/check.sh
 cargo test --locked -p warpgate-core --features sqlite --lib security_invariant
 ```
+
+## 伏せ字ビュー（warpgate-redact）
+
+[warpgate-redact](../docs/redact.md) は、設定ファイルなどを許可リストに沿って伏せ字にし、
+読み取り専用アカウント向けのディレクトリへ公開します。判定の中核
+（[`warpgate-redact/src/core`](../warpgate-redact/src/core)）は `std` だけを使います。
+文字列を走査する部分は Kani では CI の時間内に終わらなかったため、**判定の組み合わせだけを Kani で
+証明し、文字列の扱いは有界の全数テストとランダムテストで確かめます**。どの性質をどの方法で
+確かめているかは次のとおりです。
+
+| 性質 | 内容 | 確認方法 |
+| --- | --- | --- |
+| 1 | 最終チェックを通ったバイト列には、辞書の値も、決められた変形（ASCII の大文字小文字、`.` `-` `_` の有無、ドット区切りの逆順）をした値も含まれず、最終チェックを通らないものは公開されない | **テスト**: `a A b . - _` からなる 6 バイトまでの全文字列 × 3 バイトまでの全辞書項目で、走査・照合・最終チェックを素直に書いた仕様と比較（全数）。印字できないバイトは 256 通りすべてを確認。公開の判断は単体テスト。全工程は `planted_secrets` |
+| 2 | 平文で出る値とキーは、辞書の値を含まず、平文にできる文字だけからなり、規則が許可し型が受け入れたものだけで、それ以外はすべて正しい種類のトークンになる | **Kani**（`redact_tree`）: 判定の組み合わせ（辞書の一致・文字の適否・規則ごとのパス一致／型の有無／型の受け入れ）を規則 4 つまでのすべての組み合わせで証明。**テスト**: 木をたどる処理が各要素をその要素自身のパスで判定し、結果どおりに出力することは、ランダムな木と規則 6 万組で確認 |
+| 3 | パスの照合は、規則が対象とするパスにしか一致しない（長さの違うパスや、前方だけの一致で一致しない） | **Kani**（`redact_path`）: 1 段ごとの一致を任意の表に置き換え、4 段までのすべてのパターンとパスで「同じ長さで全段が一致するときだけ一致」「キーを平文にできるのは、親のパスに一致する前方部分の次の段が名前を挙げたときだけ」を証明。**テスト**: 1 段の一致（リテラル・`*`・型付きキー・`[]` とキー・列要素の全組み合わせ）は単体テスト |
+| 4 | 組み込みの各型は、その型の文字種と長さに収まる文字列しか受け入れない | **Kani**（`redact_types`）: 任意のバイトからなる文字列で、`bool` `int` `port` `identifier` `duration` は 7 バイトまで、`version` `enum` は 4 バイトまで。**テスト**: コンテナイメージ参照（`image`）とポート対応（`port_mapping`）は、Kani では CI で完了しなかったため（`image` は 5 バイトでも約 2 分でランナーごと停止、`port_mapping` は 4 バイトで 10 GiB のメモリ上限に到達）、短い文字列の全数テストとランダムテストで確認。`image` は `a 1 / : @ . - _ A` からなる 6 バイトまでの全文字列（レジストリの設定 3 通り）と 30 万件、`port_mapping` は `0 1 9 : / - t c p u d s x .` からなる 6 バイトまでの全文字列と 30 万件。上限の長さ（32、64、128、255 バイト）も単体テスト |
+
+証明の外にあるもの（テストで確認）: 文字列の照合と最終チェック、木をたどる処理、写像の並べ替え、
+YAML・JSON・TOML のパーサ（`saphyr-parser`、`serde_json`、`toml_edit`）と env 形式の読み取り、
+出力の整形、ファイルシステムの操作、鍵付き MAC（HMAC-SHA-256）、コマンドの実行、
+読み取りアカウントでの自己検査。`planted_secrets` は、4 つの形式の文書に値・キー・コメント・
+アンカー名・エスケープ・許可リストの中へ秘密を埋め込んで全工程を通し、公開されたどのバイト列にも
+秘密が（上の変形でも）現れないことを確かめます（CI では各形式 2000 件）。
+
+空証明と弱い確認を防ぐため、次の仕組みを入れています。
+
+- 各ハーネスに `kani::cover!` を置き、`check.sh` は満たされない cover が一つでもあれば失敗にします。
+- `check.sh` は伏せ字ビューのハーネスを 1 本ずつ実行し、時間とメモリの上限（上の「Kani の前提と範囲」を参照）を超えた場合はそのハーネスの失敗として扱います。
+- `Redaction proof mutants` ワークフローは、[`redact_mutants.py`](kani/redact_mutants.py) の 22 種類の 1 行の壊し方をひとつずつ適用し、対応する Kani ハーネスまたはテストが失敗することを確かめます。
+
+Kani は GitHub Actions でのみ実行してください（メモリを大きく使うため、手元の Mac では実行しない）。

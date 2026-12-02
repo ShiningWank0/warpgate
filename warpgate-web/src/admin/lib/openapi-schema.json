@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
+    "version": "v0.31.0-42-gd57582e1-modified"
   },
   "servers": [
     {
@@ -3084,6 +3084,547 @@
         "operationId": "delete_user_admin_role"
       }
     },
+    "/agents": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentModel"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agents"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentDataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_agent"
+      }
+    },
+    "/agents/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentDataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_agent"
+      },
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_agent"
+      }
+    },
+    "/agents/{id}/credentials": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentCredentialModel"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent_credentials"
+      },
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAgentCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialAndSecret"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_agent_credential"
+      }
+    },
+    "/agents/{id}/credentials/{credential_id}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "credential_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "revoke_agent_credential"
+      }
+    },
+    "/agent-reports": {
+      "get": {
+        "summary": "Reports, newest first, filtered by kind, severity, agent and period.",
+        "parameters": [
+          {
+            "name": "kind",
+            "schema": {
+              "$ref": "#/components/schemas/AgentReportKind"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "severity",
+            "schema": {
+              "$ref": "#/components/schemas/AgentReportSeverity"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "agent_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "since",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "until",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "format": "uint64"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "uint64"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse_AgentReportSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent_reports"
+      }
+    },
+    "/agent-reports/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent_report"
+      }
+    },
     "/users/{user_id}/credentials/passwords": {
       "get": {
         "parameters": [
@@ -5464,6 +6005,173 @@
         ],
         "operationId": "get_gitops_history_latest"
       }
+    },
+    "/discord/user-links": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscordUserLinkView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_discord_user_links"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDiscordUserLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordUserLinkView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_discord_user_link"
+      }
+    },
+    "/discord/user-links/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_discord_user_link"
+      }
+    },
+    "/discord/comments": {
+      "get": {
+        "summary": "Comments recorded from the Discord thread of a request or report,\noldest first.",
+        "parameters": [
+          {
+            "name": "kind",
+            "schema": {
+              "$ref": "#/components/schemas/DiscordCommentKind"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "ref_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscordCommentView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_discord_comments"
+      }
     }
   },
   "components": {
@@ -5696,6 +6404,258 @@
           },
           "ticket_requests_manage": {
             "type": "boolean"
+          }
+        }
+      },
+      "AgentCredentialAndSecret": {
+        "type": "object",
+        "title": "AgentCredentialAndSecret",
+        "required": [
+          "credential",
+          "secret"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/AgentCredentialModel"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Shown once. Hand it to the agent through a secret store; it is not\nrecoverable."
+          }
+        }
+      },
+      "AgentCredentialModel": {
+        "type": "object",
+        "title": "AgentCredentialModel",
+        "required": [
+          "id",
+          "label",
+          "created",
+          "expiry",
+          "expired"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiry": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "created_by_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "allowed_source_ranges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_used_ip": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentDataRequest": {
+        "type": "object",
+        "title": "AgentDataRequest",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "Must start with `agent-`, then lowercase letters, digits and hyphens."
+          },
+          "description": {
+            "type": "string"
+          },
+          "allowed_ip_ranges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AgentModel": {
+        "type": "object",
+        "title": "AgentModel",
+        "required": [
+          "id",
+          "username",
+          "description",
+          "live_credentials"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "allowed_ip_ranges": {
+            "type": "array",
+            "description": "Source networks the agent may connect from (API and tickets); null = any.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "live_credentials": {
+            "type": "integer",
+            "format": "uint32",
+            "description": "Unexpired credentials."
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentReportDetail": {
+        "type": "object",
+        "title": "AgentReportDetail",
+        "required": [
+          "id",
+          "title",
+          "agent_username",
+          "created",
+          "body"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_username": {
+            "type": "string"
+          },
+          "credential_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text written by the agent. Never interpret it as markup."
+          }
+        }
+      },
+      "AgentReportKind": {
+        "type": "string",
+        "description": "API form of [`ReportKind`].",
+        "enum": [
+          "periodic_check",
+          "vulnerability",
+          "work_log"
+        ]
+      },
+      "AgentReportSeverity": {
+        "type": "string",
+        "description": "API form of [`ReportSeverity`].",
+        "enum": [
+          "info",
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "AgentReportSummary": {
+        "type": "object",
+        "title": "AgentReportSummary",
+        "required": [
+          "id",
+          "title",
+          "agent_username",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "description": "Absent if the row holds a kind this build does not know.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgentReportKind"
+              },
+              {
+                "description": "Absent if the row holds a kind this build does not know."
+              }
+            ]
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_username": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -6241,6 +7201,79 @@
       "DeveloperToolsCredentials": {
         "type": "object",
         "title": "DeveloperToolsCredentials"
+      },
+      "DiscordCommentKind": {
+        "type": "string",
+        "enum": [
+          "ticket_request",
+          "agent_report"
+        ]
+      },
+      "DiscordCommentView": {
+        "type": "object",
+        "title": "DiscordCommentView",
+        "required": [
+          "id",
+          "author_discord_id",
+          "content",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "author_discord_id": {
+            "type": "string"
+          },
+          "author_user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Warpgate user the author was linked to when they wrote it."
+          },
+          "author_username": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string",
+            "description": "Plain text written in Discord. Never interpret it as markup."
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DiscordUserLinkView": {
+        "type": "object",
+        "title": "DiscordUserLinkView",
+        "required": [
+          "id",
+          "discord_user_id",
+          "user_id",
+          "username",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "discord_user_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "DryRun": {
         "type": "object",
@@ -7060,6 +8093,49 @@
           "Require"
         ]
       },
+      "NewAgentCredentialRequest": {
+        "type": "object",
+        "title": "NewAgentCredentialRequest",
+        "required": [
+          "label",
+          "expiry"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "expiry": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Mandatory, at most `agents.credential_max_lifetime` from now."
+          },
+          "allowed_source_ranges": {
+            "type": "array",
+            "description": "Optional CIDR allow-list for this credential (for example the tailnet).",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NewDiscordUserLink": {
+        "type": "object",
+        "title": "NewDiscordUserLink",
+        "required": [
+          "discord_user_id",
+          "user_id"
+        ],
+        "properties": {
+          "discord_user_id": {
+            "type": "string",
+            "description": "The person's Discord user ID (Discord: Settings → Advanced → Developer\nMode, then \"Copy User ID\")."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "NewOtpCredential": {
         "type": "object",
         "title": "NewOtpCredential",
@@ -7128,6 +8204,31 @@
           "ForcedOn",
           "ForcedOff"
         ]
+      },
+      "PaginatedResponse_AgentReportSummary": {
+        "type": "object",
+        "title": "PaginatedResponse_AgentReportSummary",
+        "required": [
+          "items",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentReportSummary"
+            }
+          },
+          "offset": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "uint64"
+          }
+        }
       },
       "PaginatedResponse_ProviderSync": {
         "type": "object",
@@ -10163,7 +11264,8 @@
         "required": [
           "id",
           "username",
-          "description"
+          "description",
+          "is_agent"
         ],
         "properties": {
           "id": {
@@ -10192,6 +11294,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "is_agent": {
+            "type": "boolean",
+            "description": "A non-human identity: authenticates only with an agent credential to the\nagent API and with activated tickets to targets."
           }
         }
       },

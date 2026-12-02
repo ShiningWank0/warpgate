@@ -10519,6 +10519,7 @@ dependencies = [
  "warpgate-common",
  "warpgate-core",
  "warpgate-db-entities",
+ "warpgate-discord",
  "warpgate-gitops",
  "warpgate-protocol-http",
  "warpgate-protocol-kubernetes",
@@ -10571,6 +10572,23 @@ dependencies = [
  "warpgate-ldap",
  "warpgate-protocol-ssh",
  "warpgate-tls",
+]
+
+[[package]]
+name = "warpgate-agent"
+version = "0.31.0"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "humantime",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -10879,6 +10897,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-discord"
+version = "0.31.0"
+dependencies = [
+ "futures",
+ "poem",
+ "reqwest 0.13.5",
+ "rustls",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "url",
+ "uuid",
+ "warpgate-common",
+ "warpgate-core",
+ "warpgate-db-entities",
+ "warpgate-db-migrations",
+]
+
+[[package]]
 name = "warpgate-gitops"
 version = "0.30.3"
 dependencies = [
@@ -11176,6 +11218,19 @@ dependencies = [
  "warpgate-desktop-auth",
  "warpgate-desktop-ui",
  "warpgate-tls",
+]
+
+[[package]]
+name = "warpgate-redact"
+version = "0.31.0"
+dependencies = [
+ "hmac 0.13.0",
+ "rustix",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "toml_edit",
 ]
 
 [[package]]

@@ -98,6 +98,49 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_discord_user_links",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.get_discord_user_links_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_discord_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.create_discord_user_link_with_http_info(
+            sdk.NewDiscordUserLink(
+                discord_user_id=str(uuid4().int % 10**17 + 10**17),
+                user_id=r["user_id"],
+            )
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="delete_discord_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.delete_discord_user_link_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="get_discord_comments",
+        permission="sessions_view",
+        call=lambda api, r: api.get_discord_comments_with_http_info(
+            kind="agent_report", ref_id=str(uuid4())
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_agent_reports",
+        permission="sessions_view",
+        call=lambda api, r: api.get_agent_reports_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_agent_report",
+        permission="sessions_view",
+        call=lambda api, r: api.get_agent_report_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_session",
         permission="sessions_view",
         call=lambda api, r: api.get_session_with_http_info(r["session_id"]),
@@ -563,6 +606,53 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={201},
     ),
     AdminApiTestCase(
+        id="get_agents",
+        permission=None,
+        call=lambda api, r: api.get_agents_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_agent",
+        permission="users_create",
+        call=lambda api, r: api.create_agent_with_http_info(
+            sdk.AgentDataRequest(username=f"agent-{uuid4().hex[:12]}"),
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="get_agent",
+        permission=None,
+        call=lambda api, r: api.get_agent_with_http_info(r["agent_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_agent",
+        permission="users_edit",
+        call=lambda api, r: api.update_agent_with_http_info(
+            r["agent_id"],
+            sdk.AgentDataRequest(username=f"agent-{uuid4().hex[:12]}"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_agent_credentials",
+        permission=None,
+        call=lambda api, r: api.get_agent_credentials_with_http_info(r["agent_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_agent_credential",
+        permission="users_edit",
+        call=lambda api, r: api.create_agent_credential_with_http_info(
+            r["agent_id"],
+            sdk.NewAgentCredentialRequest(
+                label="test",
+                expiry=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            ),
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
         id="get_user",
         permission=None,
         call=lambda api, r: api.get_user_with_http_info(r["user_id"]),
@@ -1019,6 +1109,20 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={204},
     ),
     AdminApiTestCase(
+        id="revoke_agent_credential",
+        permission="users_edit",
+        call=lambda api, r: api.revoke_agent_credential_with_http_info(
+            r["agent_id"], r["agent_credential_id"]
+        ),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
+        id="delete_agent",
+        permission="users_delete",
+        call=lambda api, r: api.delete_agent_with_http_info(r["agent_id"]),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
         id="delete_user",
         permission="users_delete",
         call=lambda api, r: api.delete_user_with_http_info(r["user_id"]),
@@ -1190,6 +1294,16 @@ def api_test_resources(
     user = ac.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
     resources["user_id"] = user.id
     resources["username"] = user.username
+
+    agent = ac.create_agent(sdk.AgentDataRequest(username=f"agent-{uuid4().hex[:12]}"))
+    resources["agent_id"] = agent.id
+    resources["agent_credential_id"] = ac.create_agent_credential(
+        agent.id,
+        sdk.NewAgentCredentialRequest(
+            label="fixture",
+            expiry=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        ),
+    ).credential.id
 
     # fake IDs here
     resources["session_id"] = str(uuid4())

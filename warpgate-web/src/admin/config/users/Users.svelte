@@ -84,7 +84,9 @@
         {#snippet item(user)}
             <a
                 class="list-group-item list-group-item-action"
-                href="/manage/users/{user.id}"
+                href={user.isAgent
+                    ? `/manage/agents/${user.id}`
+                    : `/manage/users/${user.id}`}
                 use:link
             >
                 <div>
@@ -97,6 +99,11 @@
                         >
                     {/if}
                 </div>
+                {#if user.isAgent}
+                    <span class="badge bg-warning text-dark ms-auto">
+                        Agent
+                    </span>
+                {/if}
                 {#if user.ldapServerId}
                     <span class="badge bg-info ms-auto"> LDAP </span>
                 {/if}

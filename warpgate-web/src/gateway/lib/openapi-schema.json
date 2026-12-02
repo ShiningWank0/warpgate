@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-beta.1-42-gc0f81ca86-modified"
+    "version": "v0.31.0-40-gca3527bc-modified"
   },
   "servers": [
     {
@@ -1537,6 +1537,390 @@
         ],
         "operationId": "delete_web_desktop_session"
       }
+    },
+    "/agent/whoami": {
+      "get": {
+        "summary": "The agent this credential belongs to.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentIdentity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_whoami"
+      }
+    },
+    "/agent/targets": {
+      "get": {
+        "summary": "Targets this agent may request: those its roles grant, except targets\nclosed to ticket requests.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentTarget"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_targets"
+      }
+    },
+    "/agent/ticket-requests": {
+      "get": {
+        "summary": "This agent's most recent requests, newest first.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentTicketRequest"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_ticket_requests"
+      },
+      "post": {
+        "summary": "Ask for a time-boxed ticket to one target.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTicketRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_create_ticket_request"
+      }
+    },
+    "/agent/ticket-requests/{id}": {
+      "get": {
+        "summary": "One of this agent's requests.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTicketRequest"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_get_ticket_request"
+      }
+    },
+    "/agent/ticket-requests/{id}/activate": {
+      "post": {
+        "summary": "Turn an approved request into a ticket. The ticket secret is returned\nonce and the ticket's lifetime starts now.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTicket"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_activate_ticket_request"
+      }
+    },
+    "/agent/reports": {
+      "post": {
+        "summary": "File a report: a periodic check, a vulnerability investigation or a\nwork log. The report stays in Warpgate; notifications carry only its\ntitle, severity and a link.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitAgentReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent has as many reports stored as the gateway allows.",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_submit_report"
+      },
+      "get": {
+        "summary": "This agent's most recent reports, newest first, without bodies.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentReportView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_reports"
+      }
+    },
+    "/agent/reports/{id}": {
+      "get": {
+        "summary": "One of this agent's reports.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_get_report"
+      }
     }
   },
   "components": {
@@ -1667,6 +2051,226 @@
           }
         }
       },
+      "AgentCredentialInfo": {
+        "type": "object",
+        "title": "AgentCredentialInfo",
+        "required": [
+          "id",
+          "label",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentIdentity": {
+        "type": "object",
+        "title": "AgentIdentity",
+        "required": [
+          "id",
+          "username",
+          "description",
+          "credential",
+          "server_time"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/AgentCredentialInfo"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentReportKind": {
+        "type": "string",
+        "description": "API form of [`ReportKind`].",
+        "enum": [
+          "periodic_check",
+          "vulnerability",
+          "work_log"
+        ]
+      },
+      "AgentReportSeverity": {
+        "type": "string",
+        "description": "API form of [`ReportSeverity`].",
+        "enum": [
+          "info",
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "AgentReportView": {
+        "type": "object",
+        "title": "AgentReportView",
+        "required": [
+          "id",
+          "title",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "body": {
+            "type": "string",
+            "description": "Left out of lists."
+          }
+        }
+      },
+      "AgentRequestStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "activated",
+          "denied"
+        ]
+      },
+      "AgentTarget": {
+        "type": "object",
+        "title": "AgentTarget",
+        "required": [
+          "name",
+          "kind",
+          "requires_approval"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TargetKind"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest duration a request for this target may ask for, if limited."
+          },
+          "requires_approval": {
+            "type": "boolean",
+            "description": "Whether a human has to approve requests for this target."
+          }
+        }
+      },
+      "AgentTicket": {
+        "type": "object",
+        "title": "AgentTicket",
+        "required": [
+          "request",
+          "target_kind",
+          "secret"
+        ],
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/AgentTicketRequest"
+          },
+          "target_kind": {
+            "$ref": "#/components/schemas/TargetKind"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The ticket secret. Shown once; keep it out of logs and process arguments."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uses_left": {
+            "type": "integer",
+            "format": "int16"
+          }
+        }
+      },
+      "AgentTicketRequest": {
+        "type": "object",
+        "title": "AgentTicketRequest",
+        "required": [
+          "id",
+          "target",
+          "status",
+          "reason",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentRequestStatus"
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deny_reason": {
+            "type": "string"
+          }
+        }
+      },
       "ApiAuthState": {
         "type": "string",
         "enum": [
@@ -1763,6 +2367,30 @@
         "properties": {
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "CreateAgentTicketRequest": {
+        "type": "object",
+        "title": "CreateAgentTicketRequest",
+        "required": [
+          "target",
+          "duration_seconds",
+          "reason"
+        ],
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Target name."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requested ticket lifetime, capped by the target's and the global maximum."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why access is needed; shown to the approver."
           }
         }
       },
@@ -2601,6 +3229,46 @@
           }
         }
       },
+      "SubmitAgentReport": {
+        "type": "object",
+        "title": "SubmitAgentReport",
+        "required": [
+          "kind",
+          "severity",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string",
+            "description": "One line, at most 200 characters."
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text, at most 32 KiB of UTF-8. Kept in Warpgate only: it is\nnever included in chat notifications."
+          },
+          "target": {
+            "type": "string",
+            "description": "Name of a target this agent's roles grant."
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One of this agent's ticket requests."
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One of this agent's sessions."
+          }
+        }
+      },
       "SyncStatus": {
         "type": "string",
         "enum": [
@@ -2928,6 +3596,12 @@
       }
     },
     "securitySchemes": {
+      "AgentTokenSecurityScheme": {
+        "type": "apiKey",
+        "description": "An agent credential (`wgagent_…`) in the `X-Warpgate-Token` header.",
+        "name": "X-Warpgate-Token",
+        "in": "header"
+      },
       "ClusterSecurityScheme": {
         "type": "apiKey",
         "description": "Requests forwarded by a cluster peer are authenticated by the peer's TLS\nclient certificate at the listener (plus the forwarded user identity\nresolved into the request authorization — see\n`cluster_request_authorization`). The node id header only lets this scheme\nfire: the checker reads the context that `inject_request_authorization`\nattaches, so a header alone never authenticates.",

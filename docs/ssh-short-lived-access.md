@@ -29,6 +29,10 @@ using Warpgate's TOTP policy or the SSO provider's MFA policy. Protect the
 ticket as a secret until redemption and use the Warpgate host-key fingerprint
 when connecting.
 
+Automation and AI agents use [agent accounts](agent-accounts.md) instead of
+user accounts: they hold no standing login, reach only a small request API,
+and receive their tickets through the same approval queue.
+
 Limit what each target lets a ticket holder open with its
 [SSH channel policy](ssh-channel-policy.md). For agents, use exec only with no
 forwarding.
@@ -51,6 +55,10 @@ Deploy webhook URLs as secrets. Only requests that go to the approval queue
 generate a delivery. Warpgate retries failed deliveries from its database.
 Delivery is at least once, so providers may show a duplicate if a worker
 restarts after a successful send. The request UUID identifies duplicates.
+
+For a bot that also posts decisions, alerts and agent reports, and lets
+administrators decide narrowly allowed requests with buttons, see
+[Discord integration](discord.md) (Japanese).
 
 Administrators review the request in Warpgate. Their decision requires the
 ticket-request permission and is audited. A pending or denied request

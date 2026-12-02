@@ -33,6 +33,9 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub allowed_ip_ranges: serde_json::Value,
     pub provider: Option<ProviderId>,
+    /// Set only at creation through the agent admin API, never changed.
+    #[sea_orm(default_value = false)]
+    pub is_agent: bool,
 }
 
 impl Related<super::Role::Entity> for Entity {
@@ -92,6 +95,12 @@ impl Related<super::SsoCredential::Entity> for Entity {
     }
 }
 
+impl Related<super::AgentCredential::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::AgentCredentials.def()
+    }
+}
+
 impl Related<super::ApiToken::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::ApiTokens.def()
@@ -108,6 +117,7 @@ pub enum Relation {
     SsoCredentials,
     ApiTokens,
     AdminRoles,
+    AgentCredentials,
 }
 
 impl RelationTrait for Relation {
@@ -140,6 +150,10 @@ impl RelationTrait for Relation {
             Self::AdminRoles => Entity::has_many(super::UserAdminRoleAssignment::Entity)
                 .from(Column::Id)
                 .to(super::UserAdminRoleAssignment::Column::UserId)
+                .into(),
+            Self::AgentCredentials => Entity::has_many(super::AgentCredential::Entity)
+                .from(Column::Id)
+                .to(super::AgentCredential::Column::UserId)
                 .into(),
         }
     }
@@ -186,6 +200,7 @@ impl TryFrom<Model> for User {
             ldap_server_id: model.ldap_server_id,
             allowed_ip_ranges: allowed_ip_ranges
                 .map(|ranges| ranges.into_iter().map(Into::into).collect()),
+            is_agent: model.is_agent,
         })
     }
 }

@@ -132,6 +132,7 @@ fn params(user_id: UserId, target_name: &str) -> CreateTicketRequestParams {
         duration_seconds: Some(300),
         permanent: false,
         description: "maintenance".into(),
+        agents_auto_approve: false,
     }
 }
 
@@ -191,12 +192,15 @@ async fn a_role_holders_only_target_refuses_requests_from_users_without_the_role
     .unwrap();
 
     // The refusal is the same as for a target that does not exist
-    let Err(CreateTicketRequestError::InvalidInput(message)) =
+    let Err(CreateTicketRequestError::TargetNotFound) =
         create_ticket_request(&db, &config_provider, params(outsider, "admin-tier")).await
     else {
         panic!("a user without the role must not be able to request the target");
     };
-    assert_eq!(message, "Target not found");
+    assert!(matches!(
+        create_ticket_request(&db, &config_provider, params(outsider, "no-such-target")).await,
+        Err(CreateTicketRequestError::TargetNotFound)
+    ));
     assert_eq!(TicketRequest::Entity::find().count(&db).await.unwrap(), 0);
 
     // Other targets stay requestable as the global setting says
@@ -481,5 +485,222 @@ fn ticket_expiry_is_total_and_exact() {
                 Err(DurationOutOfRange) => assert!(!representable, "{created} + {duration}"),
             }
         }
+    }
+}
+
+mod agents {
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, PaginatorTrait};
+    use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment};
+
+    use super::*;
+    use crate::DatabaseConfigProvider;
+    use crate::resources::roles::{self, RoleDataRequest};
+
+    async fn agent(db: &DatabaseConnection, username: &str) -> UserId {
+        let id = requester(db, username).await;
+        let mut model = User::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        model.is_agent = Set(true);
+        model.update(db).await.unwrap();
+        id
+    }
+
+    async fn ssh_target(db: &DatabaseConnection, name: &str, require_approval: bool) -> TargetId {
+        let mut data = crate::resources::tests::target(name, json!({"ssh": {"host": "h.invalid"}}));
+        data.ticket_require_approval = require_approval;
+        targets::create(db, Actor::Admin, &data)
+            .await
+            .unwrap()
+            .skip_audit()
+            .id
+    }
+
+    async fn grant(db: &DatabaseConnection, user: UserId, target: TargetId) {
+        let role: Role::Model = roles::create(
+            db,
+            Actor::Admin,
+            &RoleDataRequest {
+                name: format!("r-{}", Uuid::new_v4()),
+                description: None,
+                is_default: None,
+            },
+        )
+        .await
+        .unwrap()
+        .skip_audit();
+        TargetRoleAssignment::ActiveModel {
+            target_id: Set(target),
+            role_id: Set(role.id),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        UserRoleAssignment::Entity::idempotent_grant(db, user, role.id, None)
+            .await
+            .unwrap();
+    }
+
+    async fn policy(db: &DatabaseConnection) {
+        let mut model = Parameters::Entity::get(db)
+            .await
+            .unwrap()
+            .into_active_model();
+        model.ticket_self_service_enabled = Set(true);
+        model.ticket_auto_approve_existing_access = Set(true);
+        // Humans may ask for targets outside their roles; agents still may not.
+        model.ticket_request_show_all_targets = Set(true);
+        model.update(db).await.unwrap();
+    }
+
+    fn params(
+        user_id: UserId,
+        target: &str,
+        duration: Option<i64>,
+        permanent: bool,
+        agents_auto_approve: bool,
+    ) -> CreateTicketRequestParams {
+        CreateTicketRequestParams {
+            user_id,
+            username: "x".into(),
+            target_name: target.into(),
+            duration_seconds: duration,
+            permanent,
+            description: "reason".into(),
+            agents_auto_approve,
+        }
+    }
+
+    #[tokio::test]
+    async fn security_invariant_agent_requests_stay_within_roles_and_wait_for_a_human() {
+        let db = db().await;
+        policy(&db).await;
+        let provider = Arc::new(ConfigProviderEnum::Database(DatabaseConfigProvider::new(
+            &db,
+        )));
+        let bot = agent(&db, "agent-bot").await;
+        let human = requester(&db, "human").await;
+        let granted = ssh_target(&db, "granted", false).await;
+        ssh_target(&db, "other", false).await;
+        grant(&db, bot, granted).await;
+        grant(&db, human, granted).await;
+
+        // Outside its roles: indistinguishable from a missing target, even
+        // though humans may request it here.
+        for target in ["other", "missing"] {
+            assert!(matches!(
+                create_ticket_request(&db, &provider, params(bot, target, Some(300), false, true))
+                    .await,
+                Err(CreateTicketRequestError::TargetNotFound)
+            ));
+        }
+        let human_escalation = create_ticket_request(
+            &db,
+            &provider,
+            params(human, "other", Some(300), false, true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            human_escalation.request.status,
+            TicketRequestStatus::Pending
+        );
+
+        // Never permanent, never open-ended
+        assert!(matches!(
+            create_ticket_request(&db, &provider, params(bot, "granted", None, true, true)).await,
+            Err(CreateTicketRequestError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            create_ticket_request(&db, &provider, params(bot, "granted", None, false, true)).await,
+            Err(CreateTicketRequestError::InvalidInput(_))
+        ));
+
+        // Without the operator's opt-in a human approves, although the same
+        // request from a human is approved automatically.
+        let pending = create_ticket_request(
+            &db,
+            &provider,
+            params(bot, "granted", Some(300), false, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.request.status, TicketRequestStatus::Pending);
+        assert!(pending.auto_approved_secret.is_none());
+        let human_auto = create_ticket_request(
+            &db,
+            &provider,
+            params(human, "granted", Some(300), false, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(human_auto.request.status, TicketRequestStatus::Approved);
+        assert!(human_auto.auto_approved_secret.is_some());
+
+        // A pending agent request cannot be approved as permanent.
+        assert!(
+            approve_ticket_request(&db, pending.request.id, None, Some(true))
+                .await
+                .is_err()
+        );
+        let approved = approve_ticket_request(&db, pending.request.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!approved.permanent);
+        let activated = activate_ticket_request(&db, pending.request.id, bot)
+            .await
+            .unwrap();
+        let ticket = Ticket::Entity::find_by_id(activated.request.ticket_id.unwrap())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ticket.user_id, bot);
+        assert!(ticket.expiry.is_some(), "an agent ticket always expires");
+    }
+
+    #[tokio::test]
+    async fn security_invariant_agent_auto_approval_needs_opt_in_and_defers_the_ticket() {
+        let db = db().await;
+        policy(&db).await;
+        let provider = Arc::new(ConfigProviderEnum::Database(DatabaseConfigProvider::new(
+            &db,
+        )));
+        let bot = agent(&db, "agent-bot").await;
+        let read_only = ssh_target(&db, "read-only", false).await;
+        let sensitive = ssh_target(&db, "sensitive", true).await;
+        grant(&db, bot, read_only).await;
+        grant(&db, bot, sensitive).await;
+
+        // A target that requires approval always waits, opt-in or not.
+        let waiting = create_ticket_request(
+            &db,
+            &provider,
+            params(bot, "sensitive", Some(300), false, true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(waiting.request.status, TicketRequestStatus::Pending);
+
+        // Opted in: approved, but no ticket exists until activation.
+        let auto = create_ticket_request(
+            &db,
+            &provider,
+            params(bot, "read-only", Some(300), false, true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auto.request.status, TicketRequestStatus::Approved);
+        assert!(auto.request.ticket_id.is_none());
+        assert!(auto.auto_approved_secret.is_none());
+        assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 0);
+        activate_ticket_request(&db, auto.request.id, bot)
+            .await
+            .unwrap();
+        assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
     }
 }

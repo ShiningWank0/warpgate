@@ -7,9 +7,16 @@ macro_rules! with_every_entity {
     ($callback:ident) => {
         $callback![
             AdminRole,
+            AgentCredential,
+            AgentReport,
             ApiToken,
             CertificateCredential,
             CertificateRevocation,
+            DiscordComment,
+            DiscordCursor,
+            DiscordOutbox,
+            DiscordPost,
+            DiscordUserLink,
             FailedLoginAttempt,
             HttpSession,
             IpBlock,

@@ -41,6 +41,44 @@ pub const fn auto_approves(
     !permanent && holds_role && auto_approve_existing_access && !target_requires_approval
 }
 
+/// Whether this requester may request a ticket for the target: the rule
+/// above, and for an agent account additionally only within its own roles,
+/// whatever the visibility setting. Never wider for an agent than for a
+/// person.
+pub const fn may_request_target(
+    show_all_targets: bool,
+    role_holders_only: bool,
+    holds_role: bool,
+    requester_is_agent: bool,
+) -> bool {
+    may_request_ticket_for(show_all_targets, role_holders_only, holds_role)
+        && (!requester_is_agent || holds_role)
+}
+
+/// Whether this requester may ask for permanent access. Agents may not.
+pub const fn may_request_permanent(requester_is_agent: bool) -> bool {
+    !requester_is_agent
+}
+
+/// Whether this requester's new request is approved at once: the rule above,
+/// and for an agent additionally only with the operator's `agents.auto_approve`
+/// opt-in. Never wider for an agent than for a person.
+pub const fn auto_approves_request(
+    permanent: bool,
+    holds_role: bool,
+    auto_approve_existing_access: bool,
+    target_requires_approval: bool,
+    requester_is_agent: bool,
+    agents_auto_approve: bool,
+) -> bool {
+    auto_approves(
+        permanent,
+        holds_role,
+        auto_approve_existing_access,
+        target_requires_approval,
+    ) && (!requester_is_agent || agents_auto_approve)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurationError {
     NotPositive,
@@ -149,6 +187,36 @@ mod tests {
         assert!(!auto_approves(false, false, true, false));
         assert!(!auto_approves(false, true, false, false));
         assert!(!auto_approves(false, true, true, true));
+    }
+
+    #[test]
+    fn agents_are_never_wider_than_people() {
+        for bits in 0u8..64 {
+            let bit = |n: u8| bits & (1 << n) != 0;
+            let (permanent, holds_role, enabled, requires, show_all, holders_only) =
+                (bit(0), bit(1), bit(2), bit(3), bit(4), bit(5));
+            for opt_in in [false, true] {
+                let as_agent =
+                    auto_approves_request(permanent, holds_role, enabled, requires, true, opt_in);
+                let as_person =
+                    auto_approves_request(permanent, holds_role, enabled, requires, false, opt_in);
+                assert_eq!(
+                    as_person,
+                    auto_approves(permanent, holds_role, enabled, requires)
+                );
+                assert!(!as_agent || as_person);
+                assert!(opt_in || !as_agent);
+            }
+            let agent = may_request_target(show_all, holders_only, holds_role, true);
+            let person = may_request_target(show_all, holders_only, holds_role, false);
+            assert_eq!(
+                person,
+                may_request_ticket_for(show_all, holders_only, holds_role)
+            );
+            assert_eq!(agent, holds_role);
+        }
+        assert!(may_request_permanent(false));
+        assert!(!may_request_permanent(true));
     }
 
     #[test]

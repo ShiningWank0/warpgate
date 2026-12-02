@@ -3,7 +3,8 @@ mod ticket_request_policy;
 
 use ticket_request_policy::{
     Activation, PERMANENT_AS_TEMPORARY_SECONDS, RequestStatus, activation, activation_duration,
-    auto_approves, may_request_ticket_for, requested_duration, resolved_duration,
+    auto_approves, auto_approves_request, may_request_permanent, may_request_target,
+    may_request_ticket_for, requested_duration, resolved_duration,
 };
 
 fn any_status() -> RequestStatus {
@@ -164,4 +165,55 @@ fn approving_as_permanent_stores_no_lifetime() {
     let requested: Option<i64> = kani::any();
     assert_eq!(resolved_duration(true, requested_permanent, requested), None);
     kani::cover!(requested.is_some(), "a requested lifetime is dropped");
+}
+
+/// docs/agent-accounts.md: an agent's request is approved automatically only
+/// if the same request from a person would be and the operator set
+/// `agents.auto_approve`. For a person the rule is exactly the one above.
+#[kani::proof]
+fn agent_auto_approval_is_never_wider_than_for_a_person() {
+    let permanent: bool = kani::any();
+    let holds_role: bool = kani::any();
+    let enabled: bool = kani::any();
+    let requires_approval: bool = kani::any();
+    let is_agent: bool = kani::any();
+    let opt_in: bool = kani::any();
+    let auto = auto_approves_request(permanent, holds_role, enabled, requires_approval, is_agent, opt_in);
+    let as_person = auto_approves(permanent, holds_role, enabled, requires_approval);
+
+    if auto {
+        assert!(as_person);
+    }
+    if is_agent && !opt_in {
+        assert!(!auto);
+    }
+    if !is_agent {
+        assert_eq!(auto, as_person);
+    }
+    kani::cover!(auto && is_agent, "an opted-in agent request is auto-approved");
+    kani::cover!(!auto && is_agent && as_person, "an agent waits where a person would not");
+}
+
+/// docs/agent-accounts.md: an agent can request only targets its roles grant,
+/// even when people may request any target, and never permanent access.
+#[kani::proof]
+fn agents_request_only_within_their_roles_and_never_permanently() {
+    let show_all: bool = kani::any();
+    let role_holders_only: bool = kani::any();
+    let holds_role: bool = kani::any();
+    let is_agent: bool = kani::any();
+    let may = may_request_target(show_all, role_holders_only, holds_role, is_agent);
+
+    if is_agent {
+        assert_eq!(may, holds_role);
+        assert!(!may_request_permanent(true));
+    } else {
+        assert_eq!(may, may_request_ticket_for(show_all, role_holders_only, holds_role));
+        assert!(may_request_permanent(false));
+    }
+    // Never wider for an agent
+    if may_request_target(show_all, role_holders_only, holds_role, true) {
+        assert!(may_request_target(show_all, role_holders_only, holds_role, false));
+    }
+    kani::cover!(!may && is_agent && show_all && !role_holders_only, "an agent is refused a target people may request");
 }

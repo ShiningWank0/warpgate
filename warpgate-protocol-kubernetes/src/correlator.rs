@@ -332,7 +332,7 @@ pub async fn correlated_authorization(
 
         // Registered outside the correlator lock so that concurrent first
         // requests don't serialise on its database insert. A handle that then
-        // loses the race below is dropped, deleting the session it just opened.
+        // loses the race below deletes the session it just opened.
         let (handle, closed) = register_pending_session(services, request, &user_info).await?;
         let session_id = handle.lock().await.user_session_id();
         let created = OffsetDateTime::now_utc();
@@ -340,6 +340,7 @@ pub async fn correlated_authorization(
         let Some(local) = claim_locally(correlator, &key, handle, closed, created, max_age).await
         else {
             // Lost to a concurrent local request; join it on the next pass.
+            discard_lost_attempt(services, session_id).await;
             continue;
         };
         let mut abandoned = AbandonGuard::new(correlator, &key, &local.slot, session_id, services);
@@ -350,6 +351,7 @@ pub async fn correlated_authorization(
             // Local waiters see the slot abandoned and retry.
             correlator.lock().await.evict(&key, &local.slot);
             abandoned.disarm();
+            discard_lost_attempt(services, session_id).await;
             if let Err(error) = claim {
                 return Err(error.into());
             }
@@ -376,6 +378,21 @@ pub async fn correlated_authorization(
     Err(poem::Error::from_status(
         poem::http::StatusCode::SERVICE_UNAVAILABLE,
     ))
+}
+
+/// Deletes the provisional session of an attempt that lost the claim race.
+///
+/// Dropping its handle would delete the row too, but only in a background
+/// task, so the row could still be listed after this request was answered.
+/// Deleting it here first makes a finished request leave nothing behind;
+/// the later delete on drop finds nothing left to do.
+async fn discard_lost_attempt(services: &Services, session_id: UserSessionId) {
+    services
+        .state
+        .lock()
+        .await
+        .discard_session(session_id)
+        .await;
 }
 
 /// `Ok(None)` if nothing usable is cached for `key`.

@@ -1,0 +1,903 @@
+//! `warpgate-agent`: the command-line client for Warpgate agent accounts.
+//!
+//! An agent can identify itself, list the targets it may request, file a
+//! time-boxed request with a reason, wait for a human's decision, activate an
+//! approved request and run one command over SSH with the resulting ticket.
+//! It can also file reports (periodic checks, vulnerability investigations,
+//! work logs) that Warpgate keeps. See docs/agent-accounts.md.
+
+mod api;
+mod config;
+mod error;
+mod secret;
+mod ssh;
+
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::api::{Client, NewReport, Report, Ticket, TicketRequest};
+use crate::error::{AgentError, ErrorKind, Result};
+
+const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const FIRST_POLL: Duration = Duration::from_secs(2);
+const MAX_POLL: Duration = Duration::from_secs(30);
+/// Same as the gateway's limit (`MAX_REPORT_BODY_BYTES`), checked here first
+/// so an oversized body is refused before anything is sent.
+const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum ReportKindArg {
+    PeriodicCheck,
+    Vulnerability,
+    WorkLog,
+}
+
+impl ReportKindArg {
+    const fn api_name(self) -> &'static str {
+        match self {
+            Self::PeriodicCheck => "periodic_check",
+            Self::Vulnerability => "vulnerability",
+            Self::WorkLog => "work_log",
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum SeverityArg {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl SeverityArg {
+    const fn api_name(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "warpgate-agent",
+    version,
+    about = "Request and use time-boxed access through a Warpgate gateway as an agent account",
+    after_help = "Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
+                  KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
+                  The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
+                  never from the command line."
+)]
+struct Cli {
+    /// Machine-readable output: one JSON object with a stable shape
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// KEY=VALUE configuration file (not for the credential)
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Show which agent the configured credential belongs to
+    Whoami,
+    /// List the targets this agent may request
+    Targets,
+    /// List this agent's recent requests
+    Requests,
+    /// Ask for time-boxed access to a target
+    Request {
+        target: String,
+        /// How long the ticket should last, e.g. 10m, 1h
+        #[arg(long, value_parser = parse_duration)]
+        duration: Duration,
+        /// Why the access is needed; shown to the human who approves
+        #[arg(long)]
+        reason: String,
+    },
+    /// Show the status of a request
+    Status { request: String },
+    /// Wait until a human approves or denies a request
+    Wait {
+        request: String,
+        /// Give up after this long
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        timeout: Duration,
+    },
+    /// Turn an approved request into a ticket and store its secret in a new file
+    Activate {
+        request: String,
+        /// New file (created with mode 0600) for the ticket secret. The secret
+        /// is never printed: standard output tends to end up in logs.
+        #[arg(long, value_name = "PATH")]
+        secret_file: PathBuf,
+    },
+    /// File a report with Warpgate. The body is read from a file or stdin and
+    /// stays in Warpgate: chat notifications carry only the title and severity
+    Report {
+        #[arg(long, value_enum)]
+        kind: ReportKindArg,
+        #[arg(long, value_enum)]
+        severity: SeverityArg,
+        /// One line, at most 200 characters
+        #[arg(long)]
+        title: String,
+        /// File with the plain-text body (at most 32 KiB); `-` reads stdin
+        #[arg(long, value_name = "PATH")]
+        body_file: PathBuf,
+        /// A target this agent may request that the report is about
+        #[arg(long)]
+        target: Option<String>,
+        /// One of this agent's requests that the report is about
+        #[arg(long)]
+        request: Option<String>,
+        /// One of this agent's sessions that the report is about
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// List this agent's recent reports (without bodies)
+    Reports,
+    /// Request, wait, activate, and run one command on an SSH target
+    Ssh {
+        target: String,
+        /// How long the ticket should last
+        #[arg(long, value_parser = parse_duration, default_value = "10m")]
+        duration: Duration,
+        /// Why the access is needed (required unless --request is given)
+        #[arg(long, required_unless_present = "request")]
+        reason: Option<String>,
+        /// Use this approved request instead of filing a new one
+        #[arg(long)]
+        request: Option<String>,
+        /// How long to wait for a human's approval
+        #[arg(long, value_parser = parse_duration, default_value = "15m")]
+        timeout: Duration,
+        /// The command to run on the target
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+}
+
+/// Reads at most one byte more than the limit, so a huge input is not
+/// buffered just to be refused.
+fn read_report_body(path: &PathBuf) -> Result<String> {
+    let mut bytes = Vec::new();
+    let limit = (MAX_REPORT_BODY_BYTES as u64) + 1;
+    let read = if path.as_os_str() == "-" {
+        std::io::stdin().lock().take(limit).read_to_end(&mut bytes)
+    } else {
+        std::fs::File::open(path).and_then(|f| f.take(limit).read_to_end(&mut bytes))
+    };
+    read.map_err(|e| {
+        AgentError::new(
+            ErrorKind::Rejected,
+            format!("cannot read the report body from {}: {e}", path.display()),
+        )
+    })?;
+    if bytes.len() > MAX_REPORT_BODY_BYTES {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            format!("the report body is larger than {MAX_REPORT_BODY_BYTES} bytes"),
+        )
+        .hint("shorten it, or split it into several reports"));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))
+}
+
+fn describe_report(report: &Report) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        report.id,
+        report.kind.as_deref().unwrap_or("?"),
+        report.severity.as_deref().unwrap_or("?"),
+        report.created,
+        report
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+    )
+}
+
+fn parse_duration(text: &str) -> std::result::Result<Duration, String> {
+    let duration = humantime::parse_duration(text).map_err(|e| e.to_string())?;
+    if duration.is_zero() {
+        return Err("must be longer than zero".into());
+    }
+    if duration > MAX_DURATION {
+        return Err("must be at most 7 days".into());
+    }
+    Ok(duration)
+}
+
+/// Prints a result. JSON goes to `stdout` except for `ssh`, whose stdout
+/// belongs to the remote command.
+struct Output {
+    json: bool,
+    json_to_stderr: bool,
+}
+
+/// Writes one line. A closed pipe (`warpgate-agent targets | head`) ends
+/// output quietly instead of panicking as `println!` would.
+fn write_line(to_stderr: bool, text: &str) {
+    let result = if to_stderr {
+        writeln!(std::io::stderr().lock(), "{text}")
+    } else {
+        writeln!(std::io::stdout().lock(), "{text}")
+    };
+    // A failed write (closed pipe, full disk) has nowhere left to be reported
+    let _ = result;
+}
+
+impl Output {
+    fn success(&self, data: &impl Serialize, human: impl FnOnce() -> String) {
+        if self.json {
+            self.emit_json(&json!({"ok": true, "data": data}));
+        } else {
+            let text = human();
+            if !text.is_empty() {
+                write_line(false, &text);
+            }
+        }
+    }
+
+    fn failure(&self, error: &AgentError) {
+        if self.json {
+            self.emit_json(&json!({"ok": false, "error": error}));
+        } else {
+            write_line(true, &format!("error: {error}"));
+        }
+    }
+
+    fn emit_json(&self, value: &serde_json::Value) {
+        write_line(self.json_to_stderr, &value.to_string());
+    }
+
+    /// Progress for humans; silent in JSON mode.
+    fn progress(&self, text: &str) {
+        if !self.json {
+            write_line(true, text);
+        }
+    }
+}
+
+fn describe(request: &TicketRequest) -> String {
+    let mut text = format!(
+        "request {} for {}: {}",
+        request.id, request.target, request.status
+    );
+    if let Some(reason) = &request.deny_reason {
+        text.push_str(&format!(" ({reason})"));
+    }
+    text
+}
+
+fn pending_hint(id: &str) -> String {
+    format!(
+        "a human must approve request {id} in the Warpgate admin UI; run `warpgate-agent wait {id}` to keep waiting"
+    )
+}
+
+/// What a request's status means for the caller.
+fn settled(request: &TicketRequest) -> Option<Result<()>> {
+    match request.status.as_str() {
+        "pending" => None,
+        "approved" => Some(Ok(())),
+        "activated" => Some(Err(AgentError::new(
+            ErrorKind::Expired,
+            format!("request {} was already activated", request.id),
+        )
+        .hint("file a new request")
+        .request(&request.id))),
+        "denied" => Some(Err(AgentError::new(
+            ErrorKind::Denied,
+            format!(
+                "request {} was denied{}",
+                request.id,
+                request
+                    .deny_reason
+                    .as_deref()
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default()
+            ),
+        )
+        .hint("do not retry the same request; ask the approver or file a different one")
+        .request(&request.id))),
+        other => Some(Err(AgentError::new(
+            ErrorKind::Server,
+            format!("request {} has an unknown status {other:?}", request.id),
+        ))),
+    }
+}
+
+/// Polls with exponential backoff (2 s to 30 s) until the request is decided.
+/// Transient network errors are retried until the deadline.
+async fn wait_for_decision(
+    client: &Client,
+    id: &str,
+    timeout: Duration,
+    out: &Output,
+) -> Result<TicketRequest> {
+    let deadline = Instant::now() + timeout;
+    let mut delay = FIRST_POLL;
+    let mut announced = false;
+    loop {
+        match client.request(id).await {
+            Ok(request) => match settled(&request) {
+                Some(Ok(())) => return Ok(request),
+                Some(Err(error)) => return Err(error),
+                None if !announced => {
+                    out.progress(&format!(
+                        "pending approval: {}; waiting up to {}",
+                        pending_hint(id),
+                        humantime::format_duration(timeout)
+                    ));
+                    announced = true;
+                }
+                None => {}
+            },
+            Err(error) if error.kind == ErrorKind::Network => {
+                out.progress(&format!("gateway unreachable, retrying: {}", error.message));
+            }
+            Err(error) => return Err(error),
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(AgentError::new(
+                ErrorKind::Timeout,
+                format!(
+                    "request {id} is still pending after {}",
+                    humantime::format_duration(timeout)
+                ),
+            )
+            .hint(pending_hint(id))
+            .request(id));
+        }
+        tokio::time::sleep(delay.min(deadline - now)).await;
+        delay = (delay * 3 / 2).min(MAX_POLL);
+    }
+}
+
+/// The ticket secret goes to a file only. Standard output (`-`) is refused:
+/// it tends to end up in shell history, CI logs and agent transcripts.
+fn check_secret_destination(path: &std::path::Path) -> Result<()> {
+    if path.as_os_str() == "-" {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            "the ticket secret is only written to a file, never to standard output",
+        )
+        .hint("pass --secret-file with the path of a new file"));
+    }
+    Ok(())
+}
+
+/// What `activate` reports: everything about the ticket except its secret.
+fn activation_summary(
+    ticket: &Ticket,
+    secret_file: &std::path::Path,
+) -> (serde_json::Value, String) {
+    let data = json!({
+        "request": ticket.request,
+        "target_kind": ticket.target_kind,
+        "expires_at": ticket.expires_at,
+        "uses_left": ticket.uses_left,
+        "secret_file": secret_file,
+    });
+    let text = format!(
+        "ticket for {} written to {} (expires {}, uses left {})",
+        ticket.request.target,
+        secret_file.display(),
+        ticket.expires_at.as_deref().unwrap_or("never"),
+        ticket
+            .uses_left
+            .map_or_else(|| "unlimited".into(), |u| u.to_string())
+    );
+    (data, text)
+}
+
+/// What `ssh --json` reports on standard error, without the ticket secret.
+/// It takes the request and expiry only, so the secret cannot be put in.
+fn ssh_summary(request: &TicketRequest, expires_at: Option<&str>, status: u8) -> serde_json::Value {
+    json!({
+        "ok": status == 0,
+        "data": {
+            "request": request,
+            "remote_exit_status": status,
+            "ticket_expires_at": expires_at,
+        }
+    })
+}
+
+fn write_secret_file(path: &PathBuf, secret: &secret::Secret) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| {
+            AgentError::config(format!("cannot create {}: {e}", path.display()))
+                .hint("choose a path that does not exist yet")
+        })?;
+    file.write_all(secret.expose().as_bytes())
+        .map_err(|e| AgentError::config(format!("cannot write {}: {e}", path.display())))
+}
+
+async fn run(cli: Cli, out: &Output) -> Result<u8> {
+    let env = config::environment();
+    let settings = config::load_settings(cli.config.as_deref(), &env)?;
+    let config = config::build(&settings)?;
+    let client = Client::new(&config)?;
+
+    match cli.command {
+        Command::Whoami => {
+            let identity = client.whoami().await?;
+            let fingerprints: Vec<String> = config
+                .ssh_host_keys
+                .iter()
+                .map(ssh::HostKey::fingerprint)
+                .collect();
+            out.success(
+                &json!({"agent": identity, "gateway_ssh_host_key_fingerprints": fingerprints}),
+                || {
+                    let mut text = format!(
+                        "{} ({})\ncredential {} expires {}",
+                        identity.username,
+                        identity.id,
+                        identity.credential.label,
+                        identity.credential.expires_at
+                    );
+                    for fp in &fingerprints {
+                        text.push_str(&format!("\npinned gateway host key {fp}"));
+                    }
+                    text
+                },
+            );
+        }
+        Command::Targets => {
+            let targets = client.targets().await?;
+            out.success(&targets, || {
+                if targets.is_empty() {
+                    return "no targets: ask an administrator to give this agent an access role"
+                        .into();
+                }
+                targets
+                    .iter()
+                    .map(|t| {
+                        format!(
+                            "{}\t{}\t{}\t{}",
+                            t.name,
+                            t.kind,
+                            t.max_duration_seconds
+                                .map_or_else(|| "no limit".into(), |s| format!("max {s}s")),
+                            if t.requires_approval {
+                                "human approval"
+                            } else {
+                                "auto-approved"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        Command::Requests => {
+            let requests = client.requests().await?;
+            out.success(&requests, || {
+                requests.iter().map(describe).collect::<Vec<_>>().join("\n")
+            });
+        }
+        Command::Request {
+            target,
+            duration,
+            reason,
+        } => {
+            let request = client.create_request(&target, duration, &reason).await?;
+            out.success(&request, || {
+                let mut text = describe(&request);
+                if request.status == "pending" {
+                    text.push_str(&format!("\nnext: {}", pending_hint(&request.id)));
+                } else if request.status == "approved" {
+                    text.push_str(&format!(
+                        "\nnext: warpgate-agent ssh {} --request {} -- <command>",
+                        request.target, request.id
+                    ));
+                }
+                text
+            });
+        }
+        Command::Status { request } => {
+            let request = client.request(&request).await?;
+            out.success(&request, || describe(&request));
+        }
+        Command::Wait { request, timeout } => {
+            let request = wait_for_decision(&client, &request, timeout, out).await?;
+            out.success(&request, || describe(&request));
+        }
+        Command::Activate {
+            request,
+            secret_file,
+        } => {
+            // Refused before activating: activation hands the secret out once
+            check_secret_destination(&secret_file)?;
+            let ticket = client.activate(&request).await?;
+            write_secret_file(&secret_file, &ticket.secret)?;
+            let (data, text) = activation_summary(&ticket, &secret_file);
+            out.success(&data, || text);
+        }
+        Command::Report {
+            kind,
+            severity,
+            title,
+            body_file,
+            target,
+            request,
+            session,
+        } => {
+            let body = read_report_body(&body_file)?;
+            let report = client
+                .submit_report(&NewReport {
+                    kind: kind.api_name(),
+                    severity: severity.api_name(),
+                    title: &title,
+                    body: &body,
+                    target: target.as_deref(),
+                    ticket_request_id: request.as_deref(),
+                    session_id: session.as_deref(),
+                })
+                .await?;
+            out.success(&report, || {
+                format!("filed report {}", describe_report(&report))
+            });
+        }
+        Command::Reports => {
+            let reports = client.reports().await?;
+            out.success(&reports, || {
+                reports
+                    .iter()
+                    .map(describe_report)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        Command::Ssh {
+            target,
+            duration,
+            reason,
+            request,
+            timeout,
+            command,
+        } => {
+            if config.ssh_host_keys.is_empty() {
+                return Err(AgentError::config("the gateway SSH host key is not configured").hint(
+                    "set WARPGATE_AGENT_SSH_HOST_KEY to the gateway's public host key (Warpgate admin UI → SSH keys)",
+                ));
+            }
+            let request = match request {
+                Some(id) => client.request(&id).await?,
+                None => {
+                    let reason = reason.unwrap_or_default();
+                    client.create_request(&target, duration, &reason).await?
+                }
+            };
+            if request.target != target {
+                return Err(AgentError::new(
+                    ErrorKind::NotAllowed,
+                    format!(
+                        "request {} is for {}, not {target}",
+                        request.id, request.target
+                    ),
+                ));
+            }
+            let request = match settled(&request) {
+                Some(Ok(())) => request,
+                Some(Err(error)) => return Err(error),
+                None => wait_for_decision(&client, &request.id, timeout, out).await?,
+            };
+            let ticket = client.activate(&request.id).await?;
+            if ticket.target_kind != "Ssh" {
+                return Err(AgentError::new(
+                    ErrorKind::NotAllowed,
+                    format!("{target} is not an SSH target"),
+                )
+                .request(&request.id));
+            }
+            let session = ssh::Session::prepare(
+                &config.ssh_host,
+                config.ssh_port,
+                &config.ssh_host_keys,
+                &ticket.secret,
+            )?;
+            drop(ticket.secret);
+            let status = ssh::run(ssh::command(&config.ssh_program, &session, &command)?)
+                .map_err(|e| e.request(&request.id))?;
+            drop(session);
+            if out.json {
+                out.emit_json(&ssh_summary(
+                    &ticket.request,
+                    ticket.expires_at.as_deref(),
+                    status,
+                ));
+            }
+            return Ok(status);
+        }
+    }
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    if std::env::var_os(ssh::ASKPASS_ENV).is_some() {
+        return ssh::askpass_main();
+    }
+    let cli = Cli::parse();
+    let out = Output {
+        json: cli.json,
+        json_to_stderr: matches!(cli.command, Command::Ssh { .. }),
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            out.failure(&AgentError::config(format!("cannot start: {e}")));
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(run(cli, &out)) {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => {
+            out.failure(&error);
+            ExitCode::from(error.exit_code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    fn request(status: &str) -> TicketRequest {
+        TicketRequest {
+            id: "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b".into(),
+            target: "db".into(),
+            status: status.into(),
+            duration_seconds: Some(600),
+            reason: "r".into(),
+            created: "c".into(),
+            resolved_at: None,
+            deny_reason: Some("no".into()),
+        }
+    }
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    const TICKET_SECRET: &str = "wgticket-0123456789abcdef-SECRET";
+
+    fn ticket() -> Ticket {
+        serde_json::from_value(json!({
+            "request": {
+                "id": "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "target": "db", "status": "activated",
+                "duration_seconds": 600, "reason": "r", "created": "c", "resolved_at": null, "deny_reason": null
+            },
+            "target_kind": "Ssh",
+            "secret": TICKET_SECRET,
+            "expires_at": "2026-12-02T10:00:00Z",
+            "uses_left": 1
+        }))
+        .unwrap()
+    }
+
+    /// The secret reaches nothing the CLI prints: not the JSON or text
+    /// summaries, not `ssh --json`, not debug output, not error messages.
+    #[test]
+    fn the_ticket_secret_is_never_printed() {
+        let ticket = ticket();
+        assert_eq!(ticket.secret.expose(), TICKET_SECRET);
+        let path = PathBuf::from("/tmp/ticket");
+        let (data, text) = activation_summary(&ticket, &path);
+        let json_output = json!({"ok": true, "data": data}).to_string();
+        for printed in [
+            json_output,
+            text,
+            ssh_summary(&ticket.request, ticket.expires_at.as_deref(), 0).to_string(),
+            format!("{ticket:?}"),
+        ] {
+            assert!(!printed.contains(TICKET_SECRET), "{printed}");
+            assert!(!printed.contains("SECRET"), "{printed}");
+        }
+        // Errors carry what the gateway said, never the secret
+        let error =
+            api::error_for_status(reqwest::StatusCode::CONFLICT, "already activated".into());
+        assert!(
+            !serde_json::to_string(&error)
+                .unwrap()
+                .contains(TICKET_SECRET)
+        );
+    }
+
+    #[test]
+    fn the_secret_goes_to_a_file_only() {
+        let refused = check_secret_destination(std::path::Path::new("-")).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Rejected);
+        assert_eq!(refused.exit_code, 11);
+        assert!(check_secret_destination(std::path::Path::new("./ticket")).is_ok());
+    }
+
+    #[test]
+    fn report_parsing() {
+        let cli = Cli::try_parse_from([
+            "warpgate-agent",
+            "report",
+            "--kind",
+            "periodic-check",
+            "--severity",
+            "high",
+            "--title",
+            "disk 91%",
+            "--body-file",
+            "-",
+        ])
+        .unwrap();
+        let Command::Report { kind, severity, .. } = cli.command else {
+            panic!()
+        };
+        assert_eq!(kind.api_name(), "periodic_check");
+        assert_eq!(severity.api_name(), "high");
+        // The body never comes from the command line.
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "report",
+                "--kind",
+                "work-log",
+                "--severity",
+                "info",
+                "--title",
+                "t",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "report",
+                "--kind",
+                "unknown",
+                "--severity",
+                "info",
+                "--title",
+                "t",
+                "--body-file",
+                "-",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn report_body_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("body.txt");
+        std::fs::write(&path, "x".repeat(MAX_REPORT_BODY_BYTES)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap().len(),
+            MAX_REPORT_BODY_BYTES
+        );
+        std::fs::write(&path, "x".repeat(MAX_REPORT_BODY_BYTES + 1)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+        assert!(read_report_body(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("10m"), Ok(Duration::from_secs(600)));
+        assert_eq!(parse_duration("1h 30m"), Ok(Duration::from_secs(5400)));
+        assert!(parse_duration("0s").is_err());
+        assert!(parse_duration("8d").is_err());
+        assert!(parse_duration("ten minutes").is_err());
+    }
+
+    #[test]
+    fn parsing() {
+        let cli = Cli::try_parse_from([
+            "warpgate-agent",
+            "--json",
+            "ssh",
+            "db",
+            "--reason",
+            "check disk",
+            "--",
+            "df",
+            "-h",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Command::Ssh {
+            command, duration, ..
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert_eq!(command, ["df", "-h"]);
+        assert_eq!(duration, Duration::from_secs(600));
+
+        // A reason or an existing request is required, and a command.
+        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--", "df"]).is_err());
+        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--reason", "r"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "ssh",
+                "db",
+                "--request",
+                "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+                "--",
+                "df"
+            ])
+            .is_ok()
+        );
+        // No flag takes the credential.
+        assert!(Cli::try_parse_from(["warpgate-agent", "--token", "x", "whoami"]).is_err());
+        assert!(Cli::try_parse_from(["warpgate-agent", "activate", "x"]).is_err());
+    }
+
+    #[test]
+    fn decisions() {
+        assert!(settled(&request("pending")).is_none());
+        assert!(matches!(settled(&request("approved")), Some(Ok(()))));
+        let denied = settled(&request("denied")).unwrap().unwrap_err();
+        assert_eq!(denied.kind, ErrorKind::Denied);
+        assert!(denied.message.contains("no"));
+        assert_eq!(
+            settled(&request("activated")).unwrap().unwrap_err().kind,
+            ErrorKind::Expired
+        );
+        assert_eq!(
+            settled(&request("weird")).unwrap().unwrap_err().kind,
+            ErrorKind::Server
+        );
+    }
+
+    #[test]
+    fn secret_file_is_private_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ticket");
+        let secret = secret::Secret::new("abc".into());
+        write_secret_file(&path, &secret).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(write_secret_file(&path, &secret).is_err());
+    }
+}

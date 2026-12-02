@@ -239,6 +239,12 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     supervisors.push(tls_listener!("RDP", RdpProtocolServer, rdp));
 
     warpgate_core::ticket_notifications::spawn(&services.db)?;
+    // In its own task, so a slow secret backend cannot hold up startup. It
+    // logs and stays off on any problem; it never stops the gateway.
+    tokio::spawn({
+        let services = services.clone();
+        async move { warpgate_discord::spawn(&services).await }
+    });
 
     tokio::spawn({
         let services = services.clone();
@@ -246,7 +252,17 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
             loop {
                 let retention = { services.config.lock().await.store.log.retention };
                 let audit_retention = { services.config.lock().await.store.log.audit_retention };
+                let report_retention =
+                    { services.config.lock().await.store.agents.reports.retention };
                 let interval = std::cmp::min(retention, audit_retention) / 10;
+                if let Err(error) = warpgate_core::agent_reports::purge_expired_reports(
+                    &services.db,
+                    report_retention,
+                )
+                .await
+                {
+                    error!(?error, "Failed to delete expired agent reports");
+                }
                 match cleanup_db(
                     &services.db,
                     &services.recordings,

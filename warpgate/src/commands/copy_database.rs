@@ -45,12 +45,19 @@ macro_rules! with_every_table_in_order {
             UserRoleAssignment,
             UserAdminRoleAssignment,
             ApiToken,
+            AgentCredential,
             PasswordCredential,
             PublicKeyCredential,
             OtpCredential,
             SsoCredential,
             CertificateCredential,
             SessionApprovalRequest,
+            AgentReport,
+            DiscordUserLink,
+            DiscordOutbox,
+            DiscordPost,
+            DiscordComment,
+            DiscordCursor,
         ];
     };
 }

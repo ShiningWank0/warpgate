@@ -1,0 +1,35 @@
+[package]
+name = "warpgate-discord"
+version = "0.31.0"
+description = "Discord integration for Warpgate: notifications, chat approval and thread comments over an outbound Gateway connection"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+futures.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+sea-orm.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+warpgate-common = { path = "../warpgate-common" }
+warpgate-core = { path = "../warpgate-core" }
+warpgate-db-entities = { path = "../warpgate-db-entities" }
+
+[dev-dependencies]
+poem.workspace = true
+rustls.workspace = true
+sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
+warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }
+
+[features]
+postgres = ["sea-orm/sqlx-postgres"]
+mysql = ["sea-orm/sqlx-mysql"]
+sqlite = ["sea-orm/sqlx-sqlite"]
