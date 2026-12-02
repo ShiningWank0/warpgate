@@ -258,12 +258,13 @@ fn symlinks_are_never_followed() {
 #[test]
 fn unsafe_permissions_are_refused() {
     let site = stack();
-    write(&site.path("etc/token.key"), &[7; 32], 0o640);
+    let key = common::random_key();
+    write(&site.path("etc/token.key"), &key, 0o640);
     let config = site.load(RULES).unwrap();
     let report = pipeline::generate(&config, options());
     assert_eq!(report.exit_code(), 2);
     assert!(report.fatal.unwrap().contains("key file"));
-    write(&site.path("etc/token.key"), &[7; 32], 0o600);
+    write(&site.path("etc/token.key"), &key, 0o600);
 
     write(&site.path("etc/rules.toml"), b"", 0o666);
     let path = site.path("etc/rules.toml");
