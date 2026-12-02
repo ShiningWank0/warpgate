@@ -37,6 +37,7 @@ def dispatcher_port(processes: ProcessManager, wg_c_ed25519_pubkey):
         ],
         extra_config=DISPATCHER_CONFIG,
         image="warpgate-e2e-dispatcher-server",
+        keys_readable_by_users=True,
     )
     wait_port(port)
     return port

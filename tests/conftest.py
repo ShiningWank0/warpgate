@@ -308,6 +308,7 @@ class ProcessManager:
         root_password=None,
         trusted_ca=[],
         image="warpgate-e2e-ssh-server",
+        keys_readable_by_users=False,
     ):
         port = alloc_port()
         data_dir = self.ctx.tmpdir / f"sshd-{uuid.uuid4()}"
@@ -342,8 +343,10 @@ class ProcessManager:
                 """
             )
         )
-        data_dir.chmod(0o700)
-        authorized_keys_path.chmod(0o600)
+        # sshd reads authorized_keys as the user logging in, which only
+        # matters for accounts other than root. The file holds public keys
+        data_dir.chmod(0o755 if keys_readable_by_users else 0o700)
+        authorized_keys_path.chmod(0o644 if keys_readable_by_users else 0o600)
         trusted_ca_path.chmod(0o600)
         config_path.chmod(0o600)
 
