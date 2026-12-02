@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-beta.1-42-gc0f81ca86-modified"
+    "version": "v0.31.0-61-g8f896a3b-modified"
   },
   "servers": [
     {
@@ -1152,6 +1152,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The requester may no longer request the target (a role was removed\nafter approval, ...); the approval cannot be used.",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1772,6 +1782,16 @@
           },
           "410": {
             "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The requester may no longer request the target (a role was removed\nafter approval, ...); the approval cannot be used.",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {

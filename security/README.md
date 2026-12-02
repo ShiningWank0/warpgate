@@ -14,7 +14,7 @@
 | Kani | ターゲット選択メニューで受け付けた要求は、選択したターゲットのポリシーで再確認し、許可されない種類があれば選択を拒否する |
 | Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
 | Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
-| Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで |
+| Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで。有効化の時点で申請し直せない状態（ロールを外された、ロール保持者限定になった等）なら有効化しない |
 | Kani | エージェントが申請できるのは自分のロールで許可されたターゲットだけで、恒久の申請はできない。エージェントの自動承認は `agents.auto_approve` を有効にしたときだけで、人間の規則より広くならない |
 | Kani | エージェント認証情報は有効期限の瞬間から使えず、発行時の有効期限は未来かつ設定上限以内に限る |
 | SQLite | エージェントはロール外の接続先や恒久アクセスを申請できず、承認必須の接続先は人間の承認を待つ。標準の認証情報（パスワード等）ではログインできない |
@@ -73,7 +73,7 @@ flowchart LR
 | 期間から有効期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `ticket_expiry`。申請時と有効化時に、書き込みの前に使う | Rust（境界値と乱数の総当たり `ticket_expiry_is_total_and_exact`）、SQLite（`security_invariant_an_unrepresentable_ticket_lifetime_is_refused`、`security_invariant_activation_refuses_an_unrepresentable_lifetime`）。`time` クレートの日時は Kani の範囲外 |
 | 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
 | 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `resolve_ticket_request`（`status = pending` の条件付き UPDATE） | e2e（承認・却下の流れ、権限）。同時に決定した場合のテストはなし。DB の条件なので証明の範囲外 |
-| 誰がどの状態で有効化できるか | `ticket_request_policy.rs` の `activation`。同時実行は条件付き UPDATE | Kani、SQLite |
+| 誰がどの状態で有効化できるか | `ticket_request_policy.rs` の `activation`。有効化の時点で `may_request_target` を書き込みトランザクションの中で評価し直す（ロールの割り当ての行は PostgreSQL・MySQL で `FOR UPDATE`）。同時実行は条件付き UPDATE | Kani、SQLite |
 | ロールの期限と取り消し | SQL の条件（`UserRoleAssignment` の `revoked_at`、`expires_at`） | e2e（`test_role_expiry.py`、`test_role_access_ends_sessions.py`）。証明の範囲外 |
 | 管理者による接続ごとの承認（`require_approval`） | `warpgate-core/src/approvals` | SQLite、e2e |
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
@@ -105,7 +105,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
-最悪の場合の合計（5 ファイル + 変異 22 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 200 分）より、
+最悪の場合の合計（5 ファイル + 変異 23 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 205 分）より、
 ジョブの上限（215 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
 Actions（Linux x86-64）でだけ実行し、開発用の Mac では実行しません。
 

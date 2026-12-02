@@ -380,6 +380,15 @@ pub enum AuditEvent {
         client_ip: Option<IpAddr>,
     },
     /// A valid agent credential called an endpoint outside the agent allow-list
+    /// An approved request was not activated because its requester could no
+    /// longer request the target (a role removed after approval, ...).
+    TicketActivationRefused {
+        request_id: Uuid,
+        user_id: UserId,
+        username: String,
+        target: String,
+        requester_is_agent: bool,
+    },
     AgentRequestRefused {
         credential_id: Uuid,
         user_id: UserId,
@@ -1211,6 +1220,25 @@ impl AuditEvent {
                     client_ip = %ip_or_unknown(client_ip.as_ref()),
                     related_users = %format_related_ids(&[*user_id]),
                     "Agent credential presented from a disallowed address"
+                );
+            }
+            Self::TicketActivationRefused {
+                request_id,
+                user_id,
+                username,
+                target,
+                requester_is_agent,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "TicketActivationRefused1",
+                    request_id = %request_id,
+                    user_id = %user_id,
+                    username = %username,
+                    target_name = %target,
+                    principal_kind = if *requester_is_agent { "agent" } else { "user" },
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Approved ticket request not activated: the requester may no longer request the target"
                 );
             }
             Self::AgentRequestRefused {

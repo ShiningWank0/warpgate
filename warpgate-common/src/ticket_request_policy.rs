@@ -149,20 +149,30 @@ pub enum Activation {
     /// revealed
     NotFound,
     AlreadyActivated,
+    /// The requester may no longer request this target (a role was removed,
+    /// the target was limited to role holders, ...): an approval is not a
+    /// standing grant, and is used only while it could still be asked for.
+    NoLongerEligible,
 }
 
-/// Whether the caller may turn a request into a ticket
+/// Whether the caller may turn a request into a ticket. `still_eligible` is
+/// [`may_request_target`] evaluated again at activation, from the target's
+/// current settings and the requester's current roles.
 pub const fn activation(
     caller_is_requester: bool,
     status: RequestStatus,
     permanent: bool,
     already_activated: bool,
+    still_eligible: bool,
 ) -> Activation {
     if !caller_is_requester || permanent || !matches!(status, RequestStatus::Approved) {
         return Activation::NotFound;
     }
     if already_activated {
         return Activation::AlreadyActivated;
+    }
+    if !still_eligible {
+        return Activation::NoLongerEligible;
     }
     Activation::Allowed
 }
@@ -258,29 +268,41 @@ mod tests {
     fn activations() {
         use RequestStatus::*;
         assert_eq!(
-            activation(true, Approved, false, false),
+            activation(true, Approved, false, false, true),
             Activation::Allowed
         );
         assert_eq!(
-            activation(true, Approved, false, true),
+            activation(true, Approved, false, true, true),
             Activation::AlreadyActivated
         );
         assert_eq!(
-            activation(false, Approved, false, false),
+            activation(false, Approved, false, false, true),
             Activation::NotFound
         );
         assert_eq!(
-            activation(true, Approved, true, false),
+            activation(true, Approved, true, false, true),
             Activation::NotFound
         );
         assert_eq!(
-            activation(true, Pending, false, false),
+            activation(true, Pending, false, false, true),
             Activation::NotFound
         );
-        assert_eq!(activation(true, Denied, false, false), Activation::NotFound);
+        assert_eq!(
+            activation(true, Denied, false, false, true),
+            Activation::NotFound
+        );
+        assert_eq!(
+            activation(true, Approved, false, false, false),
+            Activation::NoLongerEligible
+        );
+        // Not revealed for someone else's request
+        assert_eq!(
+            activation(false, Approved, false, false, false),
+            Activation::NotFound
+        );
         // Someone else's activated request is still not found
         assert_eq!(
-            activation(false, Approved, false, true),
+            activation(false, Approved, false, true, true),
             Activation::NotFound
         );
     }

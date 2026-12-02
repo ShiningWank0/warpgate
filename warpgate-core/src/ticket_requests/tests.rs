@@ -55,9 +55,22 @@ async fn request(
     id
 }
 
+/// The owners in these tests hold no role, so their requests stand only
+/// where users may request any target; activation checks that again.
+async fn show_all_targets(db: &DatabaseConnection) {
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
+    let mut model = Parameters::Entity::get(db)
+        .await
+        .unwrap()
+        .into_active_model();
+    model.ticket_request_show_all_targets = Set(true);
+    model.update(db).await.unwrap();
+}
+
 #[tokio::test]
 async fn security_invariant_only_the_owner_can_activate_an_approved_temporary_request() {
     let db = db().await;
+    show_all_targets(&db).await;
     let owner = requester(&db, "owner").await;
     let other = requester(&db, "other").await;
     let target = targets::create(
@@ -223,6 +236,7 @@ async fn a_role_holders_only_target_refuses_requests_from_users_without_the_role
 #[tokio::test]
 async fn security_invariant_activation_caps_the_ticket_lifetime() {
     let db = db().await;
+    show_all_targets(&db).await;
     let owner = requester(&db, "owner").await;
     let target = targets::create(
         &db,
@@ -701,6 +715,145 @@ mod agents {
         activate_ticket_request(&db, auto.request.id, bot)
             .await
             .unwrap();
+        assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
+    }
+}
+
+/// An approval is not a standing grant: it is activated only while the
+/// requester could still request the target, decided from the state at
+/// activation time.
+mod activation_eligibility {
+    use sea_orm::{ActiveModelTrait, ColumnTrait, IntoActiveModel, PaginatorTrait, QueryFilter};
+    use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment};
+
+    use super::*;
+    use crate::DatabaseConfigProvider;
+    use crate::resources::roles::{self, RoleDataRequest};
+
+    async fn grant(db: &DatabaseConnection, user: UserId, target: TargetId) {
+        let role: Role::Model = roles::create(
+            db,
+            Actor::Admin,
+            &RoleDataRequest {
+                name: format!("r-{}", Uuid::new_v4()),
+                description: None,
+                is_default: None,
+            },
+        )
+        .await
+        .unwrap()
+        .skip_audit();
+        TargetRoleAssignment::ActiveModel {
+            target_id: Set(target),
+            role_id: Set(role.id),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        UserRoleAssignment::Entity::idempotent_grant(db, user, role.id, None)
+            .await
+            .unwrap();
+    }
+
+    async fn approved_request(
+        db: &DatabaseConnection,
+        provider: &Arc<ConfigProviderEnum>,
+        user_id: UserId,
+        target: &str,
+    ) -> Uuid {
+        let created = create_ticket_request(
+            db,
+            provider,
+            CreateTicketRequestParams {
+                user_id,
+                username: "x".into(),
+                target_name: target.into(),
+                duration_seconds: Some(300),
+                permanent: false,
+                description: "reason".into(),
+                agents_auto_approve: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.request.status, TicketRequestStatus::Pending);
+        approve_ticket_request(db, created.request.id, None, Some(false))
+            .await
+            .unwrap()
+            .unwrap();
+        created.request.id
+    }
+
+    #[tokio::test]
+    async fn security_invariant_an_approval_is_used_only_while_the_requester_is_eligible() {
+        let db = db().await;
+        let mut model = Parameters::Entity::get(&db)
+            .await
+            .unwrap()
+            .into_active_model();
+        model.ticket_self_service_enabled = Set(true);
+        model.ticket_request_show_all_targets = Set(true);
+        model.update(&db).await.unwrap();
+        let provider = Arc::new(ConfigProviderEnum::Database(DatabaseConfigProvider::new(
+            &db,
+        )));
+
+        let mut data = target("guarded", json!({"ssh": {"host": "h.invalid"}}));
+        data.ticket_require_approval = true;
+        let guarded = targets::create(&db, Actor::Admin, &data)
+            .await
+            .unwrap()
+            .skip_audit();
+
+        // An agent approved while it held the role, activated after removal
+        let bot = requester(&db, "agent-bot").await;
+        let mut agent = User::Entity::find_by_id(bot)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        agent.is_agent = Set(true);
+        agent.update(&db).await.unwrap();
+        grant(&db, bot, guarded.id).await;
+        let request_id = approved_request(&db, &provider, bot, "guarded").await;
+        UserRoleAssignment::Entity::delete_many()
+            .filter(UserRoleAssignment::Column::UserId.eq(bot))
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            activate_ticket_request(&db, request_id, bot).await,
+            Err(ActivateTicketRequestError::NoLongerEligible)
+        ));
+        assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 0);
+        let stored = TicketRequest::Entity::find_by_id(request_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.ticket_id.is_none());
+        // With the role back, the same approval can be used
+        grant(&db, bot, guarded.id).await;
+        activate_ticket_request(&db, request_id, bot).await.unwrap();
+        assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
+
+        // A person approved for an open target, activated after it was
+        // limited to role holders they are not
+        let person = requester(&db, "person").await;
+        let request_id = approved_request(&db, &provider, person, "guarded").await;
+        let mut limited = Target::Entity::find_by_id(guarded.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        limited.ticket_requests_role_holders_only = Set(true);
+        limited.update(&db).await.unwrap();
+        assert!(matches!(
+            activate_ticket_request(&db, request_id, person).await,
+            Err(ActivateTicketRequestError::NoLongerEligible)
+        ));
         assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
     }
 }
