@@ -1,0 +1,219 @@
+//! Self-service ticket request decisions.
+//!
+//! Dependency-free so the Kani harness in `security/kani` can load this file
+//! as is. The database work around these decisions lives in
+//! `warpgate-core/src/ticket_requests.rs`.
+
+/// Lifetime in seconds of a ticket from a permanent request that a reviewer
+/// approved as temporary. Activation still applies the configured maxima.
+pub const PERMANENT_AS_TEMPORARY_SECONDS: i64 = 300;
+
+/// The shortest lifetime a requester may ask for
+pub const MIN_REQUESTED_SECONDS: i64 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestStatus {
+    Pending,
+    Approved,
+    Denied,
+}
+
+/// Whether a user may see a target among the requestable targets and request
+/// a ticket for it. Role holders always may. Everyone else only when the
+/// global setting shows all targets and the target is not limited to role
+/// holders. `ticket_requests_disabled` is checked separately.
+pub const fn may_request_ticket_for(
+    show_all_targets: bool,
+    role_holders_only: bool,
+    holds_role: bool,
+) -> bool {
+    holds_role || (show_all_targets && !role_holders_only)
+}
+
+/// Whether a new request is approved at once instead of waiting for an
+/// administrator
+pub const fn auto_approves(
+    permanent: bool,
+    holds_role: bool,
+    auto_approve_existing_access: bool,
+    target_requires_approval: bool,
+) -> bool {
+    !permanent && holds_role && auto_approve_existing_access && !target_requires_approval
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DurationError {
+    NotPositive,
+    BelowMinimum,
+    AboveMaximum { max: i64 },
+}
+
+/// The lifetime stored with a new request, and minted at once when it is
+/// auto-approved. `max` is the target's maximum, or else the global one. A
+/// permanent request stores none; its requested lifetime is ignored
+pub const fn requested_duration(
+    requested: Option<i64>,
+    permanent: bool,
+    max: Option<i64>,
+) -> Result<Option<i64>, DurationError> {
+    if permanent {
+        return Ok(None);
+    }
+    match requested {
+        Some(duration) => {
+            if duration <= 0 {
+                return Err(DurationError::NotPositive);
+            }
+            if duration < MIN_REQUESTED_SECONDS {
+                return Err(DurationError::BelowMinimum);
+            }
+            // No let chain: Kani compiles this file as Rust 2021
+            match max {
+                Some(max) if duration > max => Err(DurationError::AboveMaximum { max }),
+                _ => Ok(Some(duration)),
+            }
+        }
+        None => Ok(max),
+    }
+}
+
+/// The lifetime stored with a request when a reviewer decides it.
+/// `approve_permanent` is the type the reviewer chose, `requested_permanent`
+/// the type the request had until then
+pub const fn resolved_duration(
+    approve_permanent: bool,
+    requested_permanent: bool,
+    requested: Option<i64>,
+) -> Option<i64> {
+    if approve_permanent {
+        None
+    } else if requested_permanent {
+        Some(PERMANENT_AS_TEMPORARY_SECONDS)
+    } else {
+        requested
+    }
+}
+
+/// The lifetime of the ticket minted on activation: the stored lifetime,
+/// capped again by the maximum in force at activation time
+pub const fn activation_duration(stored: Option<i64>, max: Option<i64>) -> Option<i64> {
+    match (stored, max) {
+        (Some(duration), Some(max)) => Some(if duration < max { duration } else { max }),
+        (Some(duration), None) => Some(duration),
+        (None, max) => max,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activation {
+    Allowed,
+    /// Also the answer for someone else's request, so its existence is not
+    /// revealed
+    NotFound,
+    AlreadyActivated,
+}
+
+/// Whether the caller may turn a request into a ticket
+pub const fn activation(
+    caller_is_requester: bool,
+    status: RequestStatus,
+    permanent: bool,
+    already_activated: bool,
+) -> Activation {
+    if !caller_is_requester || permanent || !matches!(status, RequestStatus::Approved) {
+        return Activation::NotFound;
+    }
+    if already_activated {
+        return Activation::AlreadyActivated;
+    }
+    Activation::Allowed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requestable_targets() {
+        assert!(may_request_ticket_for(false, false, true));
+        assert!(may_request_ticket_for(true, true, true));
+        assert!(may_request_ticket_for(true, false, false));
+        assert!(!may_request_ticket_for(true, true, false));
+        assert!(!may_request_ticket_for(false, false, false));
+    }
+
+    #[test]
+    fn auto_approval() {
+        assert!(auto_approves(false, true, true, false));
+        assert!(!auto_approves(true, true, true, false));
+        assert!(!auto_approves(false, false, true, false));
+        assert!(!auto_approves(false, true, false, false));
+        assert!(!auto_approves(false, true, true, true));
+    }
+
+    #[test]
+    fn requested_durations() {
+        assert_eq!(
+            requested_duration(Some(300), false, Some(600)),
+            Ok(Some(300))
+        );
+        assert_eq!(requested_duration(None, false, Some(600)), Ok(Some(600)));
+        assert_eq!(requested_duration(None, false, None), Ok(None));
+        assert_eq!(requested_duration(Some(9000), true, Some(600)), Ok(None));
+        assert_eq!(
+            requested_duration(Some(0), false, None),
+            Err(DurationError::NotPositive)
+        );
+        assert_eq!(
+            requested_duration(Some(59), false, None),
+            Err(DurationError::BelowMinimum)
+        );
+        assert_eq!(
+            requested_duration(Some(601), false, Some(600)),
+            Err(DurationError::AboveMaximum { max: 600 })
+        );
+    }
+
+    #[test]
+    fn resolved_and_activated_durations() {
+        assert_eq!(resolved_duration(true, false, Some(600)), None);
+        assert_eq!(resolved_duration(false, true, None), Some(300));
+        assert_eq!(resolved_duration(false, false, Some(600)), Some(600));
+        assert_eq!(activation_duration(Some(600), Some(300)), Some(300));
+        assert_eq!(activation_duration(Some(200), Some(300)), Some(200));
+        assert_eq!(activation_duration(Some(200), None), Some(200));
+        assert_eq!(activation_duration(None, Some(300)), Some(300));
+        assert_eq!(activation_duration(None, None), None);
+    }
+
+    #[test]
+    fn activations() {
+        use RequestStatus::*;
+        assert_eq!(
+            activation(true, Approved, false, false),
+            Activation::Allowed
+        );
+        assert_eq!(
+            activation(true, Approved, false, true),
+            Activation::AlreadyActivated
+        );
+        assert_eq!(
+            activation(false, Approved, false, false),
+            Activation::NotFound
+        );
+        assert_eq!(
+            activation(true, Approved, true, false),
+            Activation::NotFound
+        );
+        assert_eq!(
+            activation(true, Pending, false, false),
+            Activation::NotFound
+        );
+        assert_eq!(activation(true, Denied, false, false), Activation::NotFound);
+        // Someone else's activated request is still not found
+        assert_eq!(
+            activation(false, Approved, false, true),
+            Activation::NotFound
+        );
+    }
+}
