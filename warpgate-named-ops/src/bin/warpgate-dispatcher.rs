@@ -283,6 +283,11 @@ fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
     for copier in copiers.into_iter().flatten() {
         let _ = copier.join();
     }
+    // The program may end on its own once its output is cut (SIGPIPE) before
+    // the loop above notices; the limit is still the reason it stopped
+    if stopped.is_none() && exceeded.load(Ordering::SeqCst) {
+        stopped = Some(EXIT_OUTPUT_LIMIT);
+    }
 
     let code = match stopped {
         Some(code) => {
