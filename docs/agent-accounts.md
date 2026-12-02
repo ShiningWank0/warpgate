@@ -201,7 +201,7 @@ Every command accepts `--json`.
 | `request <target> --duration <d> --reason <text>` | Files a request |
 | `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied` |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
-| `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file; `-` prints only the secret |
+| `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file (never to standard output) |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
 | `ssh <target> [--duration 10m] [--reason <text> \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
