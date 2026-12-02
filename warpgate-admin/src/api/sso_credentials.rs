@@ -105,6 +105,12 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(
+            &admin.services().db,
+            *user_id,
+            "An SSO credential",
+        )
+        .await?;
 
         let db = &admin.services().db;
 
@@ -160,6 +166,12 @@ impl DetailApi {
         id: Path<Uuid>,
     ) -> Result<UpdateSsoCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(
+            &admin.services().db,
+            *user_id,
+            "An SSO credential",
+        )
+        .await?;
 
         let db = &admin.services().db;
 

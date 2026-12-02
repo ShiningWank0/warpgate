@@ -20,7 +20,7 @@ pub static TIMEOUT: LazyLock<Duration> = LazyLock::new(|| Duration::from_mins(10
 
 /// If the address is an IPv4-mapped IPv6 address (e.g. `::ffff:192.168.1.1`),
 /// extract the inner IPv4 address. Otherwise return as-is.
-const fn normalize_ip(ip: IpAddr) -> IpAddr {
+pub(crate) const fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
@@ -430,6 +430,7 @@ mod tests {
             rate_limit_bytes_per_second: None,
             ldap_server_id: None,
             allowed_ip_ranges: None,
+            is_agent: false,
         }
     }
 

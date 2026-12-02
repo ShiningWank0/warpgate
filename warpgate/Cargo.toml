@@ -55,6 +55,7 @@ warpgate-ca = { path = "../warpgate-ca" }
 warpgate-common = { path = "../warpgate-common" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
+warpgate-discord = { path = "../warpgate-discord" }
 warpgate-gitops = { path = "../warpgate-gitops" }
 warpgate-protocol-http = { path = "../warpgate-protocol-http" }
 warpgate-protocol-kubernetes = { path = "../warpgate-protocol-kubernetes" }
@@ -71,9 +72,9 @@ tempfile = "3"
 
 [features]
 default = ["sqlite"]
-postgres = ["warpgate-core/postgres"]
-mysql = ["warpgate-core/mysql"]
-sqlite = ["warpgate-core/sqlite"]
+postgres = ["warpgate-core/postgres", "warpgate-discord/postgres"]
+mysql = ["warpgate-core/mysql", "warpgate-discord/mysql"]
+sqlite = ["warpgate-core/sqlite", "warpgate-discord/sqlite"]
 rdp-openssl-tls = ["warpgate-protocol-rdp/openssl-tls"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

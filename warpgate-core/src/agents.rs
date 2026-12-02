@@ -1,0 +1,617 @@
+//! Agent accounts: non-human identities that hold one kind of credential (an
+//! agent credential, see [`AGENT_TOKEN_PREFIX`]) usable only on the agent API,
+//! and reach targets only through tickets.
+
+use std::net::IpAddr;
+use std::str::FromStr;
+
+use ipnet::IpNet;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    Set,
+};
+use time::{Duration, OffsetDateTime};
+use tracing::{error, warn};
+use uuid::Uuid;
+use warpgate_common::agent_policy::{
+    AGENT_TOKEN_PREFIX, ExpiryRejection, MAX_LIVE_CREDENTIALS_PER_AGENT, check_credential_expiry,
+    credential_is_current,
+};
+use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
+use warpgate_common::{Secret, User, UserId, WarpgateError};
+use warpgate_db_entities::{AgentCredential, User as UserEntity};
+
+use crate::auth_state_store::{normalize_ip, vet_credential_bearer};
+use crate::logging::AuditEvent;
+use crate::login_protection::LoginProtectionService;
+
+/// Last-use bookkeeping is written at most this often per credential (and on
+/// every change of source address), so polling does not write on each call.
+const LAST_USED_RESOLUTION: Duration = Duration::seconds(60);
+
+const MAX_LABEL_CHARS: usize = 255;
+
+/// An agent that presented a valid credential from an allowed address.
+#[derive(Clone, Debug)]
+pub struct AuthenticatedAgent {
+    pub user: User,
+    pub credential_id: Uuid,
+    pub credential_label: String,
+    pub credential_expiry: OffsetDateTime,
+}
+
+/// Whether the account is an agent. A missing account is not one.
+pub async fn is_agent(db: &DatabaseConnection, user_id: UserId) -> Result<bool, WarpgateError> {
+    Ok(UserEntity::Entity::find_by_id(user_id)
+        .one(db)
+        .await?
+        .is_some_and(|user| user.is_agent))
+}
+
+/// Refuses an operation on an agent account with a 400 that says why.
+pub async fn refuse_for_agent(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    what: &str,
+) -> Result<(), WarpgateError> {
+    if is_agent(db, user_id).await? {
+        return Err(WarpgateError::InvalidRequest(format!(
+            "{what} is not available for agent accounts"
+        )));
+    }
+    Ok(())
+}
+
+/// Parses and normalises a source allow-list. `None` = unrestricted.
+pub fn parse_source_ranges(ranges: Option<&[String]>) -> Result<Option<Vec<IpNet>>, String> {
+    let Some(ranges) = ranges else {
+        return Ok(None);
+    };
+    if ranges.is_empty() {
+        return Err("allowed_source_ranges must be omitted or list at least one network".into());
+    }
+    ranges
+        .iter()
+        .map(|range| {
+            IpNet::from_str(range.trim())
+                .map(|net| net.trunc())
+                .map_err(|_| format!("not a valid IP network: {range}"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Whether `ip` may use a credential restricted to `ranges`. Fails closed: an
+/// unknown source address never matches a restriction.
+pub fn source_allowed(ranges: Option<&[IpNet]>, ip: Option<IpAddr>) -> bool {
+    match (ranges, ip) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(ranges), Some(ip)) => {
+            let ip = normalize_ip(ip);
+            ranges.iter().any(|net| net.contains(&ip))
+        }
+    }
+}
+
+fn stored_ranges(model: &AgentCredential::Model) -> Result<Option<Vec<IpNet>>, WarpgateError> {
+    let Some(json) = &model.allowed_source_ranges else {
+        return Ok(None);
+    };
+    let ranges: Vec<String> = serde_json::from_str(json)?;
+    parse_source_ranges(Some(&ranges)).map_err(WarpgateError::InvalidRequest)
+}
+
+pub fn credential_source_ranges(
+    model: &AgentCredential::Model,
+) -> Result<Option<Vec<String>>, WarpgateError> {
+    Ok(stored_ranges(model)?.map(|ranges| ranges.iter().map(ToString::to_string).collect()))
+}
+
+/// Resolves an agent credential. `None` for anything that must not
+/// authenticate: an unknown secret, an expired credential, a disallowed source
+/// address, a locked agent or one outside its own `allowed_ip_ranges`. The
+/// caller cannot tell these apart, by design; the audit log can.
+pub async fn authenticate_agent_token(
+    db: &DatabaseConnection,
+    login_protection: &LoginProtectionService,
+    token: &str,
+    client_ip: Option<IpAddr>,
+) -> Result<Option<AuthenticatedAgent>, WarpgateError> {
+    if !token.starts_with(AGENT_TOKEN_PREFIX) {
+        return Ok(None);
+    }
+
+    // Checked ahead of the lookup so a blocked caller can't use this as a
+    // credential-existence oracle.
+    if let Some(ip) = client_ip
+        && login_protection.check_ip_blocked(&ip).await?.is_some()
+    {
+        warn!("Agent credential presented from a blocked IP: {ip}");
+        return Ok(None);
+    }
+
+    let Some(credential) = AgentCredential::Entity::find()
+        .filter(AgentCredential::Column::SecretHash.eq(hash_secret(token)))
+        .one(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let Some(user_model) = UserEntity::Entity::find_by_id(credential.user_id)
+        .one(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if !user_model.is_agent {
+        error!(
+            credential_id = %credential.id,
+            "Agent credential belongs to an account that is not an agent; refusing"
+        );
+        return Ok(None);
+    }
+    let user = User::try_from(user_model)?;
+
+    let now = OffsetDateTime::now_utc();
+    if !credential_is_current(
+        credential.expiry.unix_timestamp_nanos(),
+        now.unix_timestamp_nanos(),
+    ) {
+        AuditEvent::AgentCredentialExpired {
+            credential_id: credential.id,
+            user_id: user.id,
+            username: user.username.clone(),
+            client_ip,
+        }
+        .emit();
+        return Ok(None);
+    }
+
+    if !source_allowed(stored_ranges(&credential)?.as_deref(), client_ip) {
+        AuditEvent::AgentCredentialSourceRejected {
+            credential_id: credential.id,
+            user_id: user.id,
+            username: user.username.clone(),
+            client_ip,
+        }
+        .emit();
+        return Ok(None);
+    }
+
+    // Account lockout and the agent's own allowed_ip_ranges, as for every
+    // non-interactive credential.
+    if !vet_credential_bearer(login_protection, &user, client_ip).await? {
+        return Ok(None);
+    }
+
+    let ip_string = client_ip.map(|ip| normalize_ip(ip).to_string());
+    let stale = credential
+        .last_used_at
+        .is_none_or(|last| now - last >= LAST_USED_RESOLUTION)
+        || credential.last_used_ip != ip_string;
+    let result = AuthenticatedAgent {
+        user,
+        credential_id: credential.id,
+        credential_label: credential.label.clone(),
+        credential_expiry: credential.expiry,
+    };
+    if stale {
+        let mut model: AgentCredential::ActiveModel = credential.into();
+        model.last_used_at = Set(Some(now));
+        model.last_used_ip = Set(ip_string);
+        if let Err(error) = model.update(db).await {
+            // Bookkeeping only; the credential itself was valid.
+            warn!(?error, "Failed to record agent credential use");
+        }
+    }
+    Ok(Some(result))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateAgentCredentialError {
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error(transparent)]
+    Internal(#[from] WarpgateError),
+}
+
+impl From<sea_orm::DbErr> for CreateAgentCredentialError {
+    fn from(e: sea_orm::DbErr) -> Self {
+        Self::Internal(e.into())
+    }
+}
+
+pub struct NewAgentCredential {
+    pub label: String,
+    pub expiry: OffsetDateTime,
+    pub allowed_source_ranges: Option<Vec<String>>,
+}
+
+/// Creates a credential for an agent. The secret is returned once and only
+/// its hash is stored.
+pub async fn create_agent_credential(
+    db: &DatabaseConnection,
+    agent_id: UserId,
+    request: NewAgentCredential,
+    max_lifetime: std::time::Duration,
+    actor_user_id: Option<UserId>,
+) -> Result<(AgentCredential::Model, Secret<String>), CreateAgentCredentialError> {
+    let Some(agent) = UserEntity::Entity::find_by_id(agent_id).one(db).await? else {
+        return Err(CreateAgentCredentialError::InvalidInput(
+            "Agent not found".into(),
+        ));
+    };
+    if !agent.is_agent {
+        return Err(CreateAgentCredentialError::InvalidInput(
+            "Agent credentials can only be created for agent accounts".into(),
+        ));
+    }
+
+    let label = request.label.trim().to_string();
+    if label.is_empty() || label.chars().count() > MAX_LABEL_CHARS {
+        return Err(CreateAgentCredentialError::InvalidInput(format!(
+            "label must be 1-{MAX_LABEL_CHARS} characters"
+        )));
+    }
+
+    let now = OffsetDateTime::now_utc();
+    match check_credential_expiry(
+        now.unix_timestamp(),
+        request.expiry.unix_timestamp(),
+        max_lifetime.as_secs(),
+    ) {
+        Ok(()) => {}
+        Err(ExpiryRejection::NotInFuture) => {
+            return Err(CreateAgentCredentialError::InvalidInput(
+                "expiry must be in the future".into(),
+            ));
+        }
+        Err(ExpiryRejection::BeyondMaximum) => {
+            return Err(CreateAgentCredentialError::InvalidInput(format!(
+                "expiry exceeds agents.credential_max_lifetime ({} seconds)",
+                max_lifetime.as_secs()
+            )));
+        }
+    }
+
+    let ranges = parse_source_ranges(request.allowed_source_ranges.as_deref())
+        .map_err(CreateAgentCredentialError::InvalidInput)?;
+
+    let live = AgentCredential::Entity::find()
+        .filter(AgentCredential::Column::UserId.eq(agent.id))
+        .filter(AgentCredential::Column::Expiry.gt(now))
+        .count(db)
+        .await?;
+    if usize::try_from(live).unwrap_or(usize::MAX) >= MAX_LIVE_CREDENTIALS_PER_AGENT {
+        return Err(CreateAgentCredentialError::InvalidInput(format!(
+            "An agent can hold at most {MAX_LIVE_CREDENTIALS_PER_AGENT} unexpired credentials; revoke one first"
+        )));
+    }
+
+    let secret = Secret::new(format!(
+        "{AGENT_TOKEN_PREFIX}{}",
+        generate_ticket_secret().expose_secret()
+    ));
+    let model = AgentCredential::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        user_id: Set(agent.id),
+        label: Set(label),
+        secret_hash: Set(hash_secret(secret.expose_secret())),
+        created: Set(now),
+        expiry: Set(request.expiry),
+        created_by_user_id: Set(actor_user_id),
+        allowed_source_ranges: Set(ranges
+            .as_ref()
+            .map(|ranges| {
+                serde_json::to_string(&ranges.iter().map(ToString::to_string).collect::<Vec<_>>())
+            })
+            .transpose()
+            .map_err(WarpgateError::from)?),
+        last_used_at: Set(None),
+        last_used_ip: Set(None),
+    }
+    .insert(db)
+    .await?;
+
+    AuditEvent::AgentCredentialCreated {
+        credential_id: model.id,
+        label: model.label.clone(),
+        user_id: agent.id,
+        username: agent.username.clone(),
+        expires_at: model.expiry,
+        source_restricted: ranges.is_some(),
+        // The admin token acts without an account
+        actor_user_id: actor_user_id.unwrap_or(UserId(Uuid::nil())),
+    }
+    .emit();
+
+    Ok((model, secret))
+}
+
+/// Deletes a credential of the given agent. `false` if there was none.
+pub async fn revoke_agent_credential(
+    db: &DatabaseConnection,
+    agent_id: UserId,
+    credential_id: Uuid,
+    actor_user_id: UserId,
+) -> Result<bool, WarpgateError> {
+    let Some(agent) = UserEntity::Entity::find_by_id(agent_id).one(db).await? else {
+        return Ok(false);
+    };
+    let Some(credential) = AgentCredential::Entity::find_by_id(credential_id)
+        .filter(AgentCredential::Column::UserId.eq(agent.id))
+        .one(db)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let label = credential.label.clone();
+    AgentCredential::Entity::delete_by_id(credential.id)
+        .exec(db)
+        .await?;
+    AuditEvent::AgentCredentialRevoked {
+        credential_id,
+        label,
+        user_id: agent.id,
+        username: agent.username,
+        actor_user_id,
+    }
+    .emit();
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use super::{parse_source_ranges, source_allowed};
+
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn source_ranges_fail_closed() {
+        let ranges = parse_source_ranges(Some(&["100.64.0.0/10".into(), "fd7a::/48".into()]))
+            .unwrap()
+            .unwrap();
+        assert!(source_allowed(Some(&ranges), ip("100.100.1.2")));
+        assert!(source_allowed(Some(&ranges), ip("::ffff:100.100.1.2")));
+        assert!(source_allowed(Some(&ranges), ip("fd7a::1")));
+        assert!(!source_allowed(Some(&ranges), ip("192.0.2.1")));
+        assert!(!source_allowed(Some(&ranges), None));
+        assert!(source_allowed(None, None));
+        assert!(source_allowed(None, ip("192.0.2.1")));
+    }
+
+    #[test]
+    fn source_range_parsing() {
+        assert_eq!(parse_source_ranges(None), Ok(None));
+        assert!(parse_source_ranges(Some(&[])).is_err());
+        assert!(parse_source_ranges(Some(&["nonsense".into()])).is_err());
+        assert!(parse_source_ranges(Some(&["10.0.0.1".into()])).is_err());
+        // Host bits are dropped, so the stored form is canonical.
+        assert_eq!(
+            parse_source_ranges(Some(&["10.1.2.3/8".into()]))
+                .unwrap()
+                .unwrap()[0]
+                .to_string(),
+            "10.0.0.0/8"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod db_tests {
+    use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set};
+    use time::{Duration, OffsetDateTime};
+    use uuid::Uuid;
+    use warpgate_common::UserId;
+    use warpgate_common::agent_policy::AGENT_TOKEN_PREFIX;
+    use warpgate_db_entities::{AgentCredential, User};
+
+    use super::*;
+    use crate::resources::tests::db;
+
+    const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+
+    async fn account(db: &DatabaseConnection, username: &str, is_agent: bool) -> UserId {
+        let id = UserId(Uuid::new_v4());
+        User::ActiveModel {
+            id: Set(id),
+            username: Set(username.into()),
+            description: Set(String::new()),
+            credential_policy: Set(serde_json::Value::Null),
+            rate_limit_bytes_per_second: Set(None),
+            ldap_server_id: Set(None),
+            ldap_object_uuid: Set(None),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            provider: Set(None),
+            is_agent: Set(is_agent),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        id
+    }
+
+    fn new(expiry: OffsetDateTime, ranges: Option<Vec<String>>) -> NewAgentCredential {
+        NewAgentCredential {
+            label: "ci".into(),
+            expiry,
+            allowed_source_ranges: ranges,
+        }
+    }
+
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn security_invariant_agent_credentials_are_bounded_and_scoped() {
+        let db = db().await;
+        let lp = std::sync::Arc::new(LoginProtectionService::new(db.clone()).await.unwrap());
+        let bot = account(&db, "agent-bot", true).await;
+        let human = account(&db, "alice", false).await;
+        let now = OffsetDateTime::now_utc();
+
+        // Humans never get one; expiry is mandatory and capped.
+        assert!(
+            create_agent_credential(&db, human, new(now + Duration::hours(1), None), DAY, None)
+                .await
+                .is_err()
+        );
+        for expiry in [now - Duration::seconds(1), now + Duration::days(2)] {
+            assert!(
+                create_agent_credential(&db, bot, new(expiry, None), DAY, None)
+                    .await
+                    .is_err()
+            );
+        }
+
+        let (first, secret) =
+            create_agent_credential(&db, bot, new(now + Duration::hours(1), None), DAY, None)
+                .await
+                .unwrap();
+        assert!(secret.expose_secret().starts_with(AGENT_TOKEN_PREFIX));
+        assert_ne!(first.secret_hash, *secret.expose_secret());
+        let (_, restricted) = create_agent_credential(
+            &db,
+            bot,
+            new(now + Duration::hours(1), Some(vec!["100.64.0.0/10".into()])),
+            DAY,
+            None,
+        )
+        .await
+        .unwrap();
+        // Two live credentials at most: enough to rotate.
+        assert!(
+            create_agent_credential(&db, bot, new(now + Duration::hours(1), None), DAY, None)
+                .await
+                .is_err()
+        );
+
+        let auth = |token: String, from: Option<IpAddr>| {
+            let db = db.clone();
+            let lp = lp.clone();
+            async move {
+                authenticate_agent_token(&db, &lp, &token, from)
+                    .await
+                    .unwrap()
+            }
+        };
+        let agent = auth(secret.expose_secret().clone(), ip("192.0.2.1"))
+            .await
+            .unwrap();
+        assert_eq!(agent.user.id, bot);
+        assert!(agent.user.is_agent);
+        let used = AgentCredential::Entity::find_by_id(first.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(used.last_used_at.is_some());
+        assert_eq!(used.last_used_ip.as_deref(), Some("192.0.2.1"));
+
+        assert!(
+            auth(format!("{AGENT_TOKEN_PREFIX}nope"), None)
+                .await
+                .is_none()
+        );
+        assert!(auth("not-an-agent-token".into(), None).await.is_none());
+        assert!(
+            auth(restricted.expose_secret().clone(), ip("100.100.1.1"))
+                .await
+                .is_some()
+        );
+        assert!(
+            auth(restricted.expose_secret().clone(), ip("192.0.2.1"))
+                .await
+                .is_none()
+        );
+        assert!(
+            auth(restricted.expose_secret().clone(), None)
+                .await
+                .is_none()
+        );
+
+        // Expired: refused
+        let mut model = used.into_active_model();
+        model.expiry = Set(now - Duration::seconds(1));
+        model.update(&db).await.unwrap();
+        assert!(auth(secret.expose_secret().clone(), None).await.is_none());
+
+        // Revoked: refused
+        let restricted_id = AgentCredential::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.allowed_source_ranges.is_some())
+            .unwrap()
+            .id;
+        assert!(
+            revoke_agent_credential(&db, bot, restricted_id, human)
+                .await
+                .unwrap()
+        );
+        assert!(
+            auth(restricted.expose_secret().clone(), ip("100.100.1.1"))
+                .await
+                .is_none()
+        );
+
+        // A credential row pointing at a non-agent never authenticates.
+        let mut stray = AgentCredential::Entity::find_by_id(first.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        stray.user_id = Set(human);
+        stray.expiry = Set(now + Duration::hours(1));
+        stray.update(&db).await.unwrap();
+        assert!(auth(secret.expose_secret().clone(), None).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn security_invariant_agents_have_no_standing_login() {
+        use warpgate_common::auth::{AuthCredential, CredentialKind};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let bot = account(&db, "agent-bot", true).await;
+        // Even a password row that slipped past the admin API is useless.
+        let password = Uuid::new_v4().to_string();
+        warpgate_db_entities::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(bot),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password(&password)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let provider = DatabaseConfigProvider::new(&db);
+        assert!(
+            provider
+                .validate_credential(
+                    "agent-bot",
+                    &AuthCredential::Password(warpgate_common::Secret::new(password.clone()))
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            provider
+                .get_credential_policy("agent-bot", &[CredentialKind::Password])
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

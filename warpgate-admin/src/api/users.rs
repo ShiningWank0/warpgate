@@ -7,6 +7,7 @@ use sea_orm::{
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
+use warpgate_common::agent_policy::{AGENT_USERNAME_PREFIX, is_reserved_for_agents};
 use warpgate_common::{
     AdminPermission, AdminRole as AdminRoleConfig, RoleId, User as UserConfig, UserId,
     UserRequireCredentialsPolicy, WarpgateError,
@@ -91,6 +92,15 @@ impl ListApi {
             return Ok(CreateUserResponse::BadRequest(invalid_field(
                 "name",
                 "username is empty",
+            )));
+        }
+
+        if is_reserved_for_agents(&body.username) {
+            return Ok(CreateUserResponse::BadRequest(invalid_field(
+                "username",
+                &format!(
+                    "names starting with {AGENT_USERNAME_PREFIX:?} are reserved for agents; create agents under /agents"
+                ),
             )));
         }
 
@@ -264,6 +274,18 @@ impl DetailApi {
             return Ok(UpdateUserResponse::NotFound);
         };
 
+        if user.is_agent {
+            return Ok(UpdateUserResponse::BadRequest(bad_request(
+                "this is an agent account; edit it through /agents",
+            )));
+        }
+        if is_reserved_for_agents(&body.username) {
+            return Ok(UpdateUserResponse::BadRequest(invalid_field(
+                "username",
+                &format!("names starting with {AGENT_USERNAME_PREFIX:?} are reserved for agents"),
+            )));
+        }
+
         if body.username.is_empty() {
             return Ok(UpdateUserResponse::BadRequest(invalid_field(
                 "username",
@@ -412,6 +434,7 @@ impl DetailApi {
         use warpgate_db_entities::LdapServer;
 
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(&admin.services().db, id.0, "An LDAP link").await?;
 
         let db = &admin.services().db;
 
@@ -873,6 +896,9 @@ impl RolesApi {
         role_id: Path<Uuid>,
     ) -> Result<AddUserAdminRoleResponse, WarpgateError> {
         admin.require(AdminPermission::AdminRolesManage)?;
+        // Agents never administer Warpgate.
+        warpgate_core::agents::refuse_for_agent(&admin.services().db, id.0, "An admin role")
+            .await?;
 
         let db = &admin.services().db;
 

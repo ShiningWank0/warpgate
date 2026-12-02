@@ -1,0 +1,65 @@
+# Rules for the fixture stack. @DIR@ is replaced by the test.
+version = 1
+reader = "agent-view"
+key_file = "@DIR@/etc/token.key"
+
+[output]
+dir = "@DIR@/view"
+
+[[source]]
+name = "pangolin.env"
+file = "@DIR@/stack/.env"
+format = "env"
+secret = [
+  { path = ["DOMAIN"] },
+  { path = ["ACME_EMAIL"] },
+  { path = ["SERVER_SECRET"] },
+]
+allow = [
+  { path = ["TZ"], type = "enum", values = ["UTC", "Etc/UTC"] },
+  { path = ["PUID"], type = "int", min = 0, max = 65535 },
+  # Show the names of the secret settings, never their values.
+  { path = ["DOMAIN"] },
+  { path = ["ACME_EMAIL"] },
+  { path = ["SERVER_SECRET"] },
+]
+
+[[source]]
+name = "docker-compose.yaml"
+file = "@DIR@/stack/docker-compose.yml"
+format = "yaml"
+allow = [
+  { path = ["name"], type = "identifier" },
+  { path = ["services", { type = "identifier" }, "image"], type = "image", registries = ["docker.io", "ghcr.io"] },
+  { path = ["services", { type = "identifier" }, "container_name"], type = "identifier" },
+  { path = ["services", { type = "identifier" }, "restart"], type = "enum", values = ["no", "always", "on-failure", "unless-stopped"] },
+  { path = ["services", { type = "identifier" }, "ports", "[]"], type = "port_mapping" },
+  { path = ["services", { type = "identifier" }, "cap_add", "[]"], type = "enum", values = ["NET_ADMIN", "SYS_MODULE"] },
+  { path = ["services", { type = "identifier" }, "depends_on", { type = "identifier" }, "condition"], type = "enum", values = ["service_started", "service_healthy"] },
+  { path = ["services", { type = "identifier" }, "healthcheck", "interval"], type = "duration" },
+  { path = ["services", { type = "identifier" }, "healthcheck", "timeout"], type = "duration" },
+  { path = ["services", { type = "identifier" }, "healthcheck", "retries"], type = "int", min = 0, max = 100 },
+  { path = ["services", { type = "identifier" }, "logging", "driver"], type = "enum", values = ["json-file", "local"] },
+  { path = ["services", { type = "identifier" }, "environment", { type = "identifier" }] },
+  { path = ["services", { type = "identifier" }, "environment", "TZ"], type = "enum", values = ["UTC"] },
+  { path = ["services", { type = "identifier" }, "labels", "*"] },
+  { path = ["services", { type = "identifier" }, "volumes", "[]"] },
+  { path = ["services", { type = "identifier" }, "command", "[]"] },
+  { path = ["services", { type = "identifier" }, "network_mode"] },
+  { path = ["services", { type = "identifier" }, "healthcheck", "test", "[]"], type = "enum", values = ["CMD", "-f"] },
+  { path = ["x-logging", "driver"], type = "enum", values = ["json-file", "local"] },
+  { path = ["x-logging", "options", "max-file"], type = "int", min = 1, max = 100 },
+  { path = ["x-logging", "options", "max-size"] },
+  { path = ["networks", { type = "identifier" }, "driver"], type = "enum", values = ["bridge"] },
+  { path = ["networks", { type = "identifier" }, "name"], type = "identifier" },
+]
+
+[[source]]
+name = "containers.json"
+command = ["/bin/sh", "-c", "printf '%s\\n' '{\"Names\":\"pangolin\",\"State\":\"running\",\"Labels\":\"com.docker.compose.project.working_dir=/opt/example.invalid\"}' '{\"Names\":\"gerbil\",\"State\":\"running\",\"Labels\":\"\"}'"]
+format = "json_lines"
+allow = [
+  { path = ["[]", "Names"], type = "identifier" },
+  { path = ["[]", "State"], type = "enum", values = ["running", "exited"] },
+  { path = ["[]", "Labels"] },
+]

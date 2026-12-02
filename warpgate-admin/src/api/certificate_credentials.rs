@@ -122,6 +122,12 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<IssueCertificateCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(
+            &admin.services().db,
+            *user_id,
+            "A client certificate",
+        )
+        .await?;
 
         let db = &admin.services().db;
         let params = admin.parameters().await?;
@@ -197,6 +203,12 @@ impl DetailApi {
         id: Path<Uuid>,
     ) -> Result<UpdateCertificateCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(
+            &admin.services().db,
+            *user_id,
+            "A client certificate",
+        )
+        .await?;
 
         let db = &admin.services().db;
         let Some(cred) = CertificateCredential::Entity::find_by_id(id.0)

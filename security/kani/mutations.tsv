@@ -22,3 +22,21 @@ named_operations	warpgate-named-ops/src/decision.rs	provided.iter().take(index).
 named_operations	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
 named_operations	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
 named_operations	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	        && (!requester_is_agent || holds_role)	        
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    ) && (!requester_is_agent || agents_auto_approve)	    )
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    !requester_is_agent	    true
+agent_policy	warpgate-common/src/agent_policy.rs	    now < expiry	    now <= expiry
+agent_policy	warpgate-common/src/agent_policy.rs	    if lifetime > max_lifetime {	    if false {
+agent_policy	warpgate-common/src/agent_policy.rs	    if expiry <= now {	    if expiry < now {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.stored >= shape.max_stored {	    } else if shape.stored > shape.max_stored {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES {	    } else if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.chat_approval_enabled {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.target_listed {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.permanent {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.role_holders_only {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if duration > r.max_duration_seconds {	    if duration > r.max_duration_seconds + 1 {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.pending {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {

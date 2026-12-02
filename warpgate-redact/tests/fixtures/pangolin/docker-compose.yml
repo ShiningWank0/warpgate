@@ -1,0 +1,73 @@
+# Reverse proxy stack modelled on Pangolin + Gerbil + Traefik.
+# Public endpoint: pangolin.example.invalid (this comment must never be published)
+name: pangolin
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  pangolin:
+    image: docker.io/fosrl/pangolin:1.2.0
+    container_name: pangolin
+    restart: unless-stopped
+    logging: *default-logging
+    volumes:
+      - ./config:/app/config
+    environment:
+      DOMAIN: ${DOMAIN}
+      DASHBOARD_URL: https://pangolin.example.invalid
+      TZ: UTC
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  gerbil:
+    image: docker.io/fosrl/gerbil:1.0.0
+    container_name: gerbil
+    restart: unless-stopped
+    depends_on:
+      pangolin:
+        condition: service_healthy
+    command:
+      - --reachableAt=http://gerbil:3003
+      - --generateAndSaveKeyTo=/var/config/key
+      - --remoteConfig=http://pangolin:3001/api/v1/gerbil/get-config
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    ports:
+      - "51820:51820/udp"
+      - 443:443
+      - "80:80"
+    logging:
+      <<: *default-logging
+      driver: local
+
+  traefik:
+    image: docker.io/traefik:v3.4.0
+    container_name: traefik
+    restart: unless-stopped
+    network_mode: service:gerbil
+    labels:
+      traefik.http.routers.dashboard.rule: "Host(`traefik.example.invalid`)"
+      traefik.http.routers.example-invalid.entrypoints: websecure
+    command:
+      - --providers.file.filename=/etc/traefik/dynamic_config.yml
+      - --certificatesresolvers.letsencrypt.acme.email=admin@example.invalid
+    volumes:
+      - ./config/traefik:/etc/traefik:ro
+      - ./config/letsencrypt:/letsencrypt
+
+  example-invalid-backup:
+    image: registry.example.invalid/tools/backup:2
+    restart: "no"
+
+networks:
+  default:
+    driver: bridge
+    name: pangolin

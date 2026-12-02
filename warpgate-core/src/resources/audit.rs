@@ -474,6 +474,7 @@ mod tests {
             ldap_object_uuid: None,
             allowed_ip_ranges: ranges,
             provider: None,
+            is_agent: false,
         }
     }
 
