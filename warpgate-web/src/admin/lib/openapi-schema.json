@@ -8867,6 +8867,68 @@
           }
         }
       },
+      "SshChannelPolicy": {
+        "type": "object",
+        "title": "SshChannelPolicy",
+        "description": "An allow-list of SSH channel and request kinds. A field left out of a\npolicy that is present counts as `false`, so writing `{exec: true}` means\n\"exec only\". Leaving the whole policy out allows everything.",
+        "properties": {
+          "shell": {
+            "type": "boolean",
+            "description": "Interactive shell (`shell` request)",
+            "default": false
+          },
+          "exec": {
+            "type": "boolean",
+            "description": "Command execution (`exec` request)",
+            "default": false
+          },
+          "sftp": {
+            "type": "boolean",
+            "description": "The `sftp` subsystem",
+            "default": false
+          },
+          "other_subsystems": {
+            "type": "boolean",
+            "description": "Any subsystem other than `sftp`",
+            "default": false
+          },
+          "pty": {
+            "type": "boolean",
+            "description": "Terminal allocation (`pty-req`)",
+            "default": false
+          },
+          "local_port_forwarding": {
+            "type": "boolean",
+            "description": "`direct-tcpip` channels (`ssh -L`, `ssh -W`, `ssh -D`)",
+            "default": false
+          },
+          "remote_port_forwarding": {
+            "type": "boolean",
+            "description": "`tcpip-forward` requests and the `forwarded-tcpip` channels they\nproduce (`ssh -R`)",
+            "default": false
+          },
+          "local_socket_forwarding": {
+            "type": "boolean",
+            "description": "`direct-streamlocal@openssh.com` channels (local UNIX socket forwarding)",
+            "default": false
+          },
+          "remote_socket_forwarding": {
+            "type": "boolean",
+            "description": "`streamlocal-forward@openssh.com` requests and the channels they\nproduce (remote UNIX socket forwarding)",
+            "default": false
+          },
+          "x11_forwarding": {
+            "type": "boolean",
+            "description": "X11 forwarding (`x11-req` and `x11` channels)",
+            "default": false
+          },
+          "agent_forwarding": {
+            "type": "boolean",
+            "description": "Agent forwarding (`auth-agent-req@openssh.com`)",
+            "default": false
+          }
+        }
+      },
       "SshHostKeyVerificationMode": {
         "type": "string",
         "description": "What to do when a target's SSH host key isn't in the known hosts list.",
@@ -8995,6 +9057,7 @@
           "allow_roles",
           "options",
           "ticket_requests_disabled",
+          "ticket_requests_role_holders_only",
           "ticket_require_approval",
           "require_approval"
         ],
@@ -9032,6 +9095,10 @@
           },
           "ticket_requests_disabled": {
             "type": "boolean"
+          },
+          "ticket_requests_role_holders_only": {
+            "type": "boolean",
+            "description": "Ticket requests are open only to users who hold a role for the target;\neveryone else neither sees the target as requestable nor can request it"
           },
           "ticket_require_approval": {
             "type": "boolean"
@@ -9090,6 +9157,10 @@
           },
           "ticket_requests_disabled": {
             "type": "boolean"
+          },
+          "ticket_requests_role_holders_only": {
+            "type": "boolean",
+            "default": false
           },
           "ticket_require_approval": {
             "type": "boolean"
@@ -9548,6 +9619,43 @@
           "jump_host": {
             "type": "string",
             "format": "uuid"
+          },
+          "channel_policy": {
+            "description": "Which SSH channels and requests users may open through this target.\nAbsent means unrestricted, as before the policy existed",
+            "default": {
+              "agent_forwarding": true,
+              "exec": true,
+              "local_port_forwarding": true,
+              "local_socket_forwarding": true,
+              "other_subsystems": true,
+              "pty": true,
+              "remote_port_forwarding": true,
+              "remote_socket_forwarding": true,
+              "sftp": true,
+              "shell": true,
+              "x11_forwarding": true
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SshChannelPolicy"
+              },
+              {
+                "description": "Which SSH channels and requests users may open through this target.\nAbsent means unrestricted, as before the policy existed",
+                "default": {
+                  "agent_forwarding": true,
+                  "exec": true,
+                  "local_port_forwarding": true,
+                  "local_socket_forwarding": true,
+                  "other_subsystems": true,
+                  "pty": true,
+                  "remote_port_forwarding": true,
+                  "remote_socket_forwarding": true,
+                  "sftp": true,
+                  "shell": true,
+                  "x11_forwarding": true
+                }
+              }
+            ]
           }
         }
       },

@@ -1,3 +1,4 @@
+mod channel_policy;
 mod channel_registry;
 mod channel_writer;
 pub(crate) mod client_closer;
