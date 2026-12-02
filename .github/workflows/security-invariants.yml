@@ -17,7 +17,9 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Each proof and each mutant has its own 10-minute and 12 GiB limit in
+    # check.sh; this only covers running all of them in sequence
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
