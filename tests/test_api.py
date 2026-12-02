@@ -98,6 +98,18 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_agent_reports",
+        permission="sessions_view",
+        call=lambda api, r: api.get_agent_reports_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_agent_report",
+        permission="sessions_view",
+        call=lambda api, r: api.get_agent_report_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_session",
         permission="sessions_view",
         call=lambda api, r: api.get_session_with_http_info(r["session_id"]),

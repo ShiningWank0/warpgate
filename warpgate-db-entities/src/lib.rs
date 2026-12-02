@@ -8,6 +8,7 @@ macro_rules! with_every_entity {
         $callback![
             AdminRole,
             AgentCredential,
+            AgentReport,
             ApiToken,
             CertificateCredential,
             CertificateRevocation,

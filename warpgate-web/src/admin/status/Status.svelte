@@ -13,6 +13,12 @@
         '/ssh-audit': wrap({
             asyncComponent: () => import('./SshAudit.svelte'),
         }),
+        '/agent-reports': wrap({
+            asyncComponent: () => import('./AgentReports.svelte'),
+        }),
+        '/agent-reports/:id': wrap({
+            asyncComponent: () => import('./AgentReport.svelte'),
+        }),
         '/requests': wrap({
             asyncComponent: () => import('./Requests.svelte'),
         }),
@@ -39,6 +45,10 @@
         {
             title: 'Requests',
             href: '/status/requests',
+        },
+        {
+            title: 'Agent reports',
+            href: '/status/agent-reports',
         },
         {
             title: 'GitOps',

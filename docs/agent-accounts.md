@@ -16,11 +16,12 @@ the whole flow.
 | Read the status of its own requests | Read other identities' requests or any other API |
 | Activate its own approved request and receive the ticket once | Log in to SSH or any other listener with a password, key, OTP, certificate, SSO or user API token |
 | Use the ticket on the target's listener | Hold an admin role or any admin permission |
+| File reports and read its own reports back | Read other agents' reports |
 
 These properties are enforced by the gateway, not by the client:
 
 * An agent credential (`wgagent_…` in the `X-Warpgate-Token` header) reaches
-  only six endpoints under `/@warpgate/api/agent/`. The allow-list is one
+  only nine endpoints under `/@warpgate/api/agent/`. The allow-list is one
   function, `warpgate_common::agent_policy::agent_endpoint`, consulted before
   any handler runs. Every other path returns 403 and emits
   `AgentRequestRefused1`. A unit test walks every route registered in the user
@@ -57,6 +58,12 @@ agents:
   # Let agent requests skip the human when the same request from a user
   # would be auto-approved. Off by default.
   auto_approve: false
+  reports:
+    # Reports older than this are deleted (default 365 days)
+    retention: 365d
+    # Most reports one agent may have stored (default 10000). At the limit
+    # new reports are refused; nothing is deleted to make room.
+    max_per_agent: 10000
 ```
 
 These limits live in the configuration file rather than in the admin
@@ -106,6 +113,28 @@ Model the tiers with targets and roles:
 The gateway's SSH host public key, which the agent pins, is listed under
 *Manage → SSH keys* in the admin interface.
 
+## Reports
+
+An agent can file a report with Warpgate: a **periodic check**
+(`periodic_check`), a **vulnerability** investigation (`vulnerability`) or a
+**work log** (`work_log`). A report has a title (one line, at most 200
+characters), a severity (`info`, `low`, `medium`, `high`, `critical`), a
+plain-text body (at most 32 KiB of UTF-8) and, optionally, the target, the
+ticket request and the session it is about. The target must be one the
+agent's roles grant; the request and the session must be the agent's own.
+
+Warpgate is the record of a report. The body may contain whatever the agent
+saw, secrets included, so it stays in Warpgate: notifications to chat carry
+only the title, severity and a link to the report in the admin interface.
+Agents read back only their own reports.
+
+Administrators with the *sessions view* permission find reports under
+*Status → Agent reports*, filtered by kind, severity, agent and period. Report
+text is untrusted agent output: the interface shows it as plain text and does
+not render markup or follow links in it. A report outlives the agent, target,
+request or session it mentions; it keeps their names. Reports are deleted when
+they pass `agents.reports.retention`.
+
 ## Audit events
 
 Agent events carry `principal_kind = "agent"`.
@@ -118,6 +147,8 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentCredentialExpired1` | An expired credential was presented |
 | `AgentCredentialSourceRejected1` | A valid credential was presented from outside its allowed source ranges |
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
+| `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
+| `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
 
 Requests, approvals and tickets produce the existing
 `TicketApprovalRequested1`, `TicketApprovalDecided1` and `TicketCreated1`
@@ -167,6 +198,8 @@ Every command accepts `--json`.
 | `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied` |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
 | `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file; `-` prints only the secret |
+| `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, and is not printed back |
+| `reports` | Lists the agent's recent reports, without bodies |
 | `ssh <target> [--duration 10m] [--reason <text> \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
 
 `ssh` runs the system OpenSSH client once, without a terminal, agent,

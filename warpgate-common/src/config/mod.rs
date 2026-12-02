@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use defaults::{
-    _default_agent_credential_max_lifetime, _default_audit_retention, _default_cookie_max_age,
+    _default_agent_credential_max_lifetime, _default_agent_report_max_per_agent,
+    _default_agent_report_retention, _default_audit_retention, _default_cookie_max_age,
     _default_database_url, _default_false, _default_http_listen, _default_kubernetes_listen,
     _default_mysql_advertised_version, _default_mysql_listen, _default_postgres_listen,
     _default_rdp_listen, _default_recordings_path, _default_retention, _default_session_max_age,
@@ -1031,6 +1032,9 @@ pub struct AgentsConfig {
     /// require approval). Off by default: every agent request waits for a human.
     #[serde(default)]
     pub auto_approve: bool,
+
+    #[serde(default)]
+    pub reports: AgentReportsConfig,
 }
 
 impl Default for AgentsConfig {
@@ -1038,6 +1042,31 @@ impl Default for AgentsConfig {
         Self {
             credential_max_lifetime: _default_agent_credential_max_lifetime(),
             auto_approve: false,
+            reports: <_>::default(),
+        }
+    }
+}
+
+/// Storage limits for the reports agents file.
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+pub struct AgentReportsConfig {
+    /// Reports older than this are deleted.
+    #[serde(default = "_default_agent_report_retention", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    pub retention: Duration,
+
+    /// Most reports one agent may have stored. When an agent reaches it, new
+    /// reports are refused (nothing is deleted to make room) until older ones
+    /// age out under `retention`.
+    #[serde(default = "_default_agent_report_max_per_agent")]
+    pub max_per_agent: u64,
+}
+
+impl Default for AgentReportsConfig {
+    fn default() -> Self {
+        Self {
+            retention: _default_agent_report_retention(),
+            max_per_agent: _default_agent_report_max_per_agent(),
         }
     }
 }

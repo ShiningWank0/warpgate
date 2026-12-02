@@ -246,7 +246,17 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
             loop {
                 let retention = { services.config.lock().await.store.log.retention };
                 let audit_retention = { services.config.lock().await.store.log.audit_retention };
+                let report_retention =
+                    { services.config.lock().await.store.agents.reports.retention };
                 let interval = std::cmp::min(retention, audit_retention) / 10;
+                if let Err(error) = warpgate_core::agent_reports::purge_expired_reports(
+                    &services.db,
+                    report_retention,
+                )
+                .await
+                {
+                    error!(?error, "Failed to delete expired agent reports");
+                }
                 match cleanup_db(
                     &services.db,
                     &services.recordings,

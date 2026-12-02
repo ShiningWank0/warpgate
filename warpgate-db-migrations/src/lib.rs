@@ -116,6 +116,7 @@ mod m00102_permanent_access_requests;
 // Fork migrations added after v0.31.0 use a `fork_` prefix, which upstream's
 // `mNNNNN_` names can never take.
 mod fork_00001_agent_accounts;
+mod fork_00002_agent_reports;
 
 pub(crate) mod helpers;
 
@@ -232,6 +233,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00101_ticket_notification_outbox::Migration),
             Box::new(m00102_permanent_access_requests::Migration),
             Box::new(fork_00001_agent_accounts::Migration),
+            Box::new(fork_00002_agent_reports::Migration),
         ]
     }
 }

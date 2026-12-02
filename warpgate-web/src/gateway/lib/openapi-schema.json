@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-beta.1-42-gc0f81ca86-modified"
+    "version": "v0.31.0-40-gca3527bc-modified"
   },
   "servers": [
     {
@@ -1788,6 +1788,139 @@
         ],
         "operationId": "agent_activate_ticket_request"
       }
+    },
+    "/agent/reports": {
+      "post": {
+        "summary": "File a report: a periodic check, a vulnerability investigation or a\nwork log. The report stays in Warpgate; notifications carry only its\ntitle, severity and a link.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitAgentReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent has as many reports stored as the gateway allows.",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_submit_report"
+      },
+      "get": {
+        "summary": "This agent's most recent reports, newest first, without bodies.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentReportView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_reports"
+      }
+    },
+    "/agent/reports/{id}": {
+      "get": {
+        "summary": "One of this agent's reports.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_get_report"
+      }
     }
   },
   "components": {
@@ -1967,6 +2100,69 @@
           "server_time": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AgentReportKind": {
+        "type": "string",
+        "description": "API form of [`ReportKind`].",
+        "enum": [
+          "periodic_check",
+          "vulnerability",
+          "work_log"
+        ]
+      },
+      "AgentReportSeverity": {
+        "type": "string",
+        "description": "API form of [`ReportSeverity`].",
+        "enum": [
+          "info",
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "AgentReportView": {
+        "type": "object",
+        "title": "AgentReportView",
+        "required": [
+          "id",
+          "title",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "body": {
+            "type": "string",
+            "description": "Left out of lists."
           }
         }
       },
@@ -3030,6 +3226,46 @@
         "properties": {
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "SubmitAgentReport": {
+        "type": "object",
+        "title": "SubmitAgentReport",
+        "required": [
+          "kind",
+          "severity",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string",
+            "description": "One line, at most 200 characters."
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text, at most 32 KiB of UTF-8. Kept in Warpgate only: it is\nnever included in chat notifications."
+          },
+          "target": {
+            "type": "string",
+            "description": "Name of a target this agent's roles grant."
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One of this agent's ticket requests."
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One of this agent's sessions."
           }
         }
       },

@@ -3,7 +3,8 @@
 //! An agent can identify itself, list the targets it may request, file a
 //! time-boxed request with a reason, wait for a human's decision, activate an
 //! approved request and run one command over SSH with the resulting ticket.
-//! See docs/agent-accounts.md.
+//! It can also file reports (periodic checks, vulnerability investigations,
+//! work logs) that Warpgate keeps. See docs/agent-accounts.md.
 
 mod api;
 mod config;
@@ -12,22 +13,63 @@ mod secret;
 mod ssh;
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::api::{Client, TicketRequest};
+use crate::api::{Client, NewReport, Report, TicketRequest};
 use crate::error::{AgentError, ErrorKind, Result};
 
 const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FIRST_POLL: Duration = Duration::from_secs(2);
 const MAX_POLL: Duration = Duration::from_secs(30);
+/// Same as the gateway's limit (`MAX_REPORT_BODY_BYTES`), checked here first
+/// so an oversized body is refused before anything is sent.
+const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum ReportKindArg {
+    PeriodicCheck,
+    Vulnerability,
+    WorkLog,
+}
+
+impl ReportKindArg {
+    const fn api_name(self) -> &'static str {
+        match self {
+            Self::PeriodicCheck => "periodic_check",
+            Self::Vulnerability => "vulnerability",
+            Self::WorkLog => "work_log",
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum SeverityArg {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl SeverityArg {
+    const fn api_name(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -86,6 +128,31 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         secret_file: PathBuf,
     },
+    /// File a report with Warpgate. The body is read from a file or stdin and
+    /// stays in Warpgate: chat notifications carry only the title and severity
+    Report {
+        #[arg(long, value_enum)]
+        kind: ReportKindArg,
+        #[arg(long, value_enum)]
+        severity: SeverityArg,
+        /// One line, at most 200 characters
+        #[arg(long)]
+        title: String,
+        /// File with the plain-text body (at most 32 KiB); `-` reads stdin
+        #[arg(long, value_name = "PATH")]
+        body_file: PathBuf,
+        /// A target this agent may request that the report is about
+        #[arg(long)]
+        target: Option<String>,
+        /// One of this agent's requests that the report is about
+        #[arg(long)]
+        request: Option<String>,
+        /// One of this agent's sessions that the report is about
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// List this agent's recent reports (without bodies)
+    Reports,
     /// Request, wait, activate, and run one command on an SSH target
     Ssh {
         target: String,
@@ -105,6 +172,48 @@ enum Command {
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<String>,
     },
+}
+
+/// Reads at most one byte more than the limit, so a huge input is not
+/// buffered just to be refused.
+fn read_report_body(path: &PathBuf) -> Result<String> {
+    let mut bytes = Vec::new();
+    let limit = (MAX_REPORT_BODY_BYTES as u64) + 1;
+    let read = if path.as_os_str() == "-" {
+        std::io::stdin().lock().take(limit).read_to_end(&mut bytes)
+    } else {
+        std::fs::File::open(path).and_then(|f| f.take(limit).read_to_end(&mut bytes))
+    };
+    read.map_err(|e| {
+        AgentError::new(
+            ErrorKind::Rejected,
+            format!("cannot read the report body from {}: {e}", path.display()),
+        )
+    })?;
+    if bytes.len() > MAX_REPORT_BODY_BYTES {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            format!("the report body is larger than {MAX_REPORT_BODY_BYTES} bytes"),
+        )
+        .hint("shorten it, or split it into several reports"));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))
+}
+
+fn describe_report(report: &Report) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        report.id,
+        report.kind.as_deref().unwrap_or("?"),
+        report.severity.as_deref().unwrap_or("?"),
+        report.created,
+        report
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+    )
 }
 
 fn parse_duration(text: &str) -> std::result::Result<Duration, String> {
@@ -397,6 +506,41 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                 },
             );
         }
+        Command::Report {
+            kind,
+            severity,
+            title,
+            body_file,
+            target,
+            request,
+            session,
+        } => {
+            let body = read_report_body(&body_file)?;
+            let report = client
+                .submit_report(&NewReport {
+                    kind: kind.api_name(),
+                    severity: severity.api_name(),
+                    title: &title,
+                    body: &body,
+                    target: target.as_deref(),
+                    ticket_request_id: request.as_deref(),
+                    session_id: session.as_deref(),
+                })
+                .await?;
+            out.success(&report, || {
+                format!("filed report {}", describe_report(&report))
+            });
+        }
+        Command::Reports => {
+            let reports = client.reports().await?;
+            out.success(&reports, || {
+                reports
+                    .iter()
+                    .map(describe_report)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
         Command::Ssh {
             target,
             duration,
@@ -515,6 +659,79 @@ mod tests {
     #[test]
     fn cli_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn report_parsing() {
+        let cli = Cli::try_parse_from([
+            "warpgate-agent",
+            "report",
+            "--kind",
+            "periodic-check",
+            "--severity",
+            "high",
+            "--title",
+            "disk 91%",
+            "--body-file",
+            "-",
+        ])
+        .unwrap();
+        let Command::Report { kind, severity, .. } = cli.command else {
+            panic!()
+        };
+        assert_eq!(kind.api_name(), "periodic_check");
+        assert_eq!(severity.api_name(), "high");
+        // The body never comes from the command line.
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "report",
+                "--kind",
+                "work-log",
+                "--severity",
+                "info",
+                "--title",
+                "t",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "warpgate-agent",
+                "report",
+                "--kind",
+                "unknown",
+                "--severity",
+                "info",
+                "--title",
+                "t",
+                "--body-file",
+                "-",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn report_body_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("body.txt");
+        std::fs::write(&path, "x".repeat(MAX_REPORT_BODY_BYTES)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap().len(),
+            MAX_REPORT_BODY_BYTES
+        );
+        std::fs::write(&path, "x".repeat(MAX_REPORT_BODY_BYTES + 1)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+        assert!(read_report_body(&dir.path().join("missing")).is_err());
     }
 
     #[test]

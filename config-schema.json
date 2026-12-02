@@ -7,7 +7,11 @@
       "$ref": "#/$defs/AgentsConfig",
       "default": {
         "auto_approve": false,
-        "credential_max_lifetime": "30days"
+        "credential_max_lifetime": "30days",
+        "reports": {
+          "max_per_agent": 10000,
+          "retention": "11months 30days 3h 50m 24s"
+        }
       }
     },
     "database_url": {
@@ -146,6 +150,24 @@
     }
   },
   "$defs": {
+    "AgentReportsConfig": {
+      "description": "Storage limits for the reports agents file.",
+      "type": "object",
+      "properties": {
+        "max_per_agent": {
+          "description": "Most reports one agent may have stored. When an agent reaches it, new\nreports are refused (nothing is deleted to make room) until older ones\nage out under `retention`.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 10000,
+          "minimum": 0
+        },
+        "retention": {
+          "description": "Reports older than this are deleted.",
+          "type": "string",
+          "default": "11months 30days 3h 50m 24s"
+        }
+      }
+    },
     "AgentsConfig": {
       "description": "Limits for agent accounts (non-human identities). Kept in the\nconfiguration file rather than the admin UI so that a compromised\nadministrator session cannot widen them.",
       "type": "object",
@@ -159,6 +181,13 @@
           "description": "Longest lifetime an administrator may give an agent credential.",
           "type": "string",
           "default": "30days"
+        },
+        "reports": {
+          "$ref": "#/$defs/AgentReportsConfig",
+          "default": {
+            "max_per_agent": 10000,
+            "retention": "11months 30days 3h 50m 24s"
+          }
         }
       }
     },
