@@ -427,11 +427,13 @@ enum Outcome {
     Stopped(u8),
 }
 
-/// Waits for the program and its output, within the deadline. Past the
-/// deadline, or when the output limit is reached, the whole process group is
-/// killed; the dispatcher then waits for the pipes at most `PIPE_GRACE`, so
-/// it returns within the time limit plus a few seconds even when something
-/// the program started keeps them open
+/// Waits for the program and its output. While the program runs, the time
+/// limit and the output limit apply: past either, the whole process group is
+/// killed and the pipes get at most `PIPE_GRACE`. Once the program itself has
+/// exited, the pipes get at most `PIPE_GRACE` too (something it started may
+/// still hold them), then the group is killed and the program's own status
+/// is returned. Either way the dispatcher returns within the time limit plus
+/// a few seconds
 fn supervise(
     child: &mut Child,
     copiers: &[JoinHandle<()>],
@@ -439,41 +441,45 @@ fn supervise(
     deadline: Instant,
 ) -> Result<Outcome, Failure> {
     let group = child.id();
-    let mut exited = None;
-    let stopped = loop {
+    let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
+    loop {
         if exited.is_none() {
             exited = child
                 .try_wait()
-                .map_err(|e| Failure::Internal(format!("cannot wait: {e}")))?;
+                .map_err(|e| Failure::Internal(format!("cannot wait: {e}")))?
+                .map(|status| (status, Instant::now()));
         }
         if exceeded.load(Ordering::SeqCst) {
-            break Some(EXIT_OUTPUT_LIMIT);
+            return Ok(stop(child, group, copiers, EXIT_OUTPUT_LIMIT));
         }
-        if exited.is_some() && copiers.iter().all(JoinHandle::is_finished) {
-            break None;
-        }
-        if Instant::now() >= deadline {
-            break Some(EXIT_TIMEOUT);
+        match exited {
+            Some((status, at)) => {
+                if copiers.iter().all(JoinHandle::is_finished) || at.elapsed() >= PIPE_GRACE {
+                    // Whatever the program left in its group is stopped
+                    kill_group(group);
+                    return Ok(Outcome::Exited(status));
+                }
+            }
+            None if Instant::now() >= deadline => {
+                return Ok(stop(child, group, copiers, EXIT_TIMEOUT));
+            }
+            None => {}
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
-
-    if let Some(code) = stopped {
-        kill_group(group);
-        let _ = child.kill();
-        let _ = child.wait();
-        let grace = Instant::now() + PIPE_GRACE;
-        while !copiers.iter().all(JoinHandle::is_finished) && Instant::now() < grace {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        return Ok(Outcome::Stopped(code));
     }
-    // The pipes are closed, so nothing the program started is still writing.
-    // Anything left in its group is stopped all the same
+}
+
+/// Kills the running program's group and waits for the pipes at most
+/// `PIPE_GRACE`
+fn stop(child: &mut Child, group: u32, copiers: &[JoinHandle<()>], code: u8) -> Outcome {
     kill_group(group);
-    exited
-        .map(Outcome::Exited)
-        .ok_or_else(|| Failure::Internal("the program ended without a status".into()))
+    let _ = child.kill();
+    let _ = child.wait();
+    let grace = Instant::now() + PIPE_GRACE;
+    while !copiers.iter().all(JoinHandle::is_finished) && Instant::now() < grace {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Outcome::Stopped(code)
 }
 
 /// SIGKILL to the process group, through the system's `kill` program: the
@@ -630,34 +636,93 @@ mod tests {
         assert!(!exceeded.load(Ordering::SeqCst));
     }
 
-    /// A program that leaves a process behind holding its output must not
-    /// keep the dispatcher past the time limit plus the grace period
-    #[test]
-    fn a_left_behind_process_cannot_hold_the_dispatcher() {
+    /// Runs `script` under `supervise` with its output collected
+    fn supervised(
+        script: &str,
+        limit: u64,
+        timeout: Duration,
+    ) -> (Result<Outcome, Failure>, Vec<u8>, Duration) {
         let mut child = Command::new("/bin/sh")
             .arg("-c")
-            .arg("sleep 30 & echo started")
+            .arg(script)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let budget = Arc::new(AtomicU64::new(1024));
+        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let budget = Arc::new(AtomicU64::new(limit));
         let exceeded = Arc::new(AtomicBool::new(false));
         let out = child.stdout.take().unwrap();
         let copier = {
-            let (budget, exceeded) = (budget.clone(), exceeded.clone());
-            std::thread::spawn(move || copy_limited(out, io::sink(), &budget, &exceeded))
+            let (budget, exceeded, output) = (budget.clone(), exceeded.clone(), output.clone());
+            std::thread::spawn(move || {
+                copy_limited(out, Collect(output), &budget, &exceeded);
+            })
         };
         let started = Instant::now();
-        let outcome = supervise(
-            &mut child,
-            &[copier],
-            &exceeded,
-            Instant::now() + Duration::from_secs(1),
-        );
+        let outcome = supervise(&mut child, &[copier], &exceeded, started + timeout);
+        let elapsed = started.elapsed();
+        let collected = output.lock().unwrap().clone();
+        (outcome, collected, elapsed)
+    }
+
+    struct Collect(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Collect {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A program that ends while something it started still holds its
+    /// output keeps its own exit status, and the dispatcher returns about
+    /// `PIPE_GRACE` after the program ended, not at the time limit
+    #[test]
+    fn a_left_behind_process_does_not_change_the_outcome() {
+        let (outcome, output, elapsed) =
+            supervised("sleep 30 & echo $!", 1024, Duration::from_secs(30));
+        let Ok(Outcome::Exited(status)) = outcome else {
+            panic!("expected the program's own exit status");
+        };
+        assert_eq!(status.code(), Some(0));
+        assert!(elapsed < PIPE_GRACE + Duration::from_secs(2), "{elapsed:?}");
+
+        // The left-behind process is stopped with the group
+        #[cfg(target_os = "linux")]
+        {
+            let pid = String::from_utf8(output).unwrap().trim().to_owned();
+            let gone = || {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .map_or(true, |stat| stat.contains(") Z "))
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !gone() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(gone(), "process {pid} is still running");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = output;
+    }
+
+    #[test]
+    fn the_time_limit_still_applies_while_the_program_runs() {
+        let (outcome, _, elapsed) = supervised("sleep 30", 1024, Duration::from_secs(1));
         assert!(matches!(outcome, Ok(Outcome::Stopped(EXIT_TIMEOUT))));
-        assert!(started.elapsed() < Duration::from_secs(1) + PIPE_GRACE + Duration::from_secs(2));
+        assert!(elapsed < Duration::from_secs(1) + PIPE_GRACE + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_output_limit_still_applies_while_the_program_runs() {
+        let (outcome, output, _) = supervised("yes", 100, Duration::from_secs(30));
+        assert!(matches!(outcome, Ok(Outcome::Stopped(EXIT_OUTPUT_LIMIT))));
+        assert_eq!(output.len(), 100);
     }
 }
