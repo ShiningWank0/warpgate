@@ -19,6 +19,7 @@
 | Kani | 名前付きの操作: 変更の操作は名前で許可されたときだけ実行でき、読み取りの許可では動かない |
 | Kani | 名前付きの操作: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
 | Kani | 名前付きの操作: カタログの各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
+| Kani | 名前付きの操作を設定したターゲットで操作を実行するのは、チャネルポリシーが exec だけを許すときに限る（「exec のみ」の判定は exec 以外をすべて拒否するポリシーと一致する） |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
 | SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
@@ -75,6 +76,7 @@ flowchart LR
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
 | 名前付きの操作の区分と許可、引数の対応、argv の組み立て | `warpgate-named-ops/src/decision.rs` | Kani、Rust |
 | 名前付きの操作の要求の書式、引数の型、カタログの構文 | `warpgate-named-ops/src/request.rs`、`types.rs`、`catalog.rs` | Rust（全数・プロパティテスト）。文字列の処理なので Kani の範囲外 |
+| Warpgate 側の名前付きの操作の検査（抜け道の要求、exec のみでない構成、壊れたカタログ、変更の操作の許可） | `warpgate-protocol-ssh/src/server/session.rs` の `NamedGate` | Rust、e2e（`test_named_operations.py`）。判定の中身は `warpgate-named-ops` と同じ |
 | dispatcher の設定ファイルの所有者、実行アカウント、時間と出力の上限 | `warpgate-named-ops/src/bin/warpgate-dispatcher.rs` | Rust、e2e。証明の範囲外 |
 | ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
 | MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |

@@ -143,6 +143,31 @@
     let unrestricted = $derived(
         channelKinds.every(({ key }) => options.channelPolicy?.[key] ?? true),
     )
+
+    let execOnly = $derived(
+        channelKinds.every(
+            ({ key }) =>
+                (options.channelPolicy?.[key] ?? true) === (key === 'exec'),
+        ),
+    )
+
+    function setNamedOperations(enabled: boolean) {
+        options.namedOperations = enabled
+            ? { catalog: '', allowChange: [] }
+            : undefined
+    }
+
+    function onNamedOperationsSwitch(event: Event) {
+        setNamedOperations((event.target as HTMLInputElement).checked)
+    }
+
+    function setAllowChange(text: string) {
+        if (options.namedOperations) {
+            options.namedOperations.allowChange = text
+                .split(/[\s,]+/)
+                .filter(name => name.length > 0)
+        }
+    }
 </script>
 
 <Section title="Connection" id="connection">
@@ -333,5 +358,46 @@
                 shell and a terminal.
             </Alert>
         {/if}
+    {/if}
+</Section>
+
+<Section title="Named operations" id="named-operations">
+    <OnboardingHint>
+        For agents: every exec request must be an operation from the catalog,
+        with typed arguments. See docs/named-operations.md.
+    </OnboardingHint>
+
+    <Input
+        class="mb-3"
+        type="switch"
+        label="Only allow operations from a catalog"
+        disabled={!$adminPermissions.targetsEdit}
+        checked={!!options.namedOperations}
+        on:change={onNamedOperationsSwitch}
+    />
+
+    {#if options.namedOperations}
+        {#if !execOnly}
+            <Alert color="danger">
+                Named operations need the "Exec only, no forwarding" channel
+                policy. Until it is set, every exec request is refused.
+            </Alert>
+        {/if}
+        <FormGroup floating label="Catalog">
+            <textarea
+                class="form-control font-monospace"
+                style="height: 20rem"
+                disabled={!$adminPermissions.targetsEdit}
+                bind:value={options.namedOperations.catalog}
+            ></textarea>
+        </FormGroup>
+        <FormGroup floating label="Change operations allowed to run (names)">
+            <input
+                class="form-control"
+                disabled={!$adminPermissions.targetsEdit}
+                value={options.namedOperations.allowChange?.join(' ') ?? ''}
+                onchange={e => setAllowChange(e.currentTarget.value)}
+            >
+        </FormGroup>
     {/if}
 </Section>

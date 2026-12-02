@@ -11144,6 +11144,7 @@ dependencies = [
  "warpgate-core",
  "warpgate-db-entities",
  "warpgate-db-migrations",
+ "warpgate-named-ops",
  "warpgate-tls",
  "zeroize",
 ]

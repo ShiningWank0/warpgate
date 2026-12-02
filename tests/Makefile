@@ -13,7 +13,12 @@ image-postgres-server:
 image-vnc-server:
 	cd images/vnc-server && docker build -t warpgate-e2e-vnc-server .
 
+image-dispatcher-server:
+	rm -rf images/dispatcher-server/crate
+	cp -R ../warpgate-named-ops images/dispatcher-server/crate
+	cd images/dispatcher-server && docker build -t warpgate-e2e-dispatcher-server .
+
 image-rdp-server:
 	cd images/rdp-server && docker build -t warpgate-e2e-rdp-server .
 
-all: image-ssh-server image-mysql-server image-mariadb-server image-postgres-server image-vnc-server image-rdp-server
+all: image-ssh-server image-dispatcher-server image-mysql-server image-mariadb-server image-postgres-server image-vnc-server image-rdp-server

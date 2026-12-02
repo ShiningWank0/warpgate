@@ -22,3 +22,4 @@ named_operations	warpgate-named-ops/src/decision.rs	provided.iter().take(index).
 named_operations	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
 named_operations	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
 named_operations	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	&& !self.sftp	

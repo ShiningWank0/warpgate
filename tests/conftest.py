@@ -302,7 +302,12 @@ class ProcessManager:
                 pass
 
     def start_ssh_server(
-        self, trusted_keys=[], extra_config="", root_password=None, trusted_ca=[]
+        self,
+        trusted_keys=[],
+        extra_config="",
+        root_password=None,
+        trusted_ca=[],
+        image="warpgate-e2e-ssh-server",
     ):
         port = alloc_port()
         data_dir = self.ctx.tmpdir / f"sshd-{uuid.uuid4()}"
@@ -361,7 +366,7 @@ class ProcessManager:
                 f"{data_dir}:{data_dir}",
                 "-v",
                 f"{os.getcwd()}/ssh-keys:/ssh-keys",
-                "warpgate-e2e-ssh-server",
+                image,
                 "-f",
                 str(config_path),
             ]

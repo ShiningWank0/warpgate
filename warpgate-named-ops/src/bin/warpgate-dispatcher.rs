@@ -317,12 +317,7 @@ fn copy_limited(
             Ok(read) => read,
         };
         let wanted = read as u64;
-        let granted = budget
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                Some(left.saturating_sub(wanted))
-            })
-            .unwrap_or(0)
-            .min(wanted);
+        let granted = take_budget(budget, wanted);
         let chunk = buffer.get(..granted as usize).unwrap_or_default();
         if to.write_all(chunk).and_then(|()| to.flush()).is_err() {
             return;
@@ -330,6 +325,19 @@ fn copy_limited(
         if granted < wanted {
             exceeded.store(true, Ordering::SeqCst);
             return;
+        }
+    }
+}
+
+/// Takes up to `wanted` bytes from the shared budget; returns how many.
+/// A plain compare-and-swap loop, so it builds on any stable toolchain
+fn take_budget(budget: &AtomicU64, wanted: u64) -> u64 {
+    let mut left = budget.load(Ordering::SeqCst);
+    loop {
+        let granted = left.min(wanted);
+        match budget.compare_exchange(left, left - granted, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return granted,
+            Err(current) => left = current,
         }
     }
 }
