@@ -5,7 +5,7 @@ use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder,
+    QueryOrder, QuerySelect,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::*;
@@ -445,6 +445,10 @@ pub enum ActivateTicketRequestError {
     AlreadyActivated,
     #[error("the requested target no longer exists")]
     TargetGone,
+    /// The requester could not request this target any more (for example a
+    /// role was removed after approval). Approval is not a standing grant.
+    #[error("the requester may no longer request this target")]
+    NoLongerEligible,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -472,13 +476,16 @@ pub async fn activate_ticket_request(
     // Ticket is only created on activation, not on approval — this prevents
     // the duration clock from starting before the user is ready to connect.
     // The guarded update below repeats these conditions for concurrent calls
+    // Eligibility is decided inside the write transaction below; here only
+    // the request's own state is checked.
     match activation(
         request.user_id == user_id,
         request_status(&request.status),
         request.permanent,
         request.ticket_id.is_some(),
+        true,
     ) {
-        Activation::Allowed => {}
+        Activation::Allowed | Activation::NoLongerEligible => {}
         Activation::NotFound => return Err(ActivateTicketRequestError::NotFound),
         Activation::AlreadyActivated => return Err(ActivateTicketRequestError::AlreadyActivated),
     }
@@ -517,6 +524,60 @@ pub async fn activate_ticket_request(
         .unwrap_or_default();
 
     let txn = begin_write(db_conn).await?;
+
+    // The same decision as for a new request, from the state in force now:
+    // the target's settings, the requester's roles and whether it is an
+    // agent. Read in the write transaction, with the role assignment rows
+    // locked (PostgreSQL, MySQL; SQLite's write transaction excludes other
+    // writers), so a role removed concurrently either blocks until this
+    // activation commits or is seen here.
+    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(request.user_id)
+        .one(&txn)
+        .await?
+        .is_some_and(|user| user.is_agent);
+    let Some(target_now) = Target::Entity::find_by_id(request.target_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+    else {
+        return Err(ActivateTicketRequestError::TargetGone);
+    };
+    let show_all_targets = Parameters::Entity::find()
+        .one(&txn)
+        .await?
+        .is_some_and(|p| p.ticket_request_show_all_targets);
+    let holds_role = crate::config_providers::holds_role_for_target(
+        &txn,
+        request.user_id,
+        request.target_id,
+        true,
+    )
+    .await?;
+    let still_eligible = may_request_target(
+        show_all_targets,
+        target_now.ticket_requests_role_holders_only,
+        holds_role,
+        requester_is_agent,
+    );
+    if activation(
+        request.user_id == user_id,
+        request_status(&request.status),
+        request.permanent,
+        request.ticket_id.is_some(),
+        still_eligible,
+    ) == Activation::NoLongerEligible
+    {
+        drop(txn);
+        AuditEvent::TicketActivationRefused {
+            request_id,
+            user_id,
+            username,
+            target: target_now.name,
+            requester_is_agent,
+        }
+        .emit();
+        return Err(ActivateTicketRequestError::NoLongerEligible);
+    }
 
     let (ticket_id, secret) = insert_self_service_ticket(
         &txn,

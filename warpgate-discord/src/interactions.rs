@@ -21,8 +21,8 @@ use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{DiscordUserLink, Target, TicketRequest};
 
-use crate::Bot;
 use crate::http::is_snowflake;
+use crate::{Bot, Settings};
 
 /// MESSAGE_COMPONENT
 const INTERACTION_COMPONENT: u64 = 3;
@@ -82,17 +82,20 @@ const fn refusal_code(refusal: ChatRefusal) -> &'static str {
     }
 }
 
-/// The request side of the chat policy for a stored request.
+/// The request side of the chat policy for a stored request, under the
+/// settings in force now (`None`: integration off or invalid, so disabled).
 pub async fn chat_request(
     bot: &Bot,
+    settings: Option<&Settings>,
     request: &TicketRequest::Model,
 ) -> Result<ChatRequest, sea_orm::DbErr> {
     let target = Target::Entity::find_by_id(request.target_id)
         .one(&bot.db)
         .await?;
-    let s = &bot.settings;
+    let empty = Settings::disabled();
+    let s = settings.unwrap_or(&empty);
     Ok(ChatRequest {
-        chat_approval_enabled: !s.chat_targets.is_empty(),
+        chat_approval_enabled: settings.is_some() && !s.chat_targets.is_empty(),
         target_listed: target
             .as_ref()
             .is_some_and(|t| s.chat_targets.contains(&t.name)),
@@ -226,7 +229,12 @@ async fn decide(
         },
     };
     let user_id = link.as_ref().map(|l| l.user_id);
-    if let Err(refusal) = check_chat_decision(chat_request(bot, &request).await?, decider) {
+    // The configuration in force at the moment of the press, not at start
+    let settings = bot.settings().await;
+    if let Err(refusal) = check_chat_decision(
+        chat_request(bot, settings.as_ref(), &request).await?,
+        decider,
+    ) {
         return refuse(refusal, user_id);
     }
     let Some(user_id) = user_id else {

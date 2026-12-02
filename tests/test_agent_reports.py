@@ -74,6 +74,22 @@ class TestAgentReports:
         big = _cli(env, "--json", "report", "--kind", "work-log", "--severity",
                    "info", "--title", "t", "--body-file", str(body_file))
         assert big.returncode == 11, big.stderr
+        # Within 32 KiB but long once JSON-encoded (ANSI escapes): refused by
+        # the CLI before sending
+        ansi = "\x1b[0m" * (32 * 1024 // 4)
+        body_file.write_text(ansi)
+        colourful = _cli(env, "--json", "report", "--kind", "work-log", "--severity",
+                         "info", "--title", "t", "--body-file", str(body_file))
+        assert colourful.returncode == 11, colourful.stderr
+        # Over 48 KiB as JSON but under the 64 KiB request limit: a clear 400
+        resp = requests.post(
+            f"{gw.url}/@warpgate/api/agent/reports",
+            headers={"X-Warpgate-Token": token},
+            json={"kind": "work_log", "severity": "info", "title": "t", "body": "\x1b" * 8500},
+            verify=False,
+        )
+        assert resp.status_code == 400, resp.status_code
+        assert "JSON" in resp.text
         # Refused by the gateway
         body_file.write_text("ok")
         bad_title = _cli(env, "--json", "report", "--kind", "work-log", "--severity",

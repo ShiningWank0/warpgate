@@ -8,7 +8,7 @@ use std::str::FromStr;
 use ipnet::IpNet;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    Set,
+    QuerySelect, Set,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::{error, warn};
@@ -19,7 +19,7 @@ use warpgate_common::agent_policy::{
 };
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
 use warpgate_common::{Secret, User, UserId, WarpgateError};
-use warpgate_db_entities::{AgentCredential, User as UserEntity};
+use warpgate_db_entities::{AgentCredential, User as UserEntity, begin_write};
 
 use crate::auth_state_store::{normalize_ip, vet_credential_bearer};
 use crate::logging::AuditEvent;
@@ -279,10 +279,19 @@ pub async fn create_agent_credential(
     let ranges = parse_source_ranges(request.allowed_source_ranges.as_deref())
         .map_err(CreateAgentCredentialError::InvalidInput)?;
 
+    // The count and the insert form one write transaction, serialised per
+    // agent: the agent's own row is locked first (FOR UPDATE on PostgreSQL
+    // and MySQL; SQLite's write transaction already excludes other writers),
+    // so two concurrent calls cannot both see room for one more.
+    let txn = begin_write(db).await?;
+    UserEntity::Entity::find_by_id(agent.id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?;
     let live = AgentCredential::Entity::find()
         .filter(AgentCredential::Column::UserId.eq(agent.id))
         .filter(AgentCredential::Column::Expiry.gt(now))
-        .count(db)
+        .count(&txn)
         .await?;
     if usize::try_from(live).unwrap_or(usize::MAX) >= MAX_LIVE_CREDENTIALS_PER_AGENT {
         return Err(CreateAgentCredentialError::InvalidInput(format!(
@@ -312,8 +321,9 @@ pub async fn create_agent_credential(
         last_used_at: Set(None),
         last_used_ip: Set(None),
     }
-    .insert(db)
+    .insert(&txn)
     .await?;
+    txn.commit().await?;
 
     AuditEvent::AgentCredentialCreated {
         credential_id: model.id,
@@ -574,6 +584,29 @@ mod db_tests {
         stray.expiry = Set(now + Duration::hours(1));
         stray.update(&db).await.unwrap();
         assert!(auth(secret.expose_secret().clone(), None).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn security_invariant_concurrent_issuance_respects_the_live_credential_cap() {
+        let db = db().await;
+        let bot = account(&db, "agent-bot", true).await;
+        let expiry = OffsetDateTime::now_utc() + Duration::hours(1);
+        let results = futures::future::join_all(
+            (0..4).map(|_| create_agent_credential(&db, bot, new(expiry, None), DAY, None)),
+        )
+        .await;
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            MAX_LIVE_CREDENTIALS_PER_AGENT
+        );
+        assert_eq!(
+            AgentCredential::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .len(),
+            MAX_LIVE_CREDENTIALS_PER_AGENT
+        );
     }
 
     #[tokio::test]

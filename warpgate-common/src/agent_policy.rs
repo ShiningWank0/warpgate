@@ -104,9 +104,32 @@ pub fn agent_endpoint(method: &str, path: &str) -> Option<AgentEndpoint> {
 /// Longest report title, in characters. Titles are one line.
 pub const MAX_REPORT_TITLE_CHARS: usize = 200;
 
-/// Largest report body, in bytes of UTF-8. Half of the HTTP request body
-/// limit (64 KiB), leaving room for JSON escaping and the other fields.
+/// Largest report body, in bytes of UTF-8.
 pub const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+
+/// Largest report body once encoded as a JSON string (see
+/// [`json_string_bytes`]). Control characters take up to six bytes there, so
+/// a body within [`MAX_REPORT_BODY_BYTES`] can still be long on the wire;
+/// with this second bound a whole report request (the body, a title of at
+/// most 200 characters, the other short fields) stays well under the
+/// gateway's 64 KiB request limit, so an accepted body is never refused with
+/// 413 instead.
+pub const MAX_REPORT_BODY_JSON_BYTES: usize = 48 * 1024;
+
+/// The length of `s` encoded as a JSON string, without the quotes, the way
+/// standard encoders write it (serde_json; Python's `json` with
+/// `ensure_ascii=False`): `"` `\` and `\n` `\r` `\t` `\b` `\f` take two
+/// bytes, other characters below U+0020 six (`\u00XX`), everything else its
+/// UTF-8 length.
+pub fn json_string_bytes(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
 
 /// What a report is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -192,6 +215,8 @@ pub struct ReportShape {
     pub title_chars: usize,
     pub title_has_control: bool,
     pub body_bytes: usize,
+    /// [`json_string_bytes`] of the body.
+    pub body_json_bytes: usize,
     pub body_has_nul: bool,
     /// Reports this agent already has stored.
     pub stored: u64,
@@ -205,6 +230,7 @@ pub fn measure_report(title: &str, body: &str, stored: u64, max_stored: u64) -> 
         title_chars: title.chars().count(),
         title_has_control: title.chars().any(char::is_control),
         body_bytes: body.len(),
+        body_json_bytes: json_string_bytes(body),
         body_has_nul: body.contains('\0'),
         stored,
         max_stored,
@@ -219,7 +245,9 @@ pub const fn check_report(shape: ReportShape) -> Result<(), ReportRejection> {
         Err(ReportRejection::TitleTooLong)
     } else if shape.title_has_control {
         Err(ReportRejection::TitleNotOneLine)
-    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES {
+    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES
+        || shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES
+    {
         Err(ReportRejection::BodyTooLarge)
     } else if shape.body_has_nul {
         Err(ReportRejection::BodyHasNul)
@@ -386,6 +414,23 @@ mod tests {
     }
 
     #[test]
+    fn json_lengths_match_serde_json() {
+        let mut samples: Vec<String> = vec![
+            String::new(),
+            "plain text".into(),
+            "quote \" backslash \\ slash /".into(),
+            "\n\r\t\u{8}\u{c}".into(),
+            "\u{0}\u{1}\u{1b}[31mred\u{1f}\u{7f}".into(),
+            "日本語 é 😀 \u{2028}\u{2029}".into(),
+        ];
+        samples.push((0u32..0x80).filter_map(char::from_u32).collect());
+        for s in samples {
+            let encoded = serde_json::to_string(&s).unwrap();
+            assert_eq!(json_string_bytes(&s), encoded.len() - 2, "{s:?}");
+        }
+    }
+
+    #[test]
     fn report_names_round_trip() {
         for kind in ReportKind::ALL {
             assert_eq!(ReportKind::parse(kind.as_str()), Some(kind));
@@ -422,6 +467,17 @@ mod tests {
             Err(ReportRejection::BodyTooLarge)
         );
         assert_eq!(ok("t", "a\0b"), Err(ReportRejection::BodyHasNul));
+        // Within 32 KiB, but over 48 KiB as JSON: ANSI escapes take six bytes each
+        let ansi = "\u{1b}[0m".repeat(MAX_REPORT_BODY_BYTES / 4);
+        assert!(ansi.len() <= MAX_REPORT_BODY_BYTES);
+        assert_eq!(ok("t", &ansi), Err(ReportRejection::BodyTooLarge));
+        // At the JSON bound exactly
+        let edge = "\u{1}".repeat(MAX_REPORT_BODY_JSON_BYTES / 6);
+        assert_eq!(ok("t", &edge), Ok(()));
+        assert_eq!(
+            ok("t", &format!("{edge}\u{1}")),
+            Err(ReportRejection::BodyTooLarge)
+        );
         assert_eq!(ok("t", "line\n\tindented\r\n"), Ok(()));
         assert_eq!(
             check_report(measure_report("t", "b", 10, 10)),

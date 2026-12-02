@@ -3,7 +3,7 @@
 mod agent_policy;
 
 use agent_policy::{
-    ExpiryRejection, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection, ReportShape,
+    ExpiryRejection, MAX_REPORT_BODY_BYTES, MAX_REPORT_BODY_JSON_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection, ReportShape,
     check_credential_expiry, check_report, credential_is_current,
 };
 
@@ -49,6 +49,7 @@ fn any_report_shape() -> ReportShape {
         title_chars: kani::any(),
         title_has_control: kani::any(),
         body_bytes: kani::any(),
+        body_json_bytes: kani::any(),
         body_has_nul: kani::any(),
         stored: kani::any(),
         max_stored: kani::any(),
@@ -63,6 +64,7 @@ fn an_accepted_report_is_within_every_bound() {
         assert!(shape.title_chars <= MAX_REPORT_TITLE_CHARS);
         assert!(!shape.title_has_control);
         assert!(shape.body_bytes <= MAX_REPORT_BODY_BYTES);
+        assert!(shape.body_json_bytes <= MAX_REPORT_BODY_JSON_BYTES);
         assert!(!shape.body_has_nul);
         assert!(shape.stored < shape.max_stored);
     }
@@ -76,6 +78,7 @@ fn a_report_within_every_bound_is_accepted() {
     kani::assume(shape.title_chars <= MAX_REPORT_TITLE_CHARS);
     kani::assume(!shape.title_has_control);
     kani::assume(shape.body_bytes <= MAX_REPORT_BODY_BYTES);
+    kani::assume(shape.body_json_bytes <= MAX_REPORT_BODY_JSON_BYTES);
     kani::assume(!shape.body_has_nul);
     kani::assume(shape.stored < shape.max_stored);
     assert_eq!(check_report(shape), Ok(()));
