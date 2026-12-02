@@ -29,16 +29,22 @@ pub enum AgentEndpoint {
     CreateRequest,
     GetRequest,
     ActivateRequest,
+    SubmitReport,
+    ListReports,
+    GetReport,
 }
 
 impl AgentEndpoint {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::WhoAmI,
         Self::ListTargets,
         Self::ListRequests,
         Self::CreateRequest,
         Self::GetRequest,
         Self::ActivateRequest,
+        Self::SubmitReport,
+        Self::ListReports,
+        Self::GetReport,
     ];
 
     /// Method and path template (relative to the user API mount) of the
@@ -51,6 +57,9 @@ impl AgentEndpoint {
             Self::CreateRequest => ("POST", "/agent/ticket-requests"),
             Self::GetRequest => ("GET", "/agent/ticket-requests/{id}"),
             Self::ActivateRequest => ("POST", "/agent/ticket-requests/{id}/activate"),
+            Self::SubmitReport => ("POST", "/agent/reports"),
+            Self::ListReports => ("GET", "/agent/reports"),
+            Self::GetReport => ("GET", "/agent/reports/{id}"),
         }
     }
 }
@@ -83,7 +92,169 @@ pub fn agent_endpoint(method: &str, path: &str) -> Option<AgentEndpoint> {
         ("POST", "ticket-requests", Some(id), Some("activate")) if is_canonical_uuid(id) => {
             Some(AgentEndpoint::ActivateRequest)
         }
+        ("POST", "reports", None, None) => Some(AgentEndpoint::SubmitReport),
+        ("GET", "reports", None, None) => Some(AgentEndpoint::ListReports),
+        ("GET", "reports", Some(id), None) if is_canonical_uuid(id) => {
+            Some(AgentEndpoint::GetReport)
+        }
         _ => None,
+    }
+}
+
+/// Longest report title, in characters. Titles are one line.
+pub const MAX_REPORT_TITLE_CHARS: usize = 200;
+
+/// Largest report body, in bytes of UTF-8.
+pub const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+
+/// Largest report body once encoded as a JSON string (see
+/// [`json_string_bytes`]). Control characters take up to six bytes there, so
+/// a body within [`MAX_REPORT_BODY_BYTES`] can still be long on the wire;
+/// with this second bound a whole report request (the body, a title of at
+/// most 200 characters, the other short fields) stays well under the
+/// gateway's 64 KiB request limit, so an accepted body is never refused with
+/// 413 instead.
+pub const MAX_REPORT_BODY_JSON_BYTES: usize = 48 * 1024;
+
+/// The length of `s` encoded as a JSON string, without the quotes, the way
+/// standard encoders write it (serde_json; Python's `json` with
+/// `ensure_ascii=False`): `"` `\` and `\n` `\r` `\t` `\b` `\f` take two
+/// bytes, other characters below U+0020 six (`\u00XX`), everything else its
+/// UTF-8 length.
+pub fn json_string_bytes(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+/// What a report is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReportKind {
+    /// A routine check run on a schedule.
+    PeriodicCheck,
+    /// An investigation of a vulnerability.
+    Vulnerability,
+    /// A record of work the agent did.
+    WorkLog,
+}
+
+impl ReportKind {
+    pub const ALL: [Self; 3] = [Self::PeriodicCheck, Self::Vulnerability, Self::WorkLog];
+
+    /// The name stored in the database and used in the API.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PeriodicCheck => "periodic_check",
+            Self::Vulnerability => "vulnerability",
+            Self::WorkLog => "work_log",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+}
+
+/// How urgent a report is, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ReportSeverity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl ReportSeverity {
+    pub const ALL: [Self; 5] = [
+        Self::Info,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Critical,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportRejection {
+    /// The title is empty or only whitespace.
+    TitleMissing,
+    TitleTooLong,
+    /// The title has a line break or another control character.
+    TitleNotOneLine,
+    BodyTooLarge,
+    /// The body has a NUL character, which databases cannot store as text.
+    BodyHasNul,
+    /// The agent already has as many reports stored as allowed.
+    AtCapacity,
+}
+
+/// The shape of a report as measured by [`measure_report`], kept to booleans
+/// and integers so that [`check_report`] can be proved for all inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportShape {
+    pub title_blank: bool,
+    pub title_chars: usize,
+    pub title_has_control: bool,
+    pub body_bytes: usize,
+    /// [`json_string_bytes`] of the body.
+    pub body_json_bytes: usize,
+    pub body_has_nul: bool,
+    /// Reports this agent already has stored.
+    pub stored: u64,
+    /// The configured per-agent limit.
+    pub max_stored: u64,
+}
+
+pub fn measure_report(title: &str, body: &str, stored: u64, max_stored: u64) -> ReportShape {
+    ReportShape {
+        title_blank: title.trim().is_empty(),
+        title_chars: title.chars().count(),
+        title_has_control: title.chars().any(char::is_control),
+        body_bytes: body.len(),
+        body_json_bytes: json_string_bytes(body),
+        body_has_nul: body.contains('\0'),
+        stored,
+        max_stored,
+    }
+}
+
+/// Whether a report may be stored. The first problem found is reported.
+pub const fn check_report(shape: ReportShape) -> Result<(), ReportRejection> {
+    if shape.title_blank {
+        Err(ReportRejection::TitleMissing)
+    } else if shape.title_chars > MAX_REPORT_TITLE_CHARS {
+        Err(ReportRejection::TitleTooLong)
+    } else if shape.title_has_control {
+        Err(ReportRejection::TitleNotOneLine)
+    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES
+        || shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES
+    {
+        Err(ReportRejection::BodyTooLarge)
+    } else if shape.body_has_nul {
+        Err(ReportRejection::BodyHasNul)
+    } else if shape.stored >= shape.max_stored {
+        Err(ReportRejection::AtCapacity)
+    } else {
+        Ok(())
     }
 }
 
@@ -224,6 +395,99 @@ mod tests {
         for (method, path) in denied {
             assert_eq!(agent_endpoint(method, &path), None, "{method} {path}");
         }
+    }
+
+    #[test]
+    fn report_routes_are_exact() {
+        for (method, path) in [
+            ("GET", "/@warpgate/api/agent/reports/".to_string()),
+            ("PUT", "/@warpgate/api/agent/reports".to_string()),
+            ("DELETE", format!("/@warpgate/api/agent/reports/{ID}")),
+            ("POST", format!("/@warpgate/api/agent/reports/{ID}")),
+            ("PUT", format!("/@warpgate/api/agent/reports/{ID}")),
+            ("GET", "/@warpgate/api/agent/reports/not-a-uuid".to_string()),
+            ("GET", format!("/@warpgate/api/agent/reports/{ID}/body")),
+            ("GET", "/@warpgate/admin/api/agent-reports".to_string()),
+        ] {
+            assert_eq!(agent_endpoint(method, &path), None, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn json_lengths_match_serde_json() {
+        let mut samples: Vec<String> = vec![
+            String::new(),
+            "plain text".into(),
+            "quote \" backslash \\ slash /".into(),
+            "\n\r\t\u{8}\u{c}".into(),
+            "\u{0}\u{1}\u{1b}[31mred\u{1f}\u{7f}".into(),
+            "日本語 é 😀 \u{2028}\u{2029}".into(),
+        ];
+        samples.push((0u32..0x80).filter_map(char::from_u32).collect());
+        for s in samples {
+            let encoded = serde_json::to_string(&s).unwrap();
+            assert_eq!(json_string_bytes(&s), encoded.len() - 2, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn report_names_round_trip() {
+        for kind in ReportKind::ALL {
+            assert_eq!(ReportKind::parse(kind.as_str()), Some(kind));
+        }
+        for severity in ReportSeverity::ALL {
+            assert_eq!(ReportSeverity::parse(severity.as_str()), Some(severity));
+        }
+        assert_eq!(ReportKind::parse("Work_Log"), None);
+        assert_eq!(ReportSeverity::parse("HIGH"), None);
+        assert!(ReportSeverity::Critical > ReportSeverity::Info);
+    }
+
+    #[test]
+    fn report_bounds() {
+        let ok = |title: &str, body: &str| check_report(measure_report(title, body, 0, 10));
+        assert_eq!(ok("disk usage", ""), Ok(()));
+        assert_eq!(ok("t", &"x".repeat(MAX_REPORT_BODY_BYTES)), Ok(()));
+        assert_eq!(ok(&"é".repeat(MAX_REPORT_TITLE_CHARS), "b"), Ok(()));
+        assert_eq!(ok("", "b"), Err(ReportRejection::TitleMissing));
+        assert_eq!(ok(" \t ", "b"), Err(ReportRejection::TitleMissing));
+        assert_eq!(
+            ok(&"a".repeat(MAX_REPORT_TITLE_CHARS + 1), "b"),
+            Err(ReportRejection::TitleTooLong)
+        );
+        assert_eq!(ok("a\nb", "b"), Err(ReportRejection::TitleNotOneLine));
+        assert_eq!(ok("a\u{1b}[2J", "b"), Err(ReportRejection::TitleNotOneLine));
+        assert_eq!(
+            ok("t", &"x".repeat(MAX_REPORT_BODY_BYTES + 1)),
+            Err(ReportRejection::BodyTooLarge)
+        );
+        // Multi-byte characters count by bytes
+        assert_eq!(
+            ok("t", &"é".repeat(MAX_REPORT_BODY_BYTES / 2 + 1)),
+            Err(ReportRejection::BodyTooLarge)
+        );
+        assert_eq!(ok("t", "a\0b"), Err(ReportRejection::BodyHasNul));
+        // Within 32 KiB, but over 48 KiB as JSON: ANSI escapes take six bytes each
+        let ansi = "\u{1b}[0m".repeat(MAX_REPORT_BODY_BYTES / 4);
+        assert!(ansi.len() <= MAX_REPORT_BODY_BYTES);
+        assert_eq!(ok("t", &ansi), Err(ReportRejection::BodyTooLarge));
+        // At the JSON bound exactly
+        let edge = "\u{1}".repeat(MAX_REPORT_BODY_JSON_BYTES / 6);
+        assert_eq!(ok("t", &edge), Ok(()));
+        assert_eq!(
+            ok("t", &format!("{edge}\u{1}")),
+            Err(ReportRejection::BodyTooLarge)
+        );
+        assert_eq!(ok("t", "line\n\tindented\r\n"), Ok(()));
+        assert_eq!(
+            check_report(measure_report("t", "b", 10, 10)),
+            Err(ReportRejection::AtCapacity)
+        );
+        assert_eq!(
+            check_report(measure_report("t", "b", 0, 0)),
+            Err(ReportRejection::AtCapacity)
+        );
+        assert_eq!(check_report(measure_report("t", "b", 9, 10)), Ok(()));
     }
 
     #[test]

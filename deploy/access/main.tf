@@ -126,6 +126,10 @@ output "warpgate_runtime_options" {
     agents = {
       auto_approve            = var.agents_auto_approve
       credential_max_lifetime = var.agent_credential_max_lifetime
+      reports = {
+        retention     = var.agent_report_retention
+        max_per_agent = var.agent_report_max_per_agent
+      }
     }
   })
 }

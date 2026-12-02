@@ -11,17 +11,23 @@ use poem_openapi::{ApiResponse, Enum, Object, OpenApi, SecurityScheme};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::agent_policy::MAX_REASON_CHARS;
+use warpgate_common::agent_policy::{
+    MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_BODY_JSON_BYTES, MAX_REPORT_TITLE_CHARS,
+    ReportRejection,
+};
 use warpgate_common::ticket_request_policy::{auto_approves_request, may_request_target};
 use warpgate_common::{UserId, WarpgateError};
 use warpgate_common_http::{AuthenticatedRequestContext, RequestAuthorization};
 use warpgate_core::ConfigProvider;
+use warpgate_core::agent_reports::{
+    NewAgentReport, ReportingAgent, SubmitReportError, submit_report,
+};
 use warpgate_core::ticket_requests::{
     ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
     activate_ticket_request, create_ticket_request,
 };
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{AgentCredential, Target, Ticket, TicketRequest};
+use warpgate_db_entities::{AgentCredential, AgentReport, Target, Ticket, TicketRequest};
 
 const LIST_LIMIT: u64 = 100;
 
@@ -197,6 +203,100 @@ enum ActivateResponse {
     /// after approval, ...); the approval cannot be used.
     #[oai(status = 403)]
     NoLongerEligible(Json<String>),
+}
+
+#[derive(Object)]
+struct SubmitAgentReport {
+    kind: AgentReport::Kind,
+    severity: AgentReport::Severity,
+    /// One line, at most 200 characters.
+    title: String,
+    /// Plain text, at most 32 KiB of UTF-8 and 48 KiB once JSON-encoded
+    /// (control characters take up to six bytes there). Kept in Warpgate
+    /// only: it is never included in chat notifications.
+    body: String,
+    /// Name of a target this agent's roles grant.
+    target: Option<String>,
+    /// One of this agent's ticket requests.
+    ticket_request_id: Option<Uuid>,
+    /// One of this agent's sessions.
+    session_id: Option<Uuid>,
+}
+
+#[derive(Object)]
+struct AgentReportView {
+    id: Uuid,
+    kind: Option<AgentReport::Kind>,
+    severity: Option<AgentReport::Severity>,
+    title: String,
+    target: Option<String>,
+    ticket_request_id: Option<Uuid>,
+    session_id: Option<Uuid>,
+    created: OffsetDateTime,
+    /// Left out of lists.
+    body: Option<String>,
+}
+
+fn report_view(report: AgentReport::Model, with_body: bool) -> AgentReportView {
+    AgentReportView {
+        id: report.id,
+        kind: report.report_kind(),
+        severity: report.report_severity(),
+        target: report.target_name.clone(),
+        ticket_request_id: report.ticket_request_id,
+        session_id: report.user_session_id.map(|id| id.0),
+        created: report.created,
+        body: with_body.then_some(report.body),
+        title: report.title,
+    }
+}
+
+#[derive(ApiResponse)]
+enum SubmitReportResponse {
+    #[oai(status = 201)]
+    Created(Json<AgentReportView>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
+    #[oai(status = 404)]
+    NotFound(Json<String>),
+    /// The agent has as many reports stored as the gateway allows.
+    #[oai(status = 409)]
+    AtCapacity(Json<String>),
+}
+
+#[derive(ApiResponse)]
+enum ListReportsResponse {
+    #[oai(status = 200)]
+    Ok(Json<Vec<AgentReportView>>),
+}
+
+#[derive(ApiResponse)]
+enum GetReportResponse {
+    #[oai(status = 200)]
+    Ok(Json<AgentReportView>),
+    #[oai(status = 404)]
+    NotFound(Json<String>),
+}
+
+fn rejection_message(rejection: ReportRejection) -> String {
+    match rejection {
+        ReportRejection::TitleMissing => "title is required".into(),
+        ReportRejection::TitleTooLong => {
+            format!("title must be {MAX_REPORT_TITLE_CHARS} characters or fewer")
+        }
+        ReportRejection::TitleNotOneLine => {
+            "title must be one line without control characters".into()
+        }
+        ReportRejection::BodyTooLarge => format!(
+            "body must be {MAX_REPORT_BODY_BYTES} bytes or fewer, and \
+             {MAX_REPORT_BODY_JSON_BYTES} bytes or fewer once JSON-encoded \
+             (control characters take up to six)"
+        ),
+        ReportRejection::BodyHasNul => "body must not contain NUL characters".into(),
+        ReportRejection::AtCapacity => {
+            "this agent has reached its report limit; older reports must age out first".into()
+        }
+    }
 }
 
 const fn status_of(request: &TicketRequest::Model) -> AgentRequestStatus {
@@ -469,6 +569,132 @@ impl Api {
             }
             Err(ActivateTicketRequestError::Internal(e)) => Err(e),
         }
+    }
+
+    /// File a report: a periodic check, a vulnerability investigation or a
+    /// work log. The report stays in Warpgate; notifications carry only its
+    /// title, severity and a link.
+    #[oai(
+        path = "/agent/reports",
+        method = "post",
+        operation_id = "agent_submit_report"
+    )]
+    async fn submit_report(
+        &self,
+        agent: AgentAuth,
+        body: Json<SubmitAgentReport>,
+    ) -> Result<SubmitReportResponse, WarpgateError> {
+        let services = agent.ctx.services();
+        let body = body.0;
+        let target = match body.target.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(name) => {
+                let authorized = services
+                    .config_provider
+                    .authorized_target_ids(agent.user_id)
+                    .await?;
+                let found = services
+                    .config_provider
+                    .list_targets()
+                    .await?
+                    .into_iter()
+                    .find(|t| t.name == name && authorized.contains(&t.id));
+                let Some(found) = found else {
+                    return Ok(SubmitReportResponse::NotFound(Json(format!(
+                        "target {name:?} not found or not granted to this agent"
+                    ))));
+                };
+                Some((found.id, found.name))
+            }
+        };
+        let max_per_agent = services
+            .config
+            .lock()
+            .await
+            .store
+            .agents
+            .reports
+            .max_per_agent;
+        let submitted = submit_report(
+            &services.db,
+            &ReportingAgent {
+                id: agent.user_id,
+                username: agent.username.clone(),
+                credential_id: agent.credential_id,
+            },
+            NewAgentReport {
+                kind: body.kind.into(),
+                severity: body.severity.into(),
+                title: body.title,
+                body: body.body,
+                target,
+                ticket_request_id: body.ticket_request_id,
+                user_session_id: body.session_id.map(warpgate_common::UserSessionId),
+            },
+            max_per_agent,
+        )
+        .await;
+        match submitted {
+            Ok(report) => Ok(SubmitReportResponse::Created(Json(report_view(
+                report, true,
+            )))),
+            Err(SubmitReportError::Invalid(ReportRejection::AtCapacity)) => {
+                Ok(SubmitReportResponse::AtCapacity(Json(rejection_message(
+                    ReportRejection::AtCapacity,
+                ))))
+            }
+            Err(SubmitReportError::Invalid(rejection)) => Ok(SubmitReportResponse::BadRequest(
+                Json(rejection_message(rejection)),
+            )),
+            Err(SubmitReportError::RequestNotFound) => Ok(SubmitReportResponse::NotFound(Json(
+                "ticket request not found among this agent's requests".into(),
+            ))),
+            Err(SubmitReportError::SessionNotFound) => Ok(SubmitReportResponse::NotFound(Json(
+                "session not found among this agent's sessions".into(),
+            ))),
+            Err(SubmitReportError::Internal(e)) => Err(e),
+        }
+    }
+
+    /// This agent's most recent reports, newest first, without bodies.
+    #[oai(
+        path = "/agent/reports",
+        method = "get",
+        operation_id = "agent_list_reports"
+    )]
+    async fn list_reports(&self, agent: AgentAuth) -> Result<ListReportsResponse, WarpgateError> {
+        let db = &agent.ctx.services().db;
+        let reports = AgentReport::Entity::find()
+            .filter(AgentReport::Column::AgentId.eq(agent.user_id))
+            .order_by_desc(AgentReport::Column::Created)
+            .limit(LIST_LIMIT)
+            .all(db)
+            .await?;
+        Ok(ListReportsResponse::Ok(Json(
+            reports.into_iter().map(|r| report_view(r, false)).collect(),
+        )))
+    }
+
+    /// One of this agent's reports.
+    #[oai(
+        path = "/agent/reports/:id",
+        method = "get",
+        operation_id = "agent_get_report"
+    )]
+    async fn get_report(
+        &self,
+        agent: AgentAuth,
+        id: Path<Uuid>,
+    ) -> Result<GetReportResponse, WarpgateError> {
+        let db = &agent.ctx.services().db;
+        let Some(report) = AgentReport::Entity::find_by_id(id.0)
+            .filter(AgentReport::Column::AgentId.eq(agent.user_id))
+            .one(db)
+            .await?
+        else {
+            return Ok(GetReportResponse::NotFound(Json("no such report".into())));
+        };
+        Ok(GetReportResponse::Ok(Json(report_view(report, true))))
     }
 }
 

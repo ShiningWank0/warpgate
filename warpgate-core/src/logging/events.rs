@@ -397,6 +397,21 @@ pub enum AuditEvent {
         path: String,
         client_ip: Option<IpAddr>,
     },
+    /// The title is agent-written and is left out: the record is the report.
+    AgentReportSubmitted {
+        report_id: Uuid,
+        kind: String,
+        severity: String,
+        user_id: UserId,
+        username: String,
+        credential_id: Uuid,
+        target_name: Option<String>,
+        body_bytes: usize,
+    },
+    AgentReportsPurged {
+        count: u64,
+        older_than: OffsetDateTime,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1261,6 +1276,41 @@ impl AuditEvent {
                     client_ip = %ip_or_unknown(client_ip.as_ref()),
                     related_users = %format_related_ids(&[*user_id]),
                     "Agent credential refused outside the agent API"
+                );
+            }
+            Self::AgentReportSubmitted {
+                report_id,
+                kind,
+                severity,
+                user_id,
+                username,
+                credential_id,
+                target_name,
+                body_bytes,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentReportSubmitted1",
+                    principal_kind = "agent",
+                    report_id = %report_id,
+                    report_kind = %kind,
+                    severity = %severity,
+                    user_id = %user_id,
+                    username = %username,
+                    credential_id = %credential_id,
+                    target_name = target_name.as_deref().unwrap_or(""),
+                    body_bytes = *body_bytes,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Agent filed a report"
+                );
+            }
+            Self::AgentReportsPurged { count, older_than } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentReportsPurged1",
+                    count = *count,
+                    older_than = rfc3339(Some(*older_than)),
+                    "Deleted agent reports past their retention"
                 );
             }
         }

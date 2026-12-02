@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-beta.3-5-gda7a82eaf-modified"
+    "version": "v0.31.0-40-gca3527bc-modified"
   },
   "servers": [
     {
@@ -3481,6 +3481,150 @@
         "operationId": "revoke_agent_credential"
       }
     },
+    "/agent-reports": {
+      "get": {
+        "summary": "Reports, newest first, filtered by kind, severity, agent and period.",
+        "parameters": [
+          {
+            "name": "kind",
+            "schema": {
+              "$ref": "#/components/schemas/AgentReportKind"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "severity",
+            "schema": {
+              "$ref": "#/components/schemas/AgentReportSeverity"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "agent_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "since",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "until",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "format": "uint64"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "uint64"
+            },
+            "in": "query",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse_AgentReportSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent_reports"
+      }
+    },
+    "/agent-reports/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_agent_report"
+      }
+    },
     "/users/{user_id}/credentials/passwords": {
       "get": {
         "parameters": [
@@ -6221,6 +6365,133 @@
           }
         }
       },
+      "AgentReportDetail": {
+        "type": "object",
+        "title": "AgentReportDetail",
+        "required": [
+          "id",
+          "title",
+          "agent_username",
+          "created",
+          "body"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentReportKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_username": {
+            "type": "string"
+          },
+          "credential_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "ticket_request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text written by the agent. Never interpret it as markup."
+          }
+        }
+      },
+      "AgentReportKind": {
+        "type": "string",
+        "description": "API form of [`ReportKind`].",
+        "enum": [
+          "periodic_check",
+          "vulnerability",
+          "work_log"
+        ]
+      },
+      "AgentReportSeverity": {
+        "type": "string",
+        "description": "API form of [`ReportSeverity`].",
+        "enum": [
+          "info",
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "AgentReportSummary": {
+        "type": "object",
+        "title": "AgentReportSummary",
+        "required": [
+          "id",
+          "title",
+          "agent_username",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "description": "Absent if the row holds a kind this build does not know.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgentReportKind"
+              },
+              {
+                "description": "Absent if the row holds a kind this build does not know."
+              }
+            ]
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AgentReportSeverity"
+          },
+          "title": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_username": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "AnalyticsConsent": {
         "type": "string",
         "description": "Whether the instance reports anonymous usage analytics, and at which\npayload level. `Undecided` triggers the one-time opt-in prompt in the admin\nUI; the instance never reports until the choice is made.",
@@ -7675,6 +7946,31 @@
           "ForcedOn",
           "ForcedOff"
         ]
+      },
+      "PaginatedResponse_AgentReportSummary": {
+        "type": "object",
+        "title": "PaginatedResponse_AgentReportSummary",
+        "required": [
+          "items",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentReportSummary"
+            }
+          },
+          "offset": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "uint64"
+          }
+        }
       },
       "PaginatedResponse_ProviderSync": {
         "type": "object",

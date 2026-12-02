@@ -140,3 +140,11 @@ pub fn _default_postgres_idle_timeout_str() -> Option<String> {
 pub const fn _default_agent_credential_max_lifetime() -> Duration {
     Duration::from_secs(30 * 24 * 60 * 60)
 }
+
+pub const fn _default_agent_report_retention() -> Duration {
+    Duration::from_secs(365 * 24 * 60 * 60)
+}
+
+pub const fn _default_agent_report_max_per_agent() -> u64 {
+    10_000
+}

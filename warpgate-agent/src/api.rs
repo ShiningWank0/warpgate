@@ -62,6 +62,29 @@ pub struct Ticket {
     pub uses_left: Option<i16>,
 }
 
+/// A filed report. The body is never read back or printed.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Report {
+    pub id: String,
+    pub kind: Option<String>,
+    pub severity: Option<String>,
+    pub title: String,
+    pub target: Option<String>,
+    pub ticket_request_id: Option<String>,
+    pub session_id: Option<String>,
+    pub created: String,
+}
+
+pub struct NewReport<'a> {
+    pub kind: &'a str,
+    pub severity: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub target: Option<&'a str>,
+    pub ticket_request_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+}
+
 pub struct Client {
     http: reqwest::Client,
     base: Url,
@@ -226,6 +249,42 @@ impl Client {
             .map_err(|e| e.request(id))
     }
 
+    pub async fn submit_report(&self, report: &NewReport<'_>) -> Result<Report> {
+        for id in [report.ticket_request_id, report.session_id]
+            .into_iter()
+            .flatten()
+        {
+            check_request_id(id)?;
+        }
+        self.call(
+            Method::POST,
+            "reports",
+            Some(json!({
+                "kind": report.kind,
+                "severity": report.severity,
+                "title": report.title,
+                "body": report.body,
+                "target": report.target,
+                "ticket_request_id": report.ticket_request_id,
+                "session_id": report.session_id,
+            })),
+        )
+        .await
+        .map_err(|e| {
+            if e.kind == ErrorKind::Expired {
+                // 409 here is the per-agent report limit, not an old request.
+                AgentError::new(ErrorKind::NotAllowed, e.message)
+                    .hint("ask an administrator about agents.reports.max_per_agent")
+            } else {
+                e
+            }
+        })
+    }
+
+    pub async fn reports(&self) -> Result<Vec<Report>> {
+        self.call(Method::GET, "reports", None).await
+    }
+
     pub async fn activate(&self, id: &str) -> Result<Ticket> {
         check_request_id(id)?;
         self.call(
@@ -238,7 +297,7 @@ impl Client {
     }
 }
 
-/// Request ids are UUIDs; anything else never leaves the machine.
+/// Request and session ids are UUIDs; anything else never leaves the machine.
 pub fn check_request_id(id: &str) -> Result<()> {
     let ok = id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
@@ -250,7 +309,7 @@ pub fn check_request_id(id: &str) -> Result<()> {
     } else {
         Err(AgentError::new(
             ErrorKind::Rejected,
-            format!("{id:?} is not a request id"),
+            format!("{id:?} is not a request or session id"),
         ))
     }
 }

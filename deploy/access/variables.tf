@@ -72,6 +72,23 @@ variable "agent_credential_max_lifetime" {
   default     = "30d"
 }
 
+variable "agent_report_retention" {
+  description = "Emitted as agents.reports.retention in the runtime options: how long agent reports are kept."
+  type        = string
+  default     = "365d"
+}
+
+variable "agent_report_max_per_agent" {
+  description = "Emitted as agents.reports.max_per_agent in the runtime options: at this many stored reports an agent's new reports are refused."
+  type        = number
+  default     = 10000
+
+  validation {
+    condition     = var.agent_report_max_per_agent >= 1 && floor(var.agent_report_max_per_agent) == var.agent_report_max_per_agent
+    error_message = "agent_report_max_per_agent must be a positive whole number."
+  }
+}
+
 variable "mfa_enforcement" {
   description = "Warpgate MFA policy. Enroll prompts web users to set up TOTP. Require enforces MFA across interactive authentication."
   type        = string
