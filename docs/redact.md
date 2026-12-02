@@ -299,9 +299,9 @@ process to the capabilities it already had (`security/commoncap.c`,
 stops, and nothing is published. With `User=` left out, systemd does not
 change the user and `CAP_SETUID` stays. The combination was found to stop
 the self-check on Debian 13 and Ubuntu 24.04 by removing one setting at a
-time; the explanation above comes from the systemd and kernel sources. The
-run's log names the refused step (for example `setresuid (CAP_SETUID) was
-refused`).
+time; the explanation above comes from reading the systemd and kernel
+sources and has not been reproduced separately. The run's log names the
+refused step (for example `setresuid (CAP_SETUID) was refused`).
 
 **`UMask=` does not change what is published.** `warpgate-redact` sets the
 owner and mode of every published file and marker itself (`fchown`, then
