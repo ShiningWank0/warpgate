@@ -53,6 +53,11 @@ macro_rules! with_every_table_in_order {
             CertificateCredential,
             SessionApprovalRequest,
             AgentReport,
+            DiscordUserLink,
+            DiscordOutbox,
+            DiscordPost,
+            DiscordComment,
+            DiscordCursor,
         ];
     };
 }

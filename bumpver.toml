@@ -33,6 +33,9 @@ push = false
 "warpgate-db-entities/Cargo.toml" = [
     '^version = "{version}"'
 ]
+"warpgate-discord/Cargo.toml" = [
+    '^version = "{version}"'
+]
 "warpgate-db-migrations/Cargo.toml" = [
     '^version = "{version}"'
 ]

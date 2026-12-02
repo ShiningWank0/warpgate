@@ -1,0 +1,180 @@
+# Discord 連携
+
+Warpgate の中で動く bot が Discord に通知を投稿し、条件を満たす申請は Discord のボタンで承認・却下できます。
+
+- **Discord は「見る場所・話す場所」です。** 記録の正本は Warpgate にあり、Discord が消えても申請・判断・報告・スレッドでの発言の記録は Warpgate に残ります。
+- **Warpgate を外部に公開しません。** bot が Discord の Gateway(WebSocket)へ外向きに接続するだけで、Discord から Warpgate への受信用 URL(Interactions Endpoint URL など)は作りません。ボタンの押下も、この外向きの接続で受け取ります。[^interactions-gateway]
+- **既定では無効です。** 設定ファイルで `discord.enabled: true` にしたときだけ動きます。Discord が落ちていても、トークンが無くても、Warpgate 本体と管理画面での承認には影響しません(問題はログに出て、連携だけが止まります)。
+
+## 何が投稿されるか
+
+| 種類 | 投稿先(`discord.channels.*`) | 内容 |
+| --- | --- | --- |
+| 申請 | `approvals` | 申請者(エージェントには「(agent)」と表示)、ターゲット、時間、理由、申請 ID、管理画面へのリンク。Discord で決定できる申請にだけ「Approve」「Deny」ボタンが付く |
+| 承認・却下 | `approvals` | 結果、決定した人、却下理由。元の申請メッセージのボタンは外れる |
+| 失効 | `approvals` | 申請から発行されたチケットが有効期限を迎えたこと |
+| 警報 | `alerts` | `alert_events` に挙げた監査イベント(既定では、チャネルポリシーによる拒否 `SshChannelDenied1`、エージェントの許可外アクセス、許可外の場所からの認証情報の使用、期限切れの認証情報、Discord での決定の拒否) |
+| エージェントの報告 | `periodic_checks` / `vulnerabilities` / `work_logs` | 題名、重要度、エージェント、ターゲット、Warpgate 内のリンクだけ。**本文は載せない**(秘密情報が含まれていても Warpgate の外へ出ない) |
+
+投稿先を設定していない種類は投稿しません。
+
+エージェントや利用者が書いた文字列(理由、題名、ユーザー名など)は、次のように加工してから載せます。
+
+- メンションにならない: `@everyone` などは無効化し、さらに `allowed_mentions` を空にして送る
+- 書式やリンクとして解釈されない: Markdown の記号はエスケープし、`://` も分断する
+- 改行や見えない制御文字は取り除く
+- 長さの上限で切る
+
+リンクのプレビューも出しません。
+
+## Discord で承認・却下できる申請(既定はすべて不可)
+
+Discord のボタンで決定できるのは、次の **すべて** を満たす場合だけです。
+
+1. 対象のターゲットが `discord.chat_approval.targets` に載っている(設定ファイルで明示したもの以外は不可)
+2. 一時的な申請である(恒久アクセスの申請は不可)
+3. ロール保持者限定のターゲットではない
+4. 申請時間が `discord.chat_approval.max_duration` 以内(既定 1 時間、最大 7 日まで設定可)
+5. 申請がまだ決定されていない
+6. ボタンを押した人の Discord アカウントを、管理者が Warpgate 側で Warpgate のユーザーに紐づけている(本人の自己申告では紐づけられない)
+7. そのユーザーが申請を決定する権限(管理ロールの「Ticket requests manage」)を持っている
+8. そのユーザーが申請者本人ではない
+
+それ以外はボタンを出さず、「管理画面で決定してください」と理由を添えて投稿します。押された時点でも、上の条件を改めてすべて確認します。その間に設定や権限が変わっていれば、そこで止めます。
+
+この判定は I/O のない関数 `warpgate_common::chat_approval_policy::check_chat_decision` にまとめてあります。Kani がすべての入力について性質を確認し、変異テストで証明が空振りしていないことも確かめています(`security/kani/chat_approval.rs`、`security/kani/mutations.tsv`)。
+
+決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。
+
+監査ログには次の 2 つが残ります。
+
+- `TicketApprovalDecided1`: 決定した Warpgate ユーザー
+- `ChatTicketDecision1`: 押した Discord ユーザー ID と、対応する Warpgate ユーザー
+
+断った押下は、理由付きで `ChatTicketDecisionRefused1` として残ります。
+
+## 1. Discord のアプリと bot を作る
+
+1. <https://discord.com/developers/applications> で「New Application」を押し、名前を付けて作成します。[^getting-started]
+2. 左の「Bot」を開き、「Reset Token」でトークンを発行してコピーします。トークンは一度しか表示されません。漏れたら同じ画面で作り直してください。[^getting-started]
+3. 同じ「Bot」の画面で、次の項目を決めます。
+   - 「Public Bot」はオフにすることを推奨します(他人が自分のサーバーに追加できないようにするため)。
+   - スレッドの発言を記録する場合(`record_thread_comments: true`)だけ、「Privileged Gateway Intents」の **Message Content Intent** をオンにします。これがないと、bot が受け取る人間の発言の本文は空になります。[^message-content] 利用者 1 万人未満のアプリは、この画面でオンにするだけで使えます。[^privileged]
+   - 他の Privileged Intents(Presence、Server Members)は不要です。
+4. 「Interactions Endpoint URL」は **空のまま** にします。空なら、ボタンの押下は bot の Gateway 接続に届きます。[^interactions-gateway]
+
+## 2. bot をサーバーに招待する
+
+「OAuth2」→「URL Generator」で、scope に `bot` を選び、次の権限だけを付けます。
+
+| 権限 | 用途 |
+| --- | --- |
+| View Channels | 投稿先チャンネルを見る |
+| Send Messages | 通知を投稿する |
+| Send Messages in Threads | スレッドで話す(スレッドでは Send Messages ではなくこちらが必要)[^threads] |
+| Create Public Threads | 申請・報告ごとにスレッドを作る(`record_thread_comments` を使う場合) |
+| Read Message History | スレッドの履歴を読む |
+
+権限の値は `309237713920` です(View Channels `1<<10`、Send Messages `1<<11`、Read Message History `1<<16`、Create Public Threads `1<<35`、Send Messages in Threads `1<<38` の和)。[^permissions] スレッドを使わない場合は、View Channels と Send Messages だけの `3072` で足ります。
+
+生成された URL を開き、招待先のサーバーを選びます。URL の形は `https://discord.com/oauth2/authorize?client_id=<アプリケーション ID>&scope=bot&permissions=309237713920` です。[^oauth2] 管理者権限(Administrator)は付けないでください。
+
+## 3. チャンネルを作る
+
+通知の種類ごとに、テキストチャンネルを作ります。例えば次の 5 つです。
+
+- `#warpgate-承認`
+- `#warpgate-警報`
+- `#warpgate-定期検査`
+- `#warpgate-脆弱性`
+- `#warpgate-作業記録`
+
+承認チャンネルは、決定してよい人だけが見られるようにするのが安全です。bot には各チャンネルで、上の表の権限を許可します。
+
+チャンネル ID を取るには、Discord の「ユーザー設定」→「詳細設定」で「開発者モード」をオンにします。そのうえでチャンネルを右クリックし、「チャンネル ID をコピー」を選びます。人の Discord ユーザー ID も、同じように右クリックの「ユーザー ID をコピー」で取れます。
+
+## 4. トークンを置く
+
+トークンは設定ファイルにもリポジトリにも書きません。次のどちらかで渡します。
+
+- **環境変数** `WARPGATE_DISCORD_BOT_TOKEN`
+  - 既存の Slack/Discord Webhook と同じ扱いです。
+  - systemd なら、権限 `0600` の `EnvironmentFile` に書くか、`LoadCredential` を使います。
+- **秘密値のバックエンド**(Vault / OpenBao)
+  - `discord.bot_token` に `secret://<backend>/<mount>/<path>#<field>` 形式の参照を書きます。
+  - 参照以外(トークンそのもの)を書くと、連携は起動しません。
+
+トークンはログにも、Discord に送る本文にも出しません。
+
+## 5. 設定する
+
+```yaml
+external_host: gateway.example.net   # リンクの基点(または discord.admin_url)
+discord:
+  enabled: true
+  # bot_token: "secret://vault/kv/warpgate/discord#token"   # 環境変数を使うなら書かない
+  channels:
+    approvals: "100000000000000001"
+    alerts: "100000000000000002"
+    periodic_checks: "100000000000000003"
+    vulnerabilities: "100000000000000004"
+    work_logs: "100000000000000005"
+  chat_approval:
+    targets: ["db-replica-readonly"]   # Discord で決定してよいターゲット。空なら Discord では決定できない
+    max_duration: 1h
+  # alert_events: [SshChannelDenied1, AgentRequestRefused1, ...]   # 既定の一覧を変える場合
+  record_thread_comments: true         # Message Content Intent が必要
+```
+
+`discord.admin_url` を書かなければ、`https://<external_host>/@warpgate/admin` をリンクの基点に使います。
+
+この設定は、管理画面ではなく設定ファイルにあります。管理画面のセッションが乗っ取られても、Discord で決定できる範囲を広げられないようにするためです。
+
+## 6. Discord アカウントを紐づける
+
+管理画面の「Manage」→「Discord」で、Discord のユーザー ID と Warpgate のユーザーを紐づけます。
+
+- 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
+- エージェントは紐づけられません。
+- 紐づけと解除は、監査ログに `DiscordUserLinked1` / `DiscordUserUnlinked1` として残ります。
+
+## 7. スレッドの発言の記録
+
+`record_thread_comments: true` にすると、bot は申請と報告のメッセージそれぞれにスレッドを作ります。人がそこに書いた内容は、次の情報と一緒に Warpgate に記録されます。
+
+- 発言者の Discord ID
+- 紐づけ先の Warpgate ユーザー
+- 時刻
+- 本文(4000 文字まで)
+
+bot 自身の発言、他の bot や Webhook の発言、それ以外のチャンネルの発言は記録しません。報告への発言は、管理画面の報告の詳細画面に表示されます。申請への発言は、管理 API(`GET /discord/comments?kind=ticket_request&ref_id=<申請 ID>`)で読めます。
+
+## 動作の詳細
+
+- **配信の仕組み**
+  - Warpgate の表(申請、チケット、監査ログ、報告)を数秒ごとに走査し、保存した位置から先の出来事を送信待ちの列に入れて投稿します。
+  - 出来事 1 件につき 1 回だけ投稿します。再起動しても、重複も取りこぼしもしません。
+  - 有効にした時点より前の出来事は投稿しません。
+- **失敗したとき**
+  - 間隔を空けて再試行し、20 回で諦めます。
+  - Discord の速度制限(HTTP 429)には、指示された秒数だけ待って従います。[^rate-limits]
+- **Gateway との接続**
+  - 心拍と再接続(Resume)の手順は Discord の仕様に従います。
+  - トークンの拒否(4004)や Intent の拒否(4013/4014)では、再接続を繰り返さずに止まります。Discord の接続回数制限を使い切らないためです。[^gateway][^close-codes]
+  - Gateway が止まっても通知の投稿は続きます。ボタンとスレッドの記録だけが止まります。
+- **複数ノード**
+  - 送信待ちの列は取り合いになっても 1 回しか投稿しません。
+  - ただし Gateway 接続はノードごとに張るため、`discord.enabled` は 1 ノードだけで有効にしてください。
+
+## 出典(Discord 公式文書、2026-12-02 に確認)
+
+[^interactions-gateway]: Interactions の受け取りは既定で Gateway 経由で、その場合 Interactions Endpoint URL は不要。応答は HTTP で 3 秒以内に返す。<https://docs.discord.com/developers/interactions/overview#preparing-for-interactions>、<https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-callback>
+[^getting-started]: アプリの作成とトークンの発行。<https://docs.discord.com/developers/quick-start/getting-started>
+[^message-content]: Message Content Intent がないと、利用者が入力した内容の欄は空で届く。<https://docs.discord.com/developers/events/gateway#message-content-intent>
+[^privileged]: 利用者 1 万人未満のアプリは、Developer Portal で有効にすれば Privileged Intents を使える。<https://docs.discord.com/developers/events/gateway#privileged-intents>
+[^threads]: スレッドで話すには Send Messages in Threads が必要。<https://docs.discord.com/developers/topics/threads#permissions>
+[^permissions]: 権限のビット値。<https://docs.discord.com/developers/topics/permissions#permissions-bitwise-permission-flags>
+[^oauth2]: bot の招待 URL。<https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow>
+[^rate-limits]: HTTP 429 と `retry_after`。<https://docs.discord.com/developers/topics/rate-limits#exceeding-a-rate-limit>
+[^gateway]: 接続、心拍、Resume、送信の上限。<https://docs.discord.com/developers/events/gateway>
+[^close-codes]: 再接続してはいけない切断コード(4004、4010〜4014)。<https://docs.discord.com/developers/topics/opcodes-and-status-codes#gateway-gateway-close-event-codes>

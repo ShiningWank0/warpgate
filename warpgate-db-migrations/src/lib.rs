@@ -117,6 +117,7 @@ mod m00102_permanent_access_requests;
 // `mNNNNN_` names can never take.
 mod fork_00001_agent_accounts;
 mod fork_00002_agent_reports;
+mod fork_00003_discord;
 
 pub(crate) mod helpers;
 
@@ -234,6 +235,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00102_permanent_access_requests::Migration),
             Box::new(fork_00001_agent_accounts::Migration),
             Box::new(fork_00002_agent_reports::Migration),
+            Box::new(fork_00003_discord::Migration),
         ]
     }
 }

@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-40-gca3527bc-modified"
+    "version": "v0.31.0-42-gd57582e1-modified"
   },
   "servers": [
     {
@@ -6005,6 +6005,173 @@
         ],
         "operationId": "get_gitops_history_latest"
       }
+    },
+    "/discord/user-links": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscordUserLinkView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_discord_user_links"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDiscordUserLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordUserLinkView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_discord_user_link"
+      }
+    },
+    "/discord/user-links/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_discord_user_link"
+      }
+    },
+    "/discord/comments": {
+      "get": {
+        "summary": "Comments recorded from the Discord thread of a request or report,\noldest first.",
+        "parameters": [
+          {
+            "name": "kind",
+            "schema": {
+              "$ref": "#/components/schemas/DiscordCommentKind"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "ref_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DiscordCommentView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_discord_comments"
+      }
     }
   },
   "components": {
@@ -7035,6 +7202,79 @@
         "type": "object",
         "title": "DeveloperToolsCredentials"
       },
+      "DiscordCommentKind": {
+        "type": "string",
+        "enum": [
+          "ticket_request",
+          "agent_report"
+        ]
+      },
+      "DiscordCommentView": {
+        "type": "object",
+        "title": "DiscordCommentView",
+        "required": [
+          "id",
+          "author_discord_id",
+          "content",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "author_discord_id": {
+            "type": "string"
+          },
+          "author_user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Warpgate user the author was linked to when they wrote it."
+          },
+          "author_username": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string",
+            "description": "Plain text written in Discord. Never interpret it as markup."
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DiscordUserLinkView": {
+        "type": "object",
+        "title": "DiscordUserLinkView",
+        "required": [
+          "id",
+          "discord_user_id",
+          "user_id",
+          "username",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "discord_user_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "DryRun": {
         "type": "object",
         "title": "DryRun",
@@ -7875,6 +8115,24 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "NewDiscordUserLink": {
+        "type": "object",
+        "title": "NewDiscordUserLink",
+        "required": [
+          "discord_user_id",
+          "user_id"
+        ],
+        "properties": {
+          "discord_user_id": {
+            "type": "string",
+            "description": "The person's Discord user ID (Discord: Settings → Advanced → Developer\nMode, then \"Copy User ID\")."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

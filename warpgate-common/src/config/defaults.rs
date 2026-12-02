@@ -148,3 +148,21 @@ pub const fn _default_agent_report_retention() -> Duration {
 pub const fn _default_agent_report_max_per_agent() -> u64 {
     10_000
 }
+
+pub const fn _default_chat_approval_max_duration() -> Duration {
+    Duration::from_secs(60 * 60)
+}
+
+/// Audit events posted to Discord's alerts channel by default: refusals that
+/// point at a misbehaving agent or a policy being probed.
+pub fn _default_discord_alert_events() -> Vec<String> {
+    [
+        "SshChannelDenied1",
+        "AgentRequestRefused1",
+        "AgentCredentialSourceRejected1",
+        "AgentCredentialExpired1",
+        "ChatTicketDecisionRefused1",
+    ]
+    .map(String::from)
+    .to_vec()
+}

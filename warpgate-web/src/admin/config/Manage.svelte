@@ -40,6 +40,9 @@
         '/agents/:id': wrap({
             asyncComponent: () => import('./agents/Agent.svelte'),
         }),
+        '/discord': wrap({
+            asyncComponent: () => import('./discord/DiscordLinks.svelte'),
+        }),
         '/agents': wrap({
             asyncComponent: () => import('./agents/Agents.svelte'),
         }),
@@ -92,6 +95,10 @@
         {
             title: 'Agents',
             href: '/manage/agents',
+        },
+        {
+            title: 'Discord',
+            href: '/manage/discord',
         },
         {
             title: 'Access roles',

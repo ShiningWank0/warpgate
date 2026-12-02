@@ -1,0 +1,15 @@
+# harness	source	from	to  (one-line breaks the harness must reject; see check.sh)
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.target_listed {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.permanent {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.role_holders_only {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if duration > r.max_duration_seconds {	    if duration > r.max_duration_seconds + 1 {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.pending {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.stored >= shape.max_stored {	    } else if shape.stored > shape.max_stored {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES {	    } else if false {
+agent_policy	warpgate-common/src/agent_policy.rs	        && !a.target_requires_approval;	        ;
+agent_policy	warpgate-common/src/agent_policy.rs	existing_rule && (!a.requester_is_agent || a.agents_auto_approve)	existing_rule
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.chat_approval_enabled {	    if false {

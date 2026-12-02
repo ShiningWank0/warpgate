@@ -126,6 +126,7 @@ agent's roles grant; the request and the session must be the agent's own.
 Warpgate is the record of a report. The body may contain whatever the agent
 saw, secrets included, so it stays in Warpgate: notifications to chat carry
 only the title, severity and a link to the report in the admin interface.
+See [Discord integration](discord.md) (Japanese) for posting them to Discord.
 Agents read back only their own reports.
 
 Administrators with the *sessions view* permission find reports under

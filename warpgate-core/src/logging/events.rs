@@ -403,6 +403,33 @@ pub enum AuditEvent {
         count: u64,
         older_than: OffsetDateTime,
     },
+    /// A ticket request was approved or denied with a Discord button. The
+    /// regular `TicketApprovalDecided1` names the same Warpgate user.
+    ChatTicketDecision {
+        request_id: Uuid,
+        approved: bool,
+        discord_user_id: String,
+        user_id: UserId,
+    },
+    /// A Discord button press was refused; `reason` says why.
+    ChatTicketDecisionRefused {
+        request_id: Uuid,
+        discord_user_id: String,
+        user_id: Option<UserId>,
+        reason: String,
+    },
+    DiscordUserLinked {
+        discord_user_id: String,
+        user_id: UserId,
+        username: String,
+        actor_user_id: Option<UserId>,
+    },
+    DiscordUserUnlinked {
+        discord_user_id: String,
+        user_id: UserId,
+        username: String,
+        actor_user_id: Option<UserId>,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1283,6 +1310,81 @@ impl AuditEvent {
                     count = *count,
                     older_than = rfc3339(Some(*older_than)),
                     "Deleted agent reports past their retention"
+                );
+            }
+            Self::ChatTicketDecision {
+                request_id,
+                approved,
+                discord_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "ChatTicketDecision1",
+                    request_id = %request_id,
+                    approved = *approved,
+                    via = "discord",
+                    discord_user_id = %discord_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Ticket request decided from Discord"
+                );
+            }
+            Self::ChatTicketDecisionRefused {
+                request_id,
+                discord_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "ChatTicketDecisionRefused1",
+                    request_id = %request_id,
+                    via = "discord",
+                    discord_user_id = %discord_user_id,
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Discord button press refused"
+                );
+            }
+            Self::DiscordUserLinked {
+                discord_user_id,
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                let related: Vec<UserId> =
+                    std::iter::once(*user_id).chain(*actor_user_id).collect();
+                info!(
+                    target: "audit",
+                    _type = "DiscordUserLinked1",
+                    discord_user_id = %discord_user_id,
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    "Linked a Discord account to a user"
+                );
+            }
+            Self::DiscordUserUnlinked {
+                discord_user_id,
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                let related: Vec<UserId> =
+                    std::iter::once(*user_id).chain(*actor_user_id).collect();
+                info!(
+                    target: "audit",
+                    _type = "DiscordUserUnlinked1",
+                    discord_user_id = %discord_user_id,
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    "Unlinked a Discord account from a user"
                 );
             }
         }

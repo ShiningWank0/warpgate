@@ -52,6 +52,10 @@ generate a delivery. Warpgate retries failed deliveries from its database.
 Delivery is at least once, so providers may show a duplicate if a worker
 restarts after a successful send. The request UUID identifies duplicates.
 
+For a bot that also posts decisions, alerts and agent reports, and lets
+administrators decide narrowly allowed requests with buttons, see
+[Discord integration](discord.md) (Japanese).
+
 Administrators review the request in Warpgate. Their decision requires the
 ticket-request permission and is audited. A pending or denied request
 cannot be activated. Configure ticket request visibility to include targets
