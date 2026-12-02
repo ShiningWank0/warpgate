@@ -388,7 +388,11 @@ fn is_duration(text: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::items_after_statements, clippy::naive_bytecount)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::items_after_statements,
+    clippy::naive_bytecount
+)]
 mod tests {
     use super::*;
 

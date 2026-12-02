@@ -19,6 +19,13 @@ const CLEAN: i32 = 0;
 const READABLE: i32 = 10;
 /// Exit status when a file could be created in the output directory.
 const WRITABLE: i32 = 11;
+/// Exit statuses when dropping to the reader account failed, by step.
+const SETGROUPS_REFUSED: i32 = 20;
+const SETGID_REFUSED: i32 = 21;
+const SETUID_REFUSED: i32 = 22;
+/// Exit status when root could be regained after the drop.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const REGAINED_ROOT: i32 = 23;
 
 /// A reader account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +49,9 @@ pub enum ProbeError {
     Writable,
     /// The probe could not run or drop privileges.
     Failed,
+    /// Dropping to the reader account was refused at this step; under
+    /// systemd this means the capability is missing (see `docs/redact.md`).
+    DropRefused(&'static str),
 }
 
 impl std::fmt::Display for ProbeError {
@@ -57,6 +67,12 @@ impl std::fmt::Display for ProbeError {
                 "the reader account can create files in the output directory"
             ),
             Self::Failed => write!(f, "the self-check could not run as the reader account"),
+            Self::DropRefused(step) => write!(
+                f,
+                "the self-check could not drop to the reader account: {step} was refused \
+                 (a missing capability; under systemd do not set User=root together with \
+                 NoNewPrivileges=yes and a system call filter, see docs/redact.md)"
+            ),
         }
     }
 }
@@ -139,6 +155,9 @@ pub fn run(
         Some(CLEAN) => Ok(()),
         Some(READABLE) => Err(ProbeError::Readable),
         Some(WRITABLE) => Err(ProbeError::Writable),
+        Some(SETGROUPS_REFUSED) => Err(ProbeError::DropRefused("setgroups (CAP_SETGID)")),
+        Some(SETGID_REFUSED) => Err(ProbeError::DropRefused("setresgid (CAP_SETGID)")),
+        Some(SETUID_REFUSED) => Err(ProbeError::DropRefused("setresuid (CAP_SETUID)")),
         _ => Err(ProbeError::Failed),
     }
 }
@@ -174,17 +193,20 @@ pub fn child_main(args: &[std::ffi::OsString]) -> i32 {
     // This process has a single thread, so the per-thread system calls drop
     // the credentials of the whole process.
     let (user, group) = (Uid::from_raw(uid), Gid::from_raw(gid));
-    if set_thread_groups(&groups).is_err()
-        || set_thread_res_gid(group, group, group).is_err()
-        || set_thread_res_uid(user, user, user).is_err()
-    {
-        return FAILED;
+    if set_thread_groups(&groups).is_err() {
+        return SETGROUPS_REFUSED;
+    }
+    if set_thread_res_gid(group, group, group).is_err() {
+        return SETGID_REFUSED;
+    }
+    if set_thread_res_uid(user, user, user).is_err() {
+        return SETUID_REFUSED;
     }
     if getuid() != user || geteuid() != user || getgid() != group || getegid() != group {
         return FAILED;
     }
     if set_thread_res_uid(Uid::ROOT, Uid::ROOT, Uid::ROOT).is_ok() {
-        return FAILED;
+        return REGAINED_ROOT;
     }
     let nonblocking = i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).unwrap_or(0);
     for path in args.iter().skip(4) {

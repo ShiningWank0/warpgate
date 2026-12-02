@@ -241,7 +241,8 @@ agent's connection can only open the `sftp` subsystem.
 
 ### systemd
 
-`/etc/systemd/system/warpgate-redact.service`:
+`/etc/systemd/system/warpgate-redact.service` (the same settings as the
+Ansible role that deploys it in the HomeLab repository, `redacted_view`):
 
 ```ini
 [Unit]
@@ -249,12 +250,10 @@ Description=Publish redacted configuration views
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/warpgate-redact generate
+ExecStart=/usr/local/sbin/warpgate-redact generate --rules /etc/warpgate-redact/rules.toml
 RuntimeMaxSec=120
-# Root is needed to read the sources and to run the reader self-check,
-# which drops to the reader account (setuid/setgid/setgroups).
-User=root
-UMask=0077
+# Runs as root, systemd's default. Do not write "User=root": see below.
+UMask=0022
 NoNewPrivileges=yes
 PrivateNetwork=yes
 IPAddressDeny=any
@@ -286,10 +285,36 @@ SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID
 ```
 
-Keep `@setuid` allowed (the self-check needs `setresuid`, `setresgid` and
-`setgroups`) and do not deny `@privileged`, which contains them. If a command snapshot talks to the
-Docker socket, `RestrictAddressFamilies=AF_UNIX` already allows it; add the
-socket's directory to `ReadWritePaths=` and run `systemd-analyze security
+**Do not write `User=root`.** The service must run as root (to read the
+sources, and for the self-check), and systemd's default already is root.
+The self-check re-executes `warpgate-redact` as a child that calls
+`setgroups`, `setresgid` and `setresuid` to become the reader account, which
+needs `CAP_SETGID` and `CAP_SETUID`. With an explicit `User=` (even `root`)
+and a system call filter that permits dropping privileges, systemd
+(`src/core/exec-invoke.c`, v255 and v257: the `keep_seccomp_privileges`
+path) calls `setresuid(0, 0, 0)` and then drops `CAP_SETUID` unless it is in
+`AmbientCapabilities=`. Without `NoNewPrivileges=`, executing the binary as
+root would grant the capability again; with it, the kernel limits the new
+process to the capabilities it already had (`security/commoncap.c`,
+`LSM_UNSAFE_NO_NEW_PRIVS`). The child's `setresuid` then fails, the run
+stops, and nothing is published. With `User=` left out, systemd does not
+change the user and `CAP_SETUID` stays. This was found on Debian 13 and
+Ubuntu 24.04 in the HomeLab CI by removing one setting at a time; the
+explanation above comes from reading the systemd and kernel sources and was
+not reproduced separately. The run's log now names the refused step (for
+example `setresuid (CAP_SETUID) was refused`).
+
+**`UMask=` does not change what is published.** `warpgate-redact` sets the
+owner and mode of every published file and marker itself (`fchown`, then
+`fchmod` to 0644, or 0640 with `output.group`), and creates nothing else:
+the key, the secret list and the rules are only read. A test runs it under
+umask 077 and 000 and checks the modes. `UMask=0022` matches the deployed
+unit; a stricter umask is fine too.
+
+Keep `@setuid` allowed and do not deny `@privileged`, which contains these
+system calls. If a command snapshot talks to the Docker socket,
+`RestrictAddressFamilies=AF_UNIX` already allows it; add the socket's
+directory to `ReadWritePaths=` and run `systemd-analyze security
 warpgate-redact` to review the result.
 
 `/etc/systemd/system/warpgate-redact.timer`:
