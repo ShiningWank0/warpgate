@@ -218,6 +218,7 @@ pub(crate) mod tests {
             group_id: None,
             ticket_max_duration_seconds: None,
             ticket_requests_disabled: false,
+            ticket_requests_role_holders_only: false,
             ticket_require_approval: false,
             require_approval: false,
             ticket_max_uses: None,

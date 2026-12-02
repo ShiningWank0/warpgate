@@ -1,4 +1,4 @@
-//! Reports filed by agent accounts. See `fork_00001_agent_accounts` for the
+//! Reports filed by agent accounts. See `mfork00002_agent_accounts` for the
 //! naming of fork migrations.
 
 use sea_orm_migration::prelude::*;

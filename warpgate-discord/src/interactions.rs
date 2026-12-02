@@ -97,9 +97,10 @@ pub async fn chat_request(
             .as_ref()
             .is_some_and(|t| s.chat_targets.contains(&t.name)),
         permanent: request.permanent,
-        // Targets limited to role holders do not exist in this branch yet; when
-        // they arrive (`ticket_requests_role_holders_only`), read the flag here.
-        role_holders_only: false,
+        // A missing target counts as limited, which refuses
+        role_holders_only: target
+            .as_ref()
+            .is_none_or(|t| t.ticket_requests_role_holders_only),
         duration_seconds: request
             .requested_duration_seconds
             .and_then(duration_for_policy),

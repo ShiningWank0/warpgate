@@ -27,6 +27,9 @@ pub struct TargetSpec {
     pub ticket_max_duration_seconds: Option<i64>,
     #[serde(default)]
     pub ticket_requests_disabled: bool,
+    /// Only users holding one of `roles` may see or request the target
+    #[serde(default)]
+    pub ticket_requests_role_holders_only: bool,
     #[serde(default)]
     pub ticket_require_approval: bool,
     #[serde(default)]
@@ -56,6 +59,7 @@ impl TargetSpec {
             rate_limit_bytes_per_second,
             ticket_max_duration_seconds,
             ticket_requests_disabled,
+            ticket_requests_role_holders_only,
             ticket_require_approval,
             require_approval,
             ticket_max_uses,
@@ -69,6 +73,7 @@ impl TargetSpec {
             group_id,
             ticket_max_duration_seconds: *ticket_max_duration_seconds,
             ticket_requests_disabled: *ticket_requests_disabled,
+            ticket_requests_role_holders_only: *ticket_requests_role_holders_only,
             ticket_require_approval: *ticket_require_approval,
             require_approval: *require_approval,
             ticket_max_uses: *ticket_max_uses,

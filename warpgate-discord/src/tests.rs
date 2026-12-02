@@ -259,6 +259,10 @@ async fn link(db: &DatabaseConnection, discord: &str, user_id: UserId) {
 }
 
 async fn target(db: &DatabaseConnection, name: &str) -> TargetId {
+    target_with(db, name, false).await
+}
+
+async fn target_with(db: &DatabaseConnection, name: &str, role_holders_only: bool) -> TargetId {
     let id = TargetId(Uuid::new_v4());
     Target::ActiveModel {
         id: Set(id),
@@ -274,6 +278,7 @@ async fn target(db: &DatabaseConnection, name: &str) -> TargetId {
         ticket_max_uses: Set(None),
         require_approval: Set(false),
         provider: Set(None),
+        ticket_requests_role_holders_only: Set(role_holders_only),
     }
     .insert(db)
     .await
@@ -316,7 +321,7 @@ fn settings() -> Settings {
         periodic_checks_channel: None,
         vulnerabilities_channel: None,
         work_logs_channel: None,
-        chat_targets: HashSet::from(["db-replica".to_string()]),
+        chat_targets: HashSet::from(["db-replica".to_string(), "db-limited".to_string()]),
         chat_max_duration_seconds: 3600,
         alert_events: HashSet::new(),
         record_thread_comments: true,
@@ -375,6 +380,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     let agent = user(&db, "agent-ci", true).await;
     let listed = target(&db, "db-replica").await;
     let unlisted = target(&db, "prod-db").await;
+    let limited = target_with(&db, "db-limited", true).await;
 
     // Positions start now: nothing from before is posted
     notify::scan(&bot).await.unwrap();
@@ -382,6 +388,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     let too_long = request(&db, agent, listed, 7200, false).await;
     let elsewhere = request(&db, agent, unlisted, 600, false).await;
     let own = request(&db, human, listed, 600, false).await;
+    let holders_only = request(&db, agent, limited, 600, false).await;
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
 
@@ -392,7 +399,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
         .map(|(_, _, b)| b.clone())
         .collect();
-    assert_eq!(posted.len(), 4);
+    assert_eq!(posted.len(), 5);
     for body in &posted {
         assert_eq!(body["allowed_mentions"], json!({"parse": []}));
         let content = body["content"].as_str().unwrap();
@@ -409,6 +416,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     for (id, reason) in [
         (too_long, "over the chat approval limit"),
         (elsewhere, "not enabled for chat approval"),
+        (holders_only, "limited to role holders"),
     ] {
         let body = posted
             .iter()
@@ -418,18 +426,18 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         assert!(body["content"].as_str().unwrap().contains(reason));
     }
     // A thread under each request, and a record of what was posted
-    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 4);
+    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 5);
     let threads = calls
         .lock()
         .await
         .iter()
         .filter(|(_, p, _)| p.ends_with("/threads"))
         .count();
-    assert_eq!(threads, 4);
+    assert_eq!(threads, 5);
     // Posting again does nothing
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
-    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 4);
+    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 5);
 
     let (gateway_url, identify, events) = mock_gateway().await;
     crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
@@ -477,6 +485,15 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .await
         .unwrap();
     assert!(followup_text(&calls, "9004").await.contains("not enabled"));
+    events
+        .send(press("9007", APPROVER, "approve", holders_only))
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls, "9007")
+            .await
+            .contains("limited to role holders")
+    );
 
     // Two presses at once decide the request once
     events
@@ -511,9 +528,9 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(_, p, _)| p.ends_with("/callback"))
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(callbacks.len(), 6);
+    assert_eq!(callbacks.len(), 7);
     assert!(callbacks.iter().all(|(_, _, b)| b["type"] == 6));
-    for id in [too_long, elsewhere, own] {
+    for id in [too_long, elsewhere, own, holders_only] {
         let r = TicketRequest::Entity::find_by_id(id)
             .one(&db)
             .await

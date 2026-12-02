@@ -26,9 +26,13 @@ sysroot=$(rustup run "$toolchain" rustc --print sysroot)
 export PATH="$bundle/bin:$PATH"
 export LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-harnesses=(ticket_redemption ssh_session_deadline agent_policy chat_approval)
+harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests agent_policy chat_approval)
+# The redaction view's harness files: each harness in them runs on its own.
+redact_files=(redact_path redact_types redact_tree)
 sources=(
     warpgate-common/src/ticket_policy.rs
+    warpgate-common/src/ssh_channel_policy.rs
+    warpgate-common/src/ticket_request_policy.rs
     warpgate-common/src/agent_policy.rs
     warpgate-common/src/chat_approval_policy.rs
     warpgate-protocol-ssh/src/server/session_deadline.rs
@@ -38,53 +42,115 @@ sources=(
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
-    cp --parents -- "${sources[@]}" security/kani/mutations.tsv "$work_dir/src"
+    cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
 )
 
-# Every harness is small, so a blow-up fails fast instead of exhausting the
-# machine: an explicit unwind bound, a wall-clock limit per harness file and a
-# cap on the address space of the driver, the compiler and CBMC (in KiB).
-# Raise none of them to make a proof pass.
+# Every harness is small: loops run at most a handful of times and the
+# solver finishes in seconds to a few minutes. The limits make a blow-up fail
+# fast instead of exhausting the machine: an explicit unwind bound, a
+# wall-clock limit per run and a cap on the address space of the driver, the
+# compiler and CBMC (in KiB; the hosted runner has 16 GB). Raise none of them
+# to make a proof pass. Every redaction harness also sets its own unwind
+# bound; theirs is only the default for a loop left without one.
 unwind=16
-time_limit=10m
-memory_limit_kib=$((12 * 1024 * 1024))
+redact_unwind=8
+time_limit=5m
+memory_limit_kib=$((10 * 1024 * 1024))
+# Worst case for the job (the workflow's limit must stay above it):
+# 6 harness files + 34 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 265 min.
+limit_for() {
+    case "$1" in
+        version_alphabet_and_length) echo 10m ;;
+        *) echo "$time_limit" ;;
+    esac
+}
 
+# kani FILE LIMIT UNWIND [ARGS...]
 kani() {
+    local file=$1 limit=$2 bound=$3
+    shift 3
     (
         ulimit -v "$memory_limit_kib"
-        RUSTUP_TOOLCHAIN="$toolchain" timeout --kill-after=30s "$time_limit" \
-            "$bundle/bin/kani-driver" "security/kani/$1.rs" \
-            --default-unwind "$unwind" --output-format terse "${@:2}"
+        RUSTUP_TOOLCHAIN="$toolchain" exec timeout --kill-after=30s "$limit" \
+            "$bundle/bin/kani-driver" "security/kani/$file.rs" \
+            --default-unwind "$bound" --output-format terse "$@"
     )
 }
 
-# A harness passes only if every property holds and every `kani::cover!` is
-# reachable: an unreachable cover means the harness never sees that case.
-status=0
-cd "$work_dir/src"
-for harness in "${harnesses[@]}"; do
-    printf '\nVerifying %s\n' "$harness"
-    log="$work_dir/$harness.log"
-    if ! kani "$harness" -Z concrete-playback --concrete-playback print 2>&1 | tee "$log"; then
+# Records a failure for LABEL when the run timed out, hit the memory cap,
+# failed a property, or left a `kani::cover!` unsatisfied or unreachable
+# (such a harness never sees that case).
+judge() {
+    local label=$1 rc=$2 log=$3
+    if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+        printf 'TIMEOUT: %s\n' "$label" >&2
+        status=1
+    elif [[ $rc -ne 0 ]]; then
+        if grep -qiE 'bad_alloc|out of memory|cannot allocate memory|memory allocation of' "$log" ||
+            { grep -qE '\*\* 0 of [0-9]+ failed' "$log" && ! grep -qE 'cover properties satisfied' "$log"; }; then
+            # Terse output hides CBMC's own message when it stops.
+            printf 'STOPPED, likely at the %s KiB memory limit: %s\n' "$memory_limit_kib" "$label" >&2
+        fi
         status=1
     fi
     covers=$(grep -E 'cover properties satisfied' "$log" || true)
     if [[ -n "$covers" ]] && ! awk '{ if ($2 != $4) bad = 1 } END { exit bad }' <<<"$covers"; then
-        printf 'Unsatisfied cover in %s\n' "$harness" >&2
+        printf 'Unsatisfied cover in %s\n' "$label" >&2
         status=1
     fi
     if grep -q 'UNSATISFIABLE' "$log"; then
-        printf 'Unreachable cover in %s\n' "$harness" >&2
+        printf 'Unreachable cover in %s\n' "$label" >&2
         status=1
     fi
+}
+
+harnesses_of() {
+    awk '/#\[kani::proof\]/ { proof = 1; next } proof && /^fn / { sub(/^fn /, ""); sub(/\(.*/, ""); print; proof = 0 }' \
+        "security/kani/$1.rs"
+}
+
+status=0
+cd "$work_dir/src"
+
+# KANI_FILES (and optionally KANI_HARNESS) select redaction harnesses only;
+# the redaction mutation workflow uses them and skips everything else.
+if [[ -n "${KANI_FILES:-}" ]]; then
+    harnesses=()
+    redact_files=($KANI_FILES)
+fi
+
+for harness in "${harnesses[@]}"; do
+    printf '\nVerifying %s\n' "$harness"
+    log="$work_dir/$harness.log"
+    rc=0
+    kani "$harness" "$time_limit" "$unwind" -Z concrete-playback --concrete-playback print 2>&1 | tee "$log" ||
+        rc=${PIPESTATUS[0]}
+    judge "$harness" "$rc" "$log"
 done
+
+for file in "${redact_files[@]}"; do
+    for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
+        printf '\nVerifying %s::%s\n' "$file" "$harness"
+        log="$work_dir/$file.$harness.log"
+        rc=0
+        SECONDS=0
+        kani "$file" "$(limit_for "$harness")" "$redact_unwind" --harness "$harness" \
+            -Z concrete-playback --concrete-playback print 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+        printf 'Time %s::%s %ss\n' "$file" "$harness" "$SECONDS"
+        judge "$file::$harness" "$rc" "$log"
+    done
+done
+
+[[ -n "${KANI_FILES:-}" ]] && exit "$status"
 
 # Each line of mutations.tsv breaks one decision by one line. The matching
 # harness must then fail, which shows it is not vacuous. Mutants are applied
-# to a scratch copy only.
+# to a scratch copy only. (The redaction view's mutants run in the
+# "Redaction proof mutants" workflow, one job each.)
 while IFS=$'\t' read -r harness file from to; do
     [[ -z "$harness" || "$harness" == \#* ]] && continue
     rm -rf "$work_dir/mutant"
@@ -102,7 +168,7 @@ PY
         continue
     fi
     printf '\nMutant of %s: %s -> %s\n' "$harness" "$from" "$to"
-    (cd "$work_dir/mutant" && kani "$harness" >"$work_dir/mutant.log" 2>&1) || true
+    (cd "$work_dir/mutant" && kani "$harness" "$time_limit" "$unwind" >"$work_dir/mutant.log" 2>&1) || true
     # Only a failed property counts: a mutant that does not compile proves nothing
     if grep -q 'VERIFICATION:- FAILED' "$work_dir/mutant.log"; then
         printf 'detected\n'

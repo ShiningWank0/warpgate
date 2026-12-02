@@ -1,7 +1,7 @@
 //! The Discord integration: linked Discord accounts, the notification outbox,
 //! posted messages and their threads, comments recorded from those threads,
-//! and the scan positions. See `fork_00001_agent_accounts` for the naming of
-//! fork migrations.
+//! and the scan positions. See `mfork00002_agent_accounts` for the naming
+//! of fork migrations.
 
 use sea_orm_migration::prelude::*;
 
