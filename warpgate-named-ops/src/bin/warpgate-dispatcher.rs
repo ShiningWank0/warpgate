@@ -20,24 +20,35 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use warpgate_named_ops::types::ParamType;
-use warpgate_named_ops::{Allowed, Catalog, Invocation, decide};
+use warpgate_named_ops::{Allowed, Catalog, Invocation, Refusal, decide};
 
 const CATALOG_PATH: &str = "/etc/warpgate-dispatcher/catalog";
 const ALLOW_CHANGE_PATH: &str = "/etc/warpgate-dispatcher/allow-change";
 const SELF_PATH: &str = "/usr/local/libexec/warpgate-dispatcher";
 const SUDO_PATH: &str = "/usr/bin/sudo";
 const PASSWD_PATH: &str = "/etc/passwd";
+const DPKG_STATUS_PATH: &str = "/var/lib/dpkg/status";
+/// Used to stop the program's whole process group; the first that exists
+const KILL_PATHS: [&str; 2] = ["/bin/kill", "/usr/bin/kill"];
 
 const EXIT_TIMEOUT: u8 = 124;
 const EXIT_OUTPUT_LIMIT: u8 = 125;
 const EXIT_REFUSED: u8 = 126;
 const EXIT_INTERNAL: u8 = 70;
+
+/// How long the output pipes may stay open after the program ended or was
+/// stopped. Processes it left behind can hold them; the dispatcher does not
+/// wait for those
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+/// Longest request text written to the log
+const LOGGED_REQUEST_LEN: usize = 512;
 
 /// The only environment a program sees
 const ENVIRONMENT: [(&str, &str); 8] = [
@@ -58,17 +69,71 @@ enum Stage {
     Second(Vec<String>),
 }
 
+/// What every log line of one run carries, so a direct attempt against the
+/// target can be investigated from the target's log alone
+struct Context {
+    stage: &'static str,
+    /// `SSH_CONNECTION` as sshd sets it; absent in the second stage, which
+    /// sudo starts with a clean environment
+    source: String,
+    /// The operation name, once the request parsed far enough to have one
+    operation: Option<String>,
+    /// The request, bounded and with every byte outside printable ASCII
+    /// escaped
+    request: String,
+}
+
+impl Context {
+    fn line(&self, outcome: &str) -> String {
+        format!(
+            "stage={} source={:?} operation={} request={:?} {outcome}",
+            self.stage,
+            self.source,
+            self.operation.as_deref().unwrap_or("-"),
+            self.request,
+        )
+    }
+}
+
+/// A bounded, printable form of untrusted bytes
+fn sanitized(bytes: &[u8]) -> String {
+    let shown = bytes.get(..LOGGED_REQUEST_LEN).unwrap_or(bytes);
+    let mut text = shown.escape_ascii().to_string();
+    if bytes.len() > LOGGED_REQUEST_LEN {
+        text.push_str("...");
+    }
+    text
+}
+
 fn main() -> ExitCode {
-    let stage = match parse_command_line(std::env::args().skip(1)) {
-        Ok(stage) => stage,
-        Err(message) => return refuse(&message),
+    let stage = parse_command_line(std::env::args().skip(1));
+    let mut context = Context {
+        stage: match stage {
+            Ok(Stage::Second(_)) => "2",
+            _ => "1",
+        },
+        source: sanitized(
+            std::env::var_os("SSH_CONNECTION")
+                .unwrap_or_default()
+                .as_encoded_bytes(),
+        ),
+        operation: None,
+        request: String::new(),
     };
-    match run(stage) {
+    let outcome = match stage {
+        Ok(stage) => run(stage, &mut context),
+        Err(message) => Err(Failure::Refused(message)),
+    };
+    match outcome {
         Ok(code) => code,
-        Err(Failure::Refused(message)) => refuse(&message),
+        Err(Failure::Refused(reason)) => {
+            let _ = writeln!(io::stderr(), "warpgate-dispatcher: refused: {reason}");
+            log(&context.line(&format!("refused: {reason}")));
+            ExitCode::from(EXIT_REFUSED)
+        }
         Err(Failure::Internal(message)) => {
-            let _ = writeln!(io::stderr(), "warpgate-dispatcher: {message}");
-            log(&format!("error: {message}"));
+            let _ = writeln!(io::stderr(), "warpgate-dispatcher: error: {message}");
+            log(&context.line(&format!("error: {message}")));
             ExitCode::from(EXIT_INTERNAL)
         }
     }
@@ -86,11 +151,30 @@ fn parse_command_line(mut args: impl Iterator<Item = String>) -> Result<Stage, S
 }
 
 enum Failure {
+    /// The reason, without a "refused" prefix
     Refused(String),
     Internal(String),
 }
 
-fn run(stage: Stage) -> Result<ExitCode, Failure> {
+fn refusal_reason(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::InvalidValue(param) => format!("invalid_value ({param})"),
+        _ => refusal.reason().to_owned(),
+    }
+}
+
+fn run(stage: Stage, context: &mut Context) -> Result<ExitCode, Failure> {
+    let request = match &stage {
+        Stage::First => std::env::var_os("SSH_ORIGINAL_COMMAND")
+            .ok_or_else(|| Failure::Refused("interactive sessions are not allowed".into()))?
+            .into_encoded_bytes(),
+        Stage::Second(tokens) => tokens.join(" ").into_bytes(),
+    };
+    context.request = sanitized(&request);
+    context.operation = warpgate_named_ops::request::parse(&request)
+        .ok()
+        .map(|parsed| parsed.operation.to_owned());
+
     let catalog_text = read_trusted(Path::new(CATALOG_PATH)).map_err(Failure::Internal)?;
     let catalog = Catalog::parse(&catalog_text).map_err(|e| Failure::Internal(e.to_string()))?;
     let granted = match read_trusted(Path::new(ALLOW_CHANGE_PATH)) {
@@ -103,21 +187,18 @@ fn run(stage: Stage) -> Result<ExitCode, Failure> {
         granted: &granted,
     };
 
-    let request = match &stage {
-        Stage::First => std::env::var_os("SSH_ORIGINAL_COMMAND")
-            .ok_or_else(|| Failure::Refused("interactive sessions are not allowed".into()))?
-            .into_encoded_bytes(),
-        Stage::Second(tokens) => tokens.join(" ").into_bytes(),
-    };
     let invocation = decide(&catalog, &request, &allowed)
-        .map_err(|refusal| Failure::Refused(refusal.to_string()))?;
+        .map_err(|refusal| Failure::Refused(refusal_reason(&refusal)))?;
     check_paths(&invocation)?;
+    check_packages(&invocation)?;
 
     let passwd = std::fs::read_to_string(PASSWD_PATH)
         .map_err(|e| Failure::Internal(format!("cannot read {PASSWD_PATH}: {e}")))?;
-    let current_uid = std::fs::metadata("/proc/self")
-        .map_err(|e| Failure::Internal(format!("cannot read /proc/self: {e}")))?
-        .uid();
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| Failure::Internal(format!("cannot read /proc/self/status: {e}")))?;
+    let current_uid = effective_uid(&status).ok_or_else(|| {
+        Failure::Internal("cannot find the effective user id in /proc/self/status".into())
+    })?;
     let run_as_uid = uid_of(&passwd, &invocation.operation.run_as).ok_or_else(|| {
         Failure::Internal(format!(
             "account {} does not exist",
@@ -126,14 +207,18 @@ fn run(stage: Stage) -> Result<ExitCode, Failure> {
     })?;
 
     if current_uid == run_as_uid {
-        log(&format!("start: {}", invocation.canonical()));
-        return execute(&invocation);
+        log(&context.line(&format!("start: {}", invocation.canonical())));
+        return execute(&invocation, context);
     }
     if matches!(stage, Stage::Second(_)) {
         // The sudo rule switched to some other account than the operation's
         return Err(Failure::Refused("wrong account for this operation".into()));
     }
     let canonical = invocation.canonical();
+    log(&context.line(&format!(
+        "switch to {}: {canonical}",
+        invocation.operation.run_as
+    )));
     let error = Command::new(SUDO_PATH)
         .arg("-n")
         .arg("-u")
@@ -149,6 +234,16 @@ fn run(stage: Stage) -> Result<ExitCode, Failure> {
     Err(Failure::Internal(format!(
         "cannot run {SUDO_PATH}: {error}"
     )))
+}
+
+/// The effective user id: the second field of the `Uid:` line in
+/// `/proc/self/status` (real, effective, saved, filesystem)
+fn effective_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|ids| ids.split_whitespace().nth(1))
+        .and_then(|id| id.parse().ok())
 }
 
 /// A file only root can have written: owned by root, not writable by group
@@ -201,18 +296,58 @@ fn check_paths(invocation: &Invocation<'_>) -> Result<(), Failure> {
         .zip(&invocation.arguments)
     {
         if matches!(param.kind, ParamType::Path(_)) {
-            let resolved = std::fs::canonicalize(value).map_err(|_| {
-                Failure::Refused(format!("refused: invalid_value ({})", param.name))
-            })?;
+            let resolved = std::fs::canonicalize(value)
+                .map_err(|_| Failure::Refused(format!("invalid_value ({})", param.name)))?;
             if resolved.as_os_str() != value.as_str() {
-                return Err(Failure::Refused(format!(
-                    "refused: invalid_value ({})",
-                    param.name
-                )));
+                return Err(Failure::Refused(format!("invalid_value ({})", param.name)));
             }
         }
     }
     Ok(())
+}
+
+/// A package argument must name a package installed on this host, exactly.
+/// apt reads a name it cannot find as a pattern when it contains `.`, so a
+/// name that exists is what keeps it to one package
+fn check_packages(invocation: &Invocation<'_>) -> Result<(), Failure> {
+    let packages: Vec<(&str, &str)> = invocation
+        .operation
+        .params
+        .iter()
+        .zip(&invocation.arguments)
+        .filter(|(param, _)| matches!(param.kind, ParamType::Package))
+        .map(|(param, (_, value))| (param.name.as_str(), value.as_str()))
+        .collect();
+    if packages.is_empty() {
+        return Ok(());
+    }
+    let status = std::fs::read_to_string(DPKG_STATUS_PATH)
+        .map_err(|e| Failure::Internal(format!("cannot read {DPKG_STATUS_PATH}: {e}")))?;
+    for (param, value) in packages {
+        if !is_installed(&status, value) {
+            return Err(Failure::Refused(format!(
+                "invalid_value ({param}): not an installed package"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the dpkg status database has a stanza for exactly this package
+/// with the state "installed"
+fn is_installed(status: &str, package: &str) -> bool {
+    status.split("\n\n").any(|stanza| {
+        let mut name = None;
+        let mut state = None;
+        for line in stanza.lines() {
+            if let Some(value) = line.strip_prefix("Package: ") {
+                name = Some(value);
+            } else if let Some(value) = line.strip_prefix("Status: ") {
+                state = Some(value);
+            }
+        }
+        name == Some(package) && state.is_some_and(|s| s.ends_with(" installed"))
+    })
 }
 
 fn uid_of(passwd: &str, account: &str) -> Option<u32> {
@@ -224,7 +359,7 @@ fn uid_of(passwd: &str, account: &str) -> Option<u32> {
     })
 }
 
-fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
+fn execute(invocation: &Invocation<'_>, context: &Context) -> Result<ExitCode, Failure> {
     let operation = invocation.operation;
     let program = Path::new(&operation.program);
     let metadata = std::fs::metadata(program)
@@ -236,11 +371,13 @@ fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
         )));
     }
 
+    // Its own process group, so everything it starts can be stopped with it
     let mut child = Command::new(program)
         .args(&invocation.argv)
         .env_clear()
         .envs(ENVIRONMENT)
         .current_dir("/")
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -249,7 +386,7 @@ fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
 
     let budget = Arc::new(AtomicU64::new(operation.max_output_bytes));
     let exceeded = Arc::new(AtomicBool::new(false));
-    let copiers = [
+    let copiers: Vec<JoinHandle<()>> = [
         child.stdout.take().map(|out| {
             let (budget, exceeded) = (budget.clone(), exceeded.clone());
             std::thread::spawn(move || copy_limited(out, io::stdout(), &budget, &exceeded))
@@ -258,39 +395,20 @@ fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
             let (budget, exceeded) = (budget.clone(), exceeded.clone());
             std::thread::spawn(move || copy_limited(err, io::stderr(), &budget, &exceeded))
         }),
-    ];
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
     let deadline = Instant::now() + Duration::from_secs(operation.timeout_seconds);
-    let mut stopped = None;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(e) => return Err(Failure::Internal(format!("cannot wait: {e}"))),
-        }
-        if stopped.is_none() {
-            if exceeded.load(Ordering::SeqCst) {
-                stopped = Some(EXIT_OUTPUT_LIMIT);
-            } else if Instant::now() >= deadline {
-                stopped = Some(EXIT_TIMEOUT);
-            }
-            if stopped.is_some() {
-                let _ = child.kill();
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    for copier in copiers.into_iter().flatten() {
-        let _ = copier.join();
-    }
-    // The program may end on its own once its output is cut (SIGPIPE) before
-    // the loop above notices; the limit is still the reason it stopped
-    if stopped.is_none() && exceeded.load(Ordering::SeqCst) {
-        stopped = Some(EXIT_OUTPUT_LIMIT);
-    }
-
-    let code = match stopped {
-        Some(code) => {
+    let outcome = supervise(&mut child, &copiers, &exceeded, deadline)?;
+    let code = match outcome {
+        Outcome::Exited(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => u8::try_from(code).unwrap_or(EXIT_INTERNAL),
+            (None, Some(signal)) => u8::try_from(128 + signal).unwrap_or(EXIT_INTERNAL),
+            (None, None) => EXIT_INTERNAL,
+        },
+        Outcome::Stopped(code) => {
             let reason = if code == EXIT_TIMEOUT {
                 "time limit reached"
             } else {
@@ -299,14 +417,79 @@ fn execute(invocation: &Invocation<'_>) -> Result<ExitCode, Failure> {
             let _ = writeln!(io::stderr(), "\nwarpgate-dispatcher: {reason}");
             code
         }
-        None => match (status.code(), status.signal()) {
-            (Some(code), _) => u8::try_from(code).unwrap_or(EXIT_INTERNAL),
-            (None, Some(signal)) => u8::try_from(128 + signal).unwrap_or(EXIT_INTERNAL),
-            (None, None) => EXIT_INTERNAL,
-        },
     };
-    log(&format!("exit {code}: {}", invocation.canonical()));
+    log(&context.line(&format!("exit {code}: {}", invocation.canonical())));
     Ok(ExitCode::from(code))
+}
+
+enum Outcome {
+    Exited(std::process::ExitStatus),
+    Stopped(u8),
+}
+
+/// Waits for the program and its output, within the deadline. Past the
+/// deadline, or when the output limit is reached, the whole process group is
+/// killed; the dispatcher then waits for the pipes at most `PIPE_GRACE`, so
+/// it returns within the time limit plus a few seconds even when something
+/// the program started keeps them open
+fn supervise(
+    child: &mut Child,
+    copiers: &[JoinHandle<()>],
+    exceeded: &AtomicBool,
+    deadline: Instant,
+) -> Result<Outcome, Failure> {
+    let group = child.id();
+    let mut exited = None;
+    let stopped = loop {
+        if exited.is_none() {
+            exited = child
+                .try_wait()
+                .map_err(|e| Failure::Internal(format!("cannot wait: {e}")))?;
+        }
+        if exceeded.load(Ordering::SeqCst) {
+            break Some(EXIT_OUTPUT_LIMIT);
+        }
+        if exited.is_some() && copiers.iter().all(JoinHandle::is_finished) {
+            break None;
+        }
+        if Instant::now() >= deadline {
+            break Some(EXIT_TIMEOUT);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    if let Some(code) = stopped {
+        kill_group(group);
+        let _ = child.kill();
+        let _ = child.wait();
+        let grace = Instant::now() + PIPE_GRACE;
+        while !copiers.iter().all(JoinHandle::is_finished) && Instant::now() < grace {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        return Ok(Outcome::Stopped(code));
+    }
+    // The pipes are closed, so nothing the program started is still writing.
+    // Anything left in its group is stopped all the same
+    kill_group(group);
+    exited
+        .map(Outcome::Exited)
+        .ok_or_else(|| Failure::Internal("the program ended without a status".into()))
+}
+
+/// SIGKILL to the process group, through the system's `kill` program: the
+/// standard library cannot signal a group, and this crate has no unsafe code
+fn kill_group(group: u32) {
+    if let Some(kill) = KILL_PATHS.iter().find(|path| Path::new(path).exists()) {
+        let _ = Command::new(kill)
+            .arg("-KILL")
+            .arg("--")
+            .arg(format!("-{group}"))
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 fn copy_limited(
@@ -322,12 +505,7 @@ fn copy_limited(
             Ok(read) => read,
         };
         let wanted = read as u64;
-        let granted = budget
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                Some(left.saturating_sub(wanted))
-            })
-            .unwrap_or(0)
-            .min(wanted);
+        let granted = take_budget(budget, wanted);
         let chunk = buffer.get(..granted as usize).unwrap_or_default();
         if to.write_all(chunk).and_then(|()| to.flush()).is_err() {
             return;
@@ -339,14 +517,23 @@ fn copy_limited(
     }
 }
 
-fn refuse(message: &str) -> ExitCode {
-    let _ = writeln!(io::stderr(), "warpgate-dispatcher: {message}");
-    log(&format!("refused: {message}"));
-    ExitCode::from(EXIT_REFUSED)
+/// Takes up to `wanted` bytes from the shared budget; returns how many.
+/// A plain compare-and-swap loop, so it builds on any stable toolchain
+fn take_budget(budget: &AtomicU64, wanted: u64) -> u64 {
+    let mut left = budget.load(Ordering::SeqCst);
+    loop {
+        let granted = left.min(wanted);
+        match budget.compare_exchange(left, left - granted, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return granted,
+            Err(current) => left = current,
+        }
+    }
 }
 
-/// Best effort: one line to the local syslog socket. The text is either
-/// fixed or a canonical request, which is printable ASCII only.
+/// Best effort: one line to the local syslog socket. When the socket is
+/// missing or full, the line is lost and the operation still runs. Every
+/// field of the line is fixed text, a canonical request (printable ASCII)
+/// or a sanitized string
 fn log(message: &str) {
     if let Ok(socket) = UnixDatagram::unbound() {
         // facility auth (4), severity notice (5)
@@ -388,11 +575,42 @@ mod tests {
     }
 
     #[test]
-    fn allow_change_file() {
-        assert_eq!(
-            parse_allow_change("# comment\nrestart-unit\n\n  upgrade-package # why\n"),
-            ["restart-unit", "upgrade-package"]
-        );
+    fn the_effective_uid_is_the_second_field() {
+        let status =
+            "Name:\tx\nUmask:\t0022\nUid:\t1000\t998\t998\t998\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(effective_uid(status), Some(998));
+        assert_eq!(effective_uid("Name:\tx\n"), None);
+        assert_eq!(effective_uid("Uid:\t1000\n"), None);
+    }
+
+    #[test]
+    fn installed_packages() {
+        let status = "Package: openssh-server\nStatus: install ok installed\nVersion: 1\n\n\
+                      Package: removed-one\nStatus: deinstall ok config-files\n\n\
+                      Package: python3.11\nStatus: install ok installed\n";
+        assert!(is_installed(status, "openssh-server"));
+        assert!(is_installed(status, "python3.11"));
+        assert!(!is_installed(status, "removed-one"));
+        assert!(!is_installed(status, "openssh"));
+        assert!(!is_installed(status, "python3"));
+    }
+
+    #[test]
+    fn log_fields_are_bounded_and_printable() {
+        assert_eq!(sanitized(b"a b\n\0\x1b[31m"), "a b\\n\\x00\\x1b[31m");
+        let long = sanitized(&[b'x'; 2000]);
+        assert_eq!(long.len(), LOGGED_REQUEST_LEN + 3);
+        let context = Context {
+            stage: "1",
+            source: sanitized(b"192.0.2.1 50000 192.0.2.2 22"),
+            operation: Some("unit-status".into()),
+            request: sanitized(b"unit-status unit=x;id"),
+        };
+        let line = context.line("refused: invalid_value (unit)");
+        assert!(line.contains("operation=unit-status"));
+        assert!(line.contains("source=\"192.0.2.1 50000 192.0.2.2 22\""));
+        assert_eq!(line.matches("refused").count(), 1);
+        assert!(line.bytes().all(|b| b.is_ascii_graphic() || b == b' '));
     }
 
     #[test]
@@ -410,5 +628,36 @@ mod tests {
         copy_limited(&[b'x'; 100][..], &mut out, &budget, &exceeded);
         assert_eq!(out.len(), 100);
         assert!(!exceeded.load(Ordering::SeqCst));
+    }
+
+    /// A program that leaves a process behind holding its output must not
+    /// keep the dispatcher past the time limit plus the grace period
+    #[test]
+    fn a_left_behind_process_cannot_hold_the_dispatcher() {
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 30 & echo started")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let budget = Arc::new(AtomicU64::new(1024));
+        let exceeded = Arc::new(AtomicBool::new(false));
+        let out = child.stdout.take().unwrap();
+        let copier = {
+            let (budget, exceeded) = (budget.clone(), exceeded.clone());
+            std::thread::spawn(move || copy_limited(out, io::sink(), &budget, &exceeded))
+        };
+        let started = Instant::now();
+        let outcome = supervise(
+            &mut child,
+            &[copier],
+            &exceeded,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert!(matches!(outcome, Ok(Outcome::Stopped(EXIT_TIMEOUT))));
+        assert!(started.elapsed() < Duration::from_secs(1) + PIPE_GRACE + Duration::from_secs(2));
     }
 }

@@ -275,3 +275,47 @@ fn every_byte_value_is_classified() {
         }
     }
 }
+
+/// The review's cases: with both change operations granted, nothing outside
+/// "restart one service" and "upgrade one package" gets through
+#[test]
+fn granted_change_operations_stay_within_their_description() {
+    let catalog = sample();
+    let granted = ["restart-unit".to_owned(), "upgrade-package".to_owned()];
+    let allowed = Allowed {
+        read: true,
+        granted: &granted,
+    };
+    for request in [
+        "restart-unit unit=reboot.target",
+        "restart-unit unit=poweroff.target",
+        "restart-unit unit=rescue.target",
+        "restart-unit unit=serial-getty@ttyS0.service",
+        "restart-unit unit=getty@tty2.service",
+        "upgrade-package package=openssh-server-",
+        "upgrade-package package=sudo-",
+        "upgrade-package package=sudo+",
+        "upgrade-package package=openssh.",
+    ] {
+        assert!(
+            matches!(
+                decide(&catalog, request.as_bytes(), &allowed),
+                Err(Refusal::InvalidValue(_))
+            ),
+            "{request}"
+        );
+    }
+    let restart = decide(&catalog, b"restart-unit unit=nginx.service", &allowed).unwrap();
+    assert_eq!(
+        restart.argv,
+        ["try-restart", "--no-block", "--", "nginx.service"]
+    );
+    assert!(
+        decide(
+            &catalog,
+            b"upgrade-package package=openssh-server",
+            &allowed
+        )
+        .is_ok()
+    );
+}
