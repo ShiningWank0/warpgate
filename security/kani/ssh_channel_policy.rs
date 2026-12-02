@@ -109,3 +109,20 @@ fn requests_accepted_before_the_policy_was_known_are_rechecked() {
         }
     }
 }
+
+/// docs/named-operations.md「カタログを設定したターゲットでは、チャネルポリシーが
+/// exec だけを許すときに限って操作を実行します。」
+#[kani::proof]
+fn exec_only_means_exec_and_nothing_else() {
+    let grants = any_grants();
+    assert_eq!(grants.is_exec_only(), grants == SshChannelGrants::EXEC_ONLY);
+    if grants.is_exec_only() {
+        let kind = any_kind();
+        assert_eq!(grants.permits(kind), kind == SshChannelKind::Exec);
+    }
+    kani::cover!(grants.is_exec_only(), "an exec-only policy");
+    kani::cover!(
+        grants.exec && grants.sftp && !grants.is_exec_only(),
+        "exec with SFTP is not exec-only"
+    );
+}

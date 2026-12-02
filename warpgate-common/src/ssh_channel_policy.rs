@@ -134,6 +134,22 @@ impl SshChannelGrants {
             && self.agent_forwarding
     }
 
+    /// Command execution and nothing else: what a target with named
+    /// operations requires
+    pub const fn is_exec_only(&self) -> bool {
+        self.exec
+            && !self.shell
+            && !self.sftp
+            && !self.other_subsystems
+            && !self.pty
+            && !self.local_port_forwarding
+            && !self.remote_port_forwarding
+            && !self.local_socket_forwarding
+            && !self.remote_socket_forwarding
+            && !self.x11_forwarding
+            && !self.agent_forwarding
+    }
+
     /// The only decision the gateway makes about a channel or request kind
     pub const fn permits(&self, kind: SshChannelKind) -> bool {
         match kind {
@@ -199,6 +215,15 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn exec_only_is_recognised() {
+        assert!(SshChannelGrants::EXEC_ONLY.is_exec_only());
+        assert!(!SshChannelGrants::UNRESTRICTED.is_exec_only());
+        let mut grants = SshChannelGrants::EXEC_ONLY;
+        grants.sftp = true;
+        assert!(!grants.is_exec_only());
     }
 
     #[test]

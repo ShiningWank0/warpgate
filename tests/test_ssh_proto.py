@@ -43,6 +43,7 @@ def setup_user_and_target(
     auth=None,
     jump_host=None,
     channel_policy=None,
+    named_operations=None,
 ):
     if ssh_port is None:
         ssh_port = processes.start_ssh_server(
@@ -87,6 +88,7 @@ def setup_user_and_target(
                         ),
                         jump_host=jump_host,
                         channel_policy=channel_policy,
+                        named_operations=named_operations,
                     )
                 ),
             )

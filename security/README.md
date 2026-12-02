@@ -24,6 +24,7 @@
 | Kani | 名前付きの操作: 変更の操作は名前で許可されたときだけ実行でき、読み取りの許可では動かない |
 | Kani | 名前付きの操作: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
 | Kani | 名前付きの操作: カタログの各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
+| Kani | 名前付きの操作を設定したターゲットで操作を実行するのは、チャネルポリシーが exec だけを許すときに限る（「exec のみ」の判定は exec 以外をすべて拒否するポリシーと一致する） |
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
 | 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
@@ -88,6 +89,8 @@ flowchart LR
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
 | 名前付きの操作の区分と許可、引数の対応、argv の組み立て | `warpgate-named-ops/src/decision.rs` | Kani、Rust |
 | 名前付きの操作の要求の書式、引数の型、カタログの構文 | `warpgate-named-ops/src/request.rs`、`types.rs`、`catalog.rs` | Rust（全数・プロパティテスト）。文字列の処理なので Kani の範囲外 |
+| Warpgate 側の名前付きの操作の検査（抜け道の要求、exec のみでない構成、壊れたカタログ、変更の操作の許可） | `warpgate-protocol-ssh/src/server/session.rs` の `NamedGate` | Rust、e2e（`test_named_operations.py`）。判定の中身は `warpgate-named-ops` と同じ |
+| 名前付きの操作の終了の記録（受け付けた操作ごとにちょうど 1 つ、終わり方つき）と、`env` の要求の拒否 | `warpgate-protocol-ssh/src/server/named_running.rs`、`session.rs` | Rust（シグナル、終了コードなしの終了、セッションの終了）、e2e（記録の数、`env` の拒否）。証明の範囲外 |
 | dispatcher の設定ファイルの所有者、実行アカウント、時間と出力の上限 | `warpgate-named-ops/src/bin/warpgate-dispatcher.rs` | Rust、e2e。証明の範囲外 |
 | ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
 | 伏せ字ビュー: 値とキーを平文にしてよいか（許可リスト、型、辞書） | `warpgate-redact/src/core/tree.rs` の `combine_scalar`、`combine_key` と `types.rs`、`path.rs` | Kani（組み合わせ、パスの照合、型）、Rust（全数・ランダム）。下の「伏せ字ビュー」を参照 |

@@ -444,6 +444,28 @@
       ],
       "type": "object"
     },
+    "SshNamedOperations": {
+      "description": "Named operations for a target: the catalog text and the change operations\nthat may run. Read operations in the catalog may always run.",
+      "properties": {
+        "allow_change": {
+          "default": [],
+          "description": "Names of change operations that may run. Empty by default",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "catalog": {
+          "description": "The catalog, in the format of docs/named-operations.md",
+          "type": "string"
+        }
+      },
+      "required": [
+        "catalog"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
     "SshTargetCertificateAuth": {
       "properties": {
         "backend": {
@@ -885,6 +907,18 @@
             "string",
             "null"
           ]
+        },
+        "named_operations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshNamedOperations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When set, every exec request must be an operation from this catalog\n(docs/named-operations.md). Requires an exec-only channel policy;\notherwise every exec request is refused"
         },
         "port": {
           "default": 22,

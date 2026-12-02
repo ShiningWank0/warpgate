@@ -172,7 +172,7 @@ param since = duration 7d
 | `/etc/warpgate-dispatcher/` | `root:root` `0755` | 設定のディレクトリ。`/etc` も含めて root 以外が書き込めないこと（dispatcher が確認する） |
 | `/etc/warpgate-dispatcher/catalog` | `root:root` `0644` | カタログ。Warpgate に設定するものと同じ内容 |
 | `/etc/warpgate-dispatcher/allow-change` | `root:root` `0644`（無くてよい） | 実行を許す変更の操作名を 1 行に 1 つ |
-| エージェント用アカウント（例 `warpgate-agent`） | ログインシェルは `/usr/sbin/nologin` で可 | Warpgate からの SSH の接続先 |
+| エージェント用アカウント（例 `warpgate-agent`） | ログインシェルは `/bin/sh`（sshd は `ForceCommand` をこのシェル経由で起動するため、`nologin` では動かない。`ForceCommand` があるので、シェルを自由には使えない） | Warpgate からの SSH の接続先。パスワードは無効にし、Warpgate の鍵だけを `authorized_keys` に置く |
 | 実行用アカウント（例 `warpgate-observe`） | パスワードなし、シェル `/usr/sbin/nologin` | 読み取りの操作を実行する。ログを読む場合は `systemd-journal` グループ |
 | `/etc/ssh/sshd_config.d/warpgate-agent.conf` | `root:root` `0644` | 下記 |
 | `/etc/sudoers.d/warpgate-dispatcher` | `root:root` `0440`（`visudo -c` で検査） | 下記 |
@@ -189,6 +189,13 @@ Match User warpgate-agent
     PermitTunnel no
 ```
 
+環境変数: このアカウントにはクライアントの環境変数を渡しません。`AcceptEnv` は
+足し算で、`Match` の中から全体の設定を打ち消すことはできません（sshd_config(5)）。
+配布元の既定の `AcceptEnv LANG LC_*`（Debian）を全体の設定から外し、必要なら
+ほかのアカウントの `Match` の中に書いてください。Warpgate は名前付きの操作の
+ターゲットへ `env` の要求を送らず、dispatcher はプログラムに固定の環境変数だけを
+渡します。
+
 ```text
 # /etc/sudoers.d/warpgate-dispatcher
 Defaults!/usr/local/libexec/warpgate-dispatcher env_reset, !requiretty
@@ -197,6 +204,66 @@ warpgate-agent ALL=(warpgate-observe, root) NOPASSWD: /usr/local/libexec/warpgat
 
 `(warpgate-observe, root)` には、カタログの `run-as` に現れるアカウントだけを書きます。
 変更の操作を使わないターゲットでは `root` を書きません。
+
+## Warpgate 側の設定
+
+SSH ターゲットの設定 `options.named_operations` に、カタログの本文と、実行を許す
+変更の操作の名前を置きます（管理画面ではターゲットの「Named operations」、
+GitOps では次のとおり）。
+
+```yaml
+apiVersion: warpgate/v1
+kind: Target
+metadata:
+  name: web-observe
+spec:
+  roles: [agents]
+  options:
+    ssh:
+      host: target.example.internal
+      username: warpgate-agent
+      channel_policy:
+        exec: true
+      named_operations:
+        catalog: |
+          [operation uptime]
+          description = 稼働時間と負荷
+          class = read
+          run-as = warpgate-observe
+          timeout = 5
+          max-output = 4096
+          program = /usr/bin/uptime
+        allow_change: []
+```
+
+- **カタログを設定したターゲットでは、チャネルポリシーが exec だけを許すときに限って
+  操作を実行します。** それ以外のチャネルポリシー（シェル、PTY、SFTP、転送のどれかを
+  許す）では、exec の要求をすべて拒否します（理由 `channel_policy_not_exec_only`）。
+  設定を保存する時点では拒否せず、実行時に安全側に倒します。管理画面は警告を出します。
+- カタログが読み込めないときは、すべて拒否します（理由 `catalog_invalid`）。
+- 受け付けた要求は、正規化した形（引数をカタログの順に並べ直したもの）に置き換えて
+  ターゲットへ送ります。ターゲットの dispatcher が受け取るのは、Warpgate が検査した
+  文字列そのものです。
+- ターゲット選択メニューからは選べません（メニューで出した要求は、この検査を通らずに
+  ためられるため）。接続するときにターゲット名を指定します。
+- Web SSH はチャネルポリシー（シェルと PTY が必要）で開けません。
+- クライアントの `env` の要求（環境変数）はターゲットへ送らず、`SshChannelDenied1`
+  （`kind` は `env`）として記録します。ターゲットへ届くのは、正規化した要求の 1 行だけです。
+- Warpgate がチャネルを特定できない要求は受け付けません（理由 `unknown_channel`）。
+  受け付けたものには必ず終了の記録が 1 つ残るようにするためです。
+
+### 監査と記録
+
+| イベント | 内容 |
+| --- | --- |
+| `SshNamedOperationRequested1` | 受け付けた操作。`operation`、正規化した `request`、`target_name`、`user`、`session`、`channel_id` |
+| `SshNamedOperationDenied1` | 拒否。`reason`（`malformed` `too_long` `unknown_operation` `unknown_argument` `duplicate_argument` `missing_argument` `invalid_value` `not_permitted` `catalog_invalid` `channel_policy_not_exec_only` `menu_selection` `unknown_channel`）と、表示用に制御文字をエスケープした要求（512 バイトまで） |
+| `SshNamedOperationFinished1` | 終了。受け付けた操作ごとにちょうど 1 つ。`operation`、終わり方の `ended`（`exit_status` 終了コードあり、`exit_signal` シグナルで終了、`closed_without_status` 終了コードもシグナルも無くチャネルが閉じた、`session_ended` 実行中にセッションが終わった）、`exit_code`、`signal` |
+| `SshChannelDenied1`（`kind` が `env`） | 名前付きの操作のターゲットで拒否した環境変数の要求。変数名（64 バイトまで、エスケープ済み） |
+| `SshExecRequested1` | 従来どおり。正規化した要求が記録される |
+
+出力は、従来の exec の記録（セッションの録画）に残ります。出力の量は、ターゲットの
+dispatcher がカタログの `max-output` で打ち切ります。
 
 ## 見本のカタログ
 
