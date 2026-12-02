@@ -26,6 +26,9 @@ pub enum ParamType {
     Enum(Vec<String>),
     /// A systemd unit name with a known suffix, such as `nginx.service`
     Unit,
+    /// A systemd service unit, `NAME.service`, that is not a template
+    /// instance (no `@`)
+    Service,
     /// A decimal integer within an inclusive range
     Integer { min: u64, max: u64 },
     /// A normalized absolute path under one of the prefixes
@@ -43,6 +46,7 @@ impl fmt::Display for ParamType {
         match self {
             Self::Enum(values) => write!(f, "enum {}", values.join(",")),
             Self::Unit => write!(f, "unit"),
+            Self::Service => write!(f, "service"),
             Self::Integer { min, max } => write!(f, "integer {min}-{max}"),
             Self::Path(prefixes) => write!(f, "path {}", prefixes.join(",")),
             Self::Duration { max_seconds } => write!(f, "duration {max_seconds}s"),
@@ -60,6 +64,7 @@ pub fn parse_type(text: &str) -> Result<ParamType, String> {
     };
     match (name, rest) {
         ("unit", None) => Ok(ParamType::Unit),
+        ("service", None) => Ok(ParamType::Service),
         ("package", None) => Ok(ParamType::Package),
         ("container", None) => Ok(ParamType::Container),
         ("enum", Some(list)) => {
@@ -130,6 +135,7 @@ impl ParamType {
         match self {
             Self::Enum(values) => values.iter().any(|v| v == value),
             Self::Unit => is_unit(value),
+            Self::Service => is_service(value),
             Self::Integer { min, max } => {
                 parse_decimal(value).is_some_and(|n| *min <= n && n <= *max)
             }
@@ -198,13 +204,33 @@ fn is_unit(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":_.@-".contains(&b))
 }
 
-/// `[a-z0-9][a-z0-9+.-]+`, at most 128 characters (Debian policy 5.6.1)
+/// `NAME.service` with `NAME` of `[A-Za-z0-9:_.-]` (no `@`), not starting
+/// with `.` or `-`
+fn is_service(value: &str) -> bool {
+    value.strip_suffix(".service").is_some_and(|stem| {
+        !stem.is_empty()
+            && !stem.starts_with('.')
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":_.-".contains(&b))
+    })
+}
+
+/// A Debian package name (policy 5.6.1, `[a-z0-9][a-z0-9+.-]+`, at most 128
+/// characters) that also ends in a letter or digit. apt-get reads a trailing
+/// `-` as "remove", `+` as "install" (apt-get(8), install), and a name
+/// ending in `.` is no exact package name, so such names are refused; this
+/// also refuses real names that end in `+`, such as `g++`
 fn is_package(value: &str) -> bool {
     let mut bytes = value.bytes();
     value.len() >= 2
         && value.len() <= 128
         && bytes
             .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value
+            .bytes()
+            .last()
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
 }
@@ -355,6 +381,60 @@ mod tests {
             "0s", "25h", "2d", "1", "h", "1H", "-1h", "1.5h", "01h", "1h30m",
         ] {
             assert!(!t.accepts(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn services() {
+        let t = ParamType::Service;
+        for ok in ["nginx.service", "systemd-journald.service", "a.b.service"] {
+            assert!(t.accepts(ok), "{ok}");
+        }
+        for bad in [
+            "reboot.target",
+            "poweroff.target",
+            "rescue.target",
+            "nginx.socket",
+            "serial-getty@ttyS0.service",
+            "getty@.service",
+            ".service",
+            "-x.service",
+            "nginx",
+        ] {
+            assert!(!t.accepts(bad), "{bad:?}");
+        }
+        assert_eq!(parse_type("service"), Ok(ParamType::Service));
+    }
+
+    /// Every possible last byte: only a letter or digit may end a package
+    /// name, so no trailing `-`, `+` or `.` can reach apt-get
+    #[test]
+    fn a_package_name_never_ends_in_a_modifier() {
+        for last in 0..=255u8 {
+            let mut value = b"openssh-server".to_vec();
+            value.push(last);
+            let accepted = std::str::from_utf8(&value).is_ok_and(|v| ParamType::Package.accepts(v));
+            assert_eq!(
+                accepted,
+                last.is_ascii_lowercase() || last.is_ascii_digit(),
+                "{last:#x}"
+            );
+        }
+        for bad in [
+            "openssh-server-",
+            "sudo-",
+            "sudo+",
+            "g++",
+            "name.",
+            "name:amd64",
+            "name=1.0",
+            "name/stable",
+            "na*me",
+            "na?me",
+            "?installed",
+            "~nname",
+        ] {
+            assert!(!ParamType::Package.accepts(bad), "{bad:?}");
         }
     }
 

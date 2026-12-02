@@ -12,13 +12,13 @@
 # --- Read operations --------------------------------------------------
 
 [operation unit-status]
-description = State of one systemd unit, without log lines
+description = Load and run state of one systemd unit, without log lines or process command lines
 class = read
 run-as = warpgate-observe
 timeout = 10
 max-output = 65536
 program = /usr/bin/systemctl
-args = status --no-pager --lines=0 -- {unit}
+args = list-units --all --no-pager -- {unit}
 param unit = unit
 
 [operation failed-units]
@@ -115,26 +115,26 @@ max-output = 4096
 program = /usr/bin/uptime
 
 [operation containers]
-description = Running containers (docker ps). Access to the Docker socket is root-equivalent; see the document
+description = CPU, memory and I/O of running containers (docker stats), without command lines. Access to the Docker socket is root-equivalent; see the document
 class = read
 run-as = root
 timeout = 15
 max-output = 65536
 program = /usr/bin/docker
-args = ps --no-trunc
+args = stats --no-stream
 
 # --- Change operations ------------------------------------------------
 # Not runnable unless the target's configuration names them explicitly.
 
 [operation restart-unit]
-description = Restart one systemd unit
+description = Restart one running service (try-restart: a service that is not running is left alone)
 class = change
 run-as = root
 timeout = 120
 max-output = 65536
 program = /usr/bin/systemctl
-args = restart --no-block -- {unit}
-param unit = unit
+args = try-restart --no-block -- {unit}
+param unit = service
 
 [operation refresh-package-lists]
 description = Download fresh package lists (apt-get update), installing nothing
@@ -146,7 +146,7 @@ program = /usr/bin/apt-get
 args = update -q
 
 [operation upgrade-package]
-description = Upgrade one already installed package to the candidate version
+description = Upgrade one installed package to the candidate version (the dispatcher refuses names that are not installed)
 class = change
 run-as = root
 timeout = 1800
