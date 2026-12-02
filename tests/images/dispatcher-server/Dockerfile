@@ -7,10 +7,12 @@ COPY crate/ .
 RUN cargo build --release --bin warpgate-dispatcher
 
 FROM alpine:3.20
+# The agent account has no usable password ("*") but is not locked ("!"),
+# which OpenSSH would refuse even for key logins
 RUN apk add --no-cache openssh sudo \
-    && passwd -u root \
     && adduser -D -s /bin/sh warpgate-agent \
-    && passwd -u warpgate-agent \
+    && sed -i 's/^warpgate-agent:!/warpgate-agent:*/' /etc/shadow \
+    && grep -q '^warpgate-agent:\*:' /etc/shadow \
     && adduser -D -H -s /sbin/nologin warpgate-observe
 COPY --from=build /src/target/release/warpgate-dispatcher /usr/local/libexec/warpgate-dispatcher
 COPY catalog /etc/warpgate-dispatcher/catalog
