@@ -245,9 +245,9 @@ pub const fn check_report(shape: ReportShape) -> Result<(), ReportRejection> {
         Err(ReportRejection::TitleTooLong)
     } else if shape.title_has_control {
         Err(ReportRejection::TitleNotOneLine)
-    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES {
-        Err(ReportRejection::BodyTooLarge)
-    } else if shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES {
+    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES
+        || shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES
+    {
         Err(ReportRejection::BodyTooLarge)
     } else if shape.body_has_nul {
         Err(ReportRejection::BodyHasNul)
