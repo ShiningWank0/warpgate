@@ -22,8 +22,8 @@ max_nodes = 100000            # (1000000) including expanded YAML aliases
 max_scalar_bytes = 65536      # (1 MiB) per scalar or key
 
 [[source]]
-name = "pangolin.env"          # published file name
-file = "/opt/pangolin/.env"
+name = "exampleapp.env"        # published file name
+file = "/opt/exampleapp/.env"
 format = "env"
 secret = [
   { path = ["DOMAIN"] },
@@ -37,7 +37,7 @@ allow = [
 
 [[source]]
 name = "docker-compose.yaml"
-file = "/opt/pangolin/docker-compose.yml"
+file = "/opt/exampleapp/docker-compose.yml"
 format = "yaml"
 allow = [
   { path = ["services", { type = "identifier" }, "image"], type = "image", registries = ["docker.io", "ghcr.io"] },

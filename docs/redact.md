@@ -241,8 +241,7 @@ agent's connection can only open the `sftp` subsystem.
 
 ### systemd
 
-`/etc/systemd/system/warpgate-redact.service` (the same settings as the
-Ansible role that deploys it in the HomeLab repository, `redacted_view`):
+`/etc/systemd/system/warpgate-redact.service`:
 
 ```ini
 [Unit]
@@ -298,11 +297,11 @@ root would grant the capability again; with it, the kernel limits the new
 process to the capabilities it already had (`security/commoncap.c`,
 `LSM_UNSAFE_NO_NEW_PRIVS`). The child's `setresuid` then fails, the run
 stops, and nothing is published. With `User=` left out, systemd does not
-change the user and `CAP_SETUID` stays. This was found on Debian 13 and
-Ubuntu 24.04 in the HomeLab CI by removing one setting at a time; the
-explanation above comes from reading the systemd and kernel sources and was
-not reproduced separately. The run's log now names the refused step (for
-example `setresuid (CAP_SETUID) was refused`).
+change the user and `CAP_SETUID` stays. The combination was found to stop
+the self-check on Debian 13 and Ubuntu 24.04 by removing one setting at a
+time; the explanation above comes from the systemd and kernel sources. The
+run's log names the refused step (for example `setresuid (CAP_SETUID) was
+refused`).
 
 **`UMask=` does not change what is published.** `warpgate-redact` sets the
 owner and mode of every published file and marker itself (`fchown`, then
@@ -342,8 +341,8 @@ Description=Republish redacted views when a source changes
 [Path]
 PathChanged=/etc/warpgate-redact/rules.toml
 PathChanged=/etc/warpgate-redact/secrets.list
-PathChanged=/opt/pangolin/docker-compose.yml
-PathChanged=/opt/pangolin/.env
+PathChanged=/opt/exampleapp/docker-compose.yml
+PathChanged=/opt/exampleapp/.env
 Unit=warpgate-redact.service
 
 [Install]
