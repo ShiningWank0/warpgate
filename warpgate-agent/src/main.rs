@@ -29,9 +29,23 @@ use crate::error::{AgentError, ErrorKind, Result};
 const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FIRST_POLL: Duration = Duration::from_secs(2);
 const MAX_POLL: Duration = Duration::from_secs(30);
-/// Same as the gateway's limit (`MAX_REPORT_BODY_BYTES`), checked here first
-/// so an oversized body is refused before anything is sent.
+/// The gateway's limits (`MAX_REPORT_BODY_BYTES`, `MAX_REPORT_BODY_JSON_BYTES`
+/// in `warpgate_common::agent_policy`), checked here first with the same
+/// measure, so a body the gateway would refuse is refused before anything is
+/// sent, and one it accepts always fits its request size limit.
 const MAX_REPORT_BODY_BYTES: usize = 32 * 1024;
+const MAX_REPORT_BODY_JSON_BYTES: usize = 48 * 1024;
+
+/// Same as `warpgate_common::agent_policy::json_string_bytes`.
+fn json_string_bytes(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum ReportKindArg {
@@ -198,8 +212,18 @@ fn read_report_body(path: &PathBuf) -> Result<String> {
         )
         .hint("shorten it, or split it into several reports"));
     }
-    String::from_utf8(bytes)
-        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))
+    let body = String::from_utf8(bytes)
+        .map_err(|_| AgentError::new(ErrorKind::Rejected, "the report body is not UTF-8 text"))?;
+    if json_string_bytes(&body) > MAX_REPORT_BODY_JSON_BYTES {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            format!(
+                "the report body is larger than {MAX_REPORT_BODY_JSON_BYTES} bytes once JSON-encoded (control characters, such as terminal colour codes, take up to six bytes each)"
+            ),
+        )
+        .hint("strip terminal escape codes, shorten it, or split it into several reports"));
+    }
+    Ok(body)
 }
 
 fn describe_report(report: &Report) -> String {
@@ -871,6 +895,29 @@ mod tests {
             ErrorKind::Rejected
         );
         assert!(read_report_body(&dir.path().join("missing")).is_err());
+        // Within 32 KiB but too long on the wire: refused here, not by a 413
+        std::fs::write(&path, "\u{1b}[0m".repeat(MAX_REPORT_BODY_BYTES / 4)).unwrap();
+        assert_eq!(
+            read_report_body(&path).unwrap_err().kind,
+            ErrorKind::Rejected
+        );
+    }
+
+    #[test]
+    fn report_json_measure_matches_serde_json() {
+        for s in [
+            "plain",
+            "q\"\\",
+            "\n\r\t\u{8}\u{c}",
+            "\u{0}\u{1b}[31m\u{1f}\u{7f}",
+            "日本語 😀 \u{2028}",
+        ] {
+            assert_eq!(
+                json_string_bytes(s),
+                serde_json::to_string(s).unwrap().len() - 2,
+                "{s:?}"
+            );
+        }
     }
 
     #[test]

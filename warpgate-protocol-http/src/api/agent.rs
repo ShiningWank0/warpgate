@@ -12,7 +12,8 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::agent_policy::{
-    MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection,
+    MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_BODY_JSON_BYTES, MAX_REPORT_TITLE_CHARS,
+    ReportRejection,
 };
 use warpgate_common::ticket_request_policy::{auto_approves_request, may_request_target};
 use warpgate_common::{UserId, WarpgateError};
@@ -210,8 +211,9 @@ struct SubmitAgentReport {
     severity: AgentReport::Severity,
     /// One line, at most 200 characters.
     title: String,
-    /// Plain text, at most 32 KiB of UTF-8. Kept in Warpgate only: it is
-    /// never included in chat notifications.
+    /// Plain text, at most 32 KiB of UTF-8 and 48 KiB once JSON-encoded
+    /// (control characters take up to six bytes there). Kept in Warpgate
+    /// only: it is never included in chat notifications.
     body: String,
     /// Name of a target this agent's roles grant.
     target: Option<String>,
@@ -285,9 +287,11 @@ fn rejection_message(rejection: ReportRejection) -> String {
         ReportRejection::TitleNotOneLine => {
             "title must be one line without control characters".into()
         }
-        ReportRejection::BodyTooLarge => {
-            format!("body must be {MAX_REPORT_BODY_BYTES} bytes or fewer")
-        }
+        ReportRejection::BodyTooLarge => format!(
+            "body must be {MAX_REPORT_BODY_BYTES} bytes or fewer, and \
+             {MAX_REPORT_BODY_JSON_BYTES} bytes or fewer once JSON-encoded \
+             (control characters take up to six)"
+        ),
         ReportRejection::BodyHasNul => "body must not contain NUL characters".into(),
         ReportRejection::AtCapacity => {
             "this agent has reached its report limit; older reports must age out first".into()

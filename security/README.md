@@ -17,7 +17,7 @@
 | Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで。有効化の時点で申請し直せない状態（ロールを外された、ロール保持者限定になった等）なら有効化しない |
 | Kani | エージェントが申請できるのは自分のロールで許可されたターゲットだけで、恒久の申請はできない。エージェントの自動承認は `agents.auto_approve` を有効にしたときだけで、人間の規則より広くならない |
 | Kani | エージェント認証情報は有効期限の瞬間から使えず、発行時の有効期限は未来かつ設定上限以内に限る |
-| Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が上限以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける |
+| Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が 32 KiB 以内かつ JSON にした長さが 48 KiB 以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける。JSON にした長さの測り方（`json_string_bytes`）が serde_json と一致することは Rust のテストで確かめる |
 | SQLite | エージェントはロール外の接続先や恒久アクセスを申請できず、承認必須の接続先は人間の承認を待つ。標準の認証情報（パスワード等）ではログインできない |
 | Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
@@ -69,7 +69,7 @@ flowchart LR
 | エージェントの申請範囲と自動承認（人間の規則に条件を足すだけ） | `ticket_request_policy.rs` の `may_request_target`、`may_request_permanent`、`auto_approves_request`。`ticket_requests.rs` は申請のたびにこれだけを呼ぶ | Kani、Rust、SQLite、e2e |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
-| エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで数える | Kani、Rust、SQLite、e2e |
+| エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
 | 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
 | 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
 | 有効化時の期間の再上限 | `ticket_request_policy.rs` の `activation_duration` | Kani、SQLite |
@@ -108,8 +108,8 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
-最悪の場合の合計（5 ファイル + 変異 25 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 215 分）より、
-ジョブの上限（230 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
+最悪の場合の合計（5 ファイル + 変異 26 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 220 分）より、
+ジョブの上限（235 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。メモリを大量に使うことがあるため、Kani は GitHub
 Actions（Linux x86-64）でだけ実行し、開発用の Mac では実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを

@@ -59,8 +59,8 @@ redact_unwind=8
 time_limit=5m
 memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case for the job (the workflow's limit must stay above it):
-# 5 harness files + 25 mutants + 11 redaction harnesses at 5 min, and one
-# redaction harness at 10 min = 215 min.
+# 5 harness files + 26 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 220 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

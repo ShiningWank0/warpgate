@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-66-ga2a2b295-modified"
+    "version": "v0.31.0-68-g20d9fdf8-modified"
   },
   "servers": [
     {
@@ -3271,7 +3271,7 @@
           },
           "body": {
             "type": "string",
-            "description": "Plain text, at most 32 KiB of UTF-8. Kept in Warpgate only: it is\nnever included in chat notifications."
+            "description": "Plain text, at most 32 KiB of UTF-8 and 48 KiB once JSON-encoded\n(control characters take up to six bytes there). Kept in Warpgate\nonly: it is never included in chat notifications."
           },
           "target": {
             "type": "string",
