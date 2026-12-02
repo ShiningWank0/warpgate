@@ -8,11 +8,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use defaults::{
-    _default_audit_retention, _default_cookie_max_age, _default_database_url, _default_false,
-    _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
-    _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
-    _default_retention, _default_session_max_age, _default_ssh_inactivity_timeout,
-    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
+    _default_agent_credential_max_lifetime, _default_audit_retention, _default_cookie_max_age,
+    _default_database_url, _default_false, _default_http_listen, _default_kubernetes_listen,
+    _default_mysql_advertised_version, _default_mysql_listen, _default_postgres_listen,
+    _default_rdp_listen, _default_recordings_path, _default_retention, _default_session_max_age,
+    _default_ssh_inactivity_timeout, _default_ssh_listen, _default_ssh_target_handshake_timeout,
+    _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -173,6 +174,9 @@ pub struct User {
     pub rate_limit_bytes_per_second: Option<i64>,
     pub ldap_server_id: Option<Uuid>,
     pub allowed_ip_ranges: Option<Vec<WarpgateIpNet>>,
+    /// A non-human identity: authenticates only with an agent credential to the
+    /// agent API and with activated tickets to targets.
+    pub is_agent: bool,
 }
 
 #[derive(Debug, Clone, Object)]
@@ -1003,6 +1007,39 @@ pub struct WarpgateConfigStore {
 
     #[serde(default)]
     pub log: LogConfig,
+
+    #[serde(default)]
+    pub agents: AgentsConfig,
+}
+
+/// Limits for agent accounts (non-human identities). Kept in the
+/// configuration file rather than the admin UI so that a compromised
+/// administrator session cannot widen them.
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+pub struct AgentsConfig {
+    /// Longest lifetime an administrator may give an agent credential.
+    #[serde(
+        default = "_default_agent_credential_max_lifetime",
+        with = "humantime_serde"
+    )]
+    #[schemars(with = "String")]
+    pub credential_max_lifetime: Duration,
+
+    /// Let agent ticket requests be approved without a human when the same
+    /// request from a human would be (the agent holds a role for the target,
+    /// `ticket_auto_approve_existing_access` is on and the target does not
+    /// require approval). Off by default: every agent request waits for a human.
+    #[serde(default)]
+    pub auto_approve: bool,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            credential_max_lifetime: _default_agent_credential_max_lifetime(),
+            auto_approve: false,
+        }
+    }
 }
 
 impl Default for WarpgateConfigStore {
@@ -1020,6 +1057,7 @@ impl Default for WarpgateConfigStore {
             vnc: <_>::default(),
             rdp: <_>::default(),
             log: <_>::default(),
+            agents: <_>::default(),
         }
     }
 }

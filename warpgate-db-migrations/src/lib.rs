@@ -116,6 +116,7 @@ mod m00102_permanent_access_requests;
 // Later fork migrations use the `mfork` prefix so their names cannot collide
 // with upstream's `mNNNNN_` series. They run after every other migration.
 mod mfork00001_ticket_requests_role_holders_only;
+mod mfork00002_agent_accounts;
 
 pub(crate) mod helpers;
 
@@ -232,6 +233,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00101_ticket_notification_outbox::Migration),
             Box::new(m00102_permanent_access_requests::Migration),
             Box::new(mfork00001_ticket_requests_role_holders_only::Migration),
+            Box::new(mfork00002_agent_accounts::Migration),
         ]
     }
 }
@@ -403,13 +405,16 @@ mod tests {
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.0
+    /// (no `mfork*` migration existed then)
     struct ForkBeforeV0310;
 
     impl MigratorTrait for ForkBeforeV0310 {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|m| !UPSTREAM_AFTER_FORK.contains(&m.name()))
+                .filter(|m| {
+                    !UPSTREAM_AFTER_FORK.contains(&m.name()) && !m.name().starts_with("mfork")
+                })
                 .collect()
         }
     }
@@ -440,7 +445,14 @@ mod tests {
             .iter()
             .map(|m| m.name().to_owned())
             .collect();
-        assert_eq!(pending, UPSTREAM_AFTER_FORK);
+        let mut expected: Vec<String> = UPSTREAM_AFTER_FORK.map(String::from).to_vec();
+        expected.extend(
+            Migrator::migrations()
+                .iter()
+                .map(|m| m.name().to_owned())
+                .filter(|name| name.starts_with("mfork")),
+        );
+        assert_eq!(pending, expected);
 
         migrate_database(&db).await.unwrap();
         assert!(

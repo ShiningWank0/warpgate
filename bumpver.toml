@@ -12,6 +12,9 @@ push = false
 "warpgate-admin/Cargo.toml" = [
     '^version = "{version}"'
 ]
+"warpgate-agent/Cargo.toml" = [
+    '^version = "{version}"'
+]
 "warpgate-ca/Cargo.toml" = [
     '^version = "{version}"'
 ]

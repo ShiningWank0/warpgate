@@ -5,7 +5,7 @@ use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder,
+    QueryOrder, QuerySelect,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::*;
@@ -13,8 +13,9 @@ use uuid::Uuid;
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
 pub use warpgate_common::ticket_request_policy::may_request_ticket_for;
 use warpgate_common::ticket_request_policy::{
-    Activation, DurationError, RequestStatus, activation, activation_duration, auto_approves,
-    requested_duration, resolved_duration,
+    Activation, DurationError, RequestStatus, activation, activation_duration,
+    auto_approves_request, may_request_permanent, may_request_target, requested_duration,
+    resolved_duration,
 };
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
@@ -42,12 +43,19 @@ pub struct CreateTicketRequestParams {
     pub duration_seconds: Option<i64>,
     pub permanent: bool,
     pub description: String,
+    /// `agents.auto_approve` from the configuration file. Only consulted when
+    /// the requester is an agent.
+    pub agents_auto_approve: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateTicketRequestError {
     #[error("{0}")]
     InvalidInput(String),
+    /// The target does not exist or the requester may not see it. One variant
+    /// for both, so callers cannot reveal which.
+    #[error("Target not found")]
+    TargetNotFound,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -79,23 +87,38 @@ pub async fn create_ticket_request(
         .await?;
 
     let Some(target) = target else {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Target not found".into(),
-        ));
+        return Err(CreateTicketRequestError::TargetNotFound);
     };
 
     let has_access = config_provider
         .authorize_target_by_id(params.user_id, target.id)
         .await?;
 
-    // Return generic "not found" to avoid revealing target existence to unauthorized users
-    if !may_request_ticket_for(
+    // Read from the database rather than trusted from the caller.
+    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(params.user_id)
+        .one(db_conn)
+        .await?
+        .is_some_and(|user| user.is_agent);
+
+    // Return generic "not found" to avoid revealing target existence to unauthorized users.
+    // An agent's roles bound what it may ask for, whatever the visibility setting.
+    if !may_request_target(
         policy.ticket_request_show_all_targets,
         target.ticket_requests_role_holders_only,
         has_access,
+        requester_is_agent,
     ) {
+        return Err(CreateTicketRequestError::TargetNotFound);
+    }
+
+    if params.permanent && !may_request_permanent(requester_is_agent) {
         return Err(CreateTicketRequestError::InvalidInput(
-            "Target not found".into(),
+            "Agents cannot request permanent access".into(),
+        ));
+    }
+    if requester_is_agent && params.duration_seconds.is_none() {
+        return Err(CreateTicketRequestError::InvalidInput(
+            "Agents must request a duration".into(),
         ));
     }
 
@@ -161,14 +184,55 @@ pub async fn create_ticket_request(
         ));
     }
 
-    let auto_approve = auto_approves(
+    let auto_approve = auto_approves_request(
         params.permanent,
         has_access,
         policy.ticket_auto_approve_existing_access,
         target.ticket_require_approval,
+        requester_is_agent,
+        params.agents_auto_approve,
     );
 
-    if auto_approve {
+    if auto_approve && requester_is_agent {
+        // An agent receives its ticket only through activation, so the secret
+        // has a single exit and the ticket's clock starts when it is used.
+        let request_id = Uuid::new_v4();
+        let now = OffsetDateTime::now_utc();
+        let request_model = TicketRequest::ActiveModel {
+            id: Set(request_id),
+            user_id: Set(params.user_id),
+            target_id: Set(target.id),
+            requested_duration_seconds: Set(effective_duration),
+            permanent: Set(false),
+            description: Set(params.description),
+            status: Set(TicketRequestStatus::Approved),
+            resolved_by_user_id: Set(None),
+            ticket_id: Set(None),
+            created: Set(now),
+            resolved_at: Set(Some(now)),
+            deny_reason: Set(None),
+        }
+        .insert(db_conn)
+        .await?;
+
+        info!(
+            target: "audit",
+            _type = "TicketApprovalDecided1",
+            %request_id,
+            user_id = %request_model.user_id,
+            target_id = %request_model.target_id,
+            principal_kind = "agent",
+            approved = true,
+            permanent = false,
+            "Agent ticket request approved automatically (agents.auto_approve)"
+        );
+
+        Ok(TicketRequestResult {
+            request: request_model,
+            target,
+            auto_approved_secret: None,
+        })
+    } else if auto_approve {
         let txn = begin_write(db_conn).await?;
 
         let (ticket_id, secret) = insert_self_service_ticket(
@@ -352,6 +416,16 @@ pub async fn approve_ticket_request(
     }
 
     let permanent = permanent.unwrap_or(request.permanent);
+    if permanent
+        && warpgate_db_entities::User::Entity::find_by_id(request.user_id)
+            .one(db_conn)
+            .await?
+            .is_some_and(|user| user.is_agent)
+    {
+        return Err(WarpgateError::InvalidRequest(
+            "Agents cannot be granted permanent access; approve as temporary".into(),
+        ));
+    }
     resolve_ticket_request(
         db,
         request,
@@ -371,6 +445,10 @@ pub enum ActivateTicketRequestError {
     AlreadyActivated,
     #[error("the requested target no longer exists")]
     TargetGone,
+    /// The requester could not request this target any more (for example a
+    /// role was removed after approval). Approval is not a standing grant.
+    #[error("the requester may no longer request this target")]
+    NoLongerEligible,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -398,13 +476,16 @@ pub async fn activate_ticket_request(
     // Ticket is only created on activation, not on approval — this prevents
     // the duration clock from starting before the user is ready to connect.
     // The guarded update below repeats these conditions for concurrent calls
+    // Eligibility is decided inside the write transaction below; here only
+    // the request's own state is checked.
     match activation(
         request.user_id == user_id,
         request_status(&request.status),
         request.permanent,
         request.ticket_id.is_some(),
+        true,
     ) {
-        Activation::Allowed => {}
+        Activation::Allowed | Activation::NoLongerEligible => {}
         Activation::NotFound => return Err(ActivateTicketRequestError::NotFound),
         Activation::AlreadyActivated => return Err(ActivateTicketRequestError::AlreadyActivated),
     }
@@ -443,6 +524,60 @@ pub async fn activate_ticket_request(
         .unwrap_or_default();
 
     let txn = begin_write(db_conn).await?;
+
+    // The same decision as for a new request, from the state in force now:
+    // the target's settings, the requester's roles and whether it is an
+    // agent. Read in the write transaction, with the role assignment rows
+    // locked (PostgreSQL, MySQL; SQLite's write transaction excludes other
+    // writers), so a role removed concurrently either blocks until this
+    // activation commits or is seen here.
+    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(request.user_id)
+        .one(&txn)
+        .await?
+        .is_some_and(|user| user.is_agent);
+    let Some(target_now) = Target::Entity::find_by_id(request.target_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+    else {
+        return Err(ActivateTicketRequestError::TargetGone);
+    };
+    let show_all_targets = Parameters::Entity::find()
+        .one(&txn)
+        .await?
+        .is_some_and(|p| p.ticket_request_show_all_targets);
+    let holds_role = crate::config_providers::holds_role_for_target(
+        &txn,
+        request.user_id,
+        request.target_id,
+        true,
+    )
+    .await?;
+    let still_eligible = may_request_target(
+        show_all_targets,
+        target_now.ticket_requests_role_holders_only,
+        holds_role,
+        requester_is_agent,
+    );
+    if activation(
+        request.user_id == user_id,
+        request_status(&request.status),
+        request.permanent,
+        request.ticket_id.is_some(),
+        still_eligible,
+    ) == Activation::NoLongerEligible
+    {
+        drop(txn);
+        AuditEvent::TicketActivationRefused {
+            request_id,
+            user_id,
+            username,
+            target: target_now.name,
+            requester_is_agent,
+        }
+        .emit();
+        return Err(ActivateTicketRequestError::NoLongerEligible);
+    }
 
     let (ticket_id, secret) = insert_self_service_ticket(
         &txn,

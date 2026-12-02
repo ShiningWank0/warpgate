@@ -117,6 +117,11 @@
 
     async function init() {
         user = await api.getUser({ id: params.id })
+        if (user.isAgent) {
+            // Agents have their own page without login credentials or admin roles
+            replace(`/manage/agents/${user.id}`)
+            return
+        }
         user.credentialPolicy ??= {}
 
         allRoles = await api.getRoles()

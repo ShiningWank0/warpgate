@@ -4,6 +4,7 @@ cargo-features = ["profile-rustflags"]
 members = [
     "warpgate",
     "warpgate-admin",
+    "warpgate-agent",
     "warpgate-aws",
     "warpgate-common-cache",
     "warpgate-common",

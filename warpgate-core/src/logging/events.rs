@@ -339,6 +339,68 @@ pub enum AuditEvent {
     UnmanagedResourcesExported {
         actor_user_id: UserId,
     },
+    AgentCreated {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+    },
+    AgentDeleted {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+    },
+    AgentCredentialCreated {
+        credential_id: Uuid,
+        label: String,
+        user_id: UserId,
+        username: String,
+        expires_at: OffsetDateTime,
+        source_restricted: bool,
+        actor_user_id: UserId,
+    },
+    AgentCredentialRevoked {
+        credential_id: Uuid,
+        label: String,
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+    },
+    /// An expired agent credential was presented
+    AgentCredentialExpired {
+        credential_id: Uuid,
+        user_id: UserId,
+        username: String,
+        client_ip: Option<IpAddr>,
+    },
+    /// A valid agent credential was presented from outside its allowed ranges
+    AgentCredentialSourceRejected {
+        credential_id: Uuid,
+        user_id: UserId,
+        username: String,
+        client_ip: Option<IpAddr>,
+    },
+    /// A valid agent credential called an endpoint outside the agent allow-list
+    /// An approved request was not activated because its requester could no
+    /// longer request the target (a role removed after approval, ...).
+    TicketActivationRefused {
+        request_id: Uuid,
+        user_id: UserId,
+        username: String,
+        target: String,
+        requester_is_agent: bool,
+    },
+    AgentRequestRefused {
+        credential_id: Uuid,
+        user_id: UserId,
+        username: String,
+        method: String,
+        path: String,
+        client_ip: Option<IpAddr>,
+    },
+}
+
+fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
+    ip.map_or_else(|| "<unknown>".to_string(), ToString::to_string)
 }
 
 /// A permanent grant logs no `expires_at` field
@@ -1050,6 +1112,155 @@ impl AuditEvent {
                     _type = "UnmanagedResourcesExported1",
                     related_users = %format_related_ids(&[*actor_user_id]),
                     "Unmanaged resources exported with their credentials"
+                );
+            }
+            Self::AgentCreated {
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentCreated1",
+                    principal_kind = "agent",
+                    user_id = %user_id,
+                    username = %username,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Created agent account"
+                );
+            }
+            Self::AgentDeleted {
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentDeleted1",
+                    principal_kind = "agent",
+                    user_id = %user_id,
+                    username = %username,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Deleted agent account"
+                );
+            }
+            Self::AgentCredentialCreated {
+                credential_id,
+                label,
+                user_id,
+                username,
+                expires_at,
+                source_restricted,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentCredentialCreated1",
+                    principal_kind = "agent",
+                    credential_id = %credential_id,
+                    credential_name = %label,
+                    user_id = %user_id,
+                    username = %username,
+                    expires_at = rfc3339(Some(*expires_at)),
+                    source_restricted = *source_restricted,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Created agent credential"
+                );
+            }
+            Self::AgentCredentialRevoked {
+                credential_id,
+                label,
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentCredentialRevoked1",
+                    principal_kind = "agent",
+                    credential_id = %credential_id,
+                    credential_name = %label,
+                    user_id = %user_id,
+                    username = %username,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Revoked agent credential"
+                );
+            }
+            Self::AgentCredentialExpired {
+                credential_id,
+                user_id,
+                username,
+                client_ip,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentCredentialExpired1",
+                    principal_kind = "agent",
+                    credential_id = %credential_id,
+                    user_id = %user_id,
+                    username = %username,
+                    client_ip = %ip_or_unknown(client_ip.as_ref()),
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Expired agent credential presented"
+                );
+            }
+            Self::AgentCredentialSourceRejected {
+                credential_id,
+                user_id,
+                username,
+                client_ip,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentCredentialSourceRejected1",
+                    principal_kind = "agent",
+                    credential_id = %credential_id,
+                    user_id = %user_id,
+                    username = %username,
+                    client_ip = %ip_or_unknown(client_ip.as_ref()),
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Agent credential presented from a disallowed address"
+                );
+            }
+            Self::TicketActivationRefused {
+                request_id,
+                user_id,
+                username,
+                target,
+                requester_is_agent,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "TicketActivationRefused1",
+                    request_id = %request_id,
+                    user_id = %user_id,
+                    username = %username,
+                    target_name = %target,
+                    principal_kind = if *requester_is_agent { "agent" } else { "user" },
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Approved ticket request not activated: the requester may no longer request the target"
+                );
+            }
+            Self::AgentRequestRefused {
+                credential_id,
+                user_id,
+                username,
+                method,
+                path,
+                client_ip,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentRequestRefused1",
+                    principal_kind = "agent",
+                    credential_id = %credential_id,
+                    user_id = %user_id,
+                    username = %username,
+                    method = %method,
+                    path = %path,
+                    client_ip = %ip_or_unknown(client_ip.as_ref()),
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Agent credential refused outside the agent API"
                 );
             }
         }

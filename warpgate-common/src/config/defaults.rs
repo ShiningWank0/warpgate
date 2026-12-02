@@ -134,3 +134,9 @@ pub fn _default_ssh_ca_mount() -> String {
 pub fn _default_postgres_idle_timeout_str() -> Option<String> {
     Some("10m".to_string())
 }
+
+/// 30 days
+#[inline]
+pub const fn _default_agent_credential_max_lifetime() -> Duration {
+    Duration::from_secs(30 * 24 * 60 * 60)
+}

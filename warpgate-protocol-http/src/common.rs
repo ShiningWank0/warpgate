@@ -16,6 +16,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tracing::Instrument;
 use uuid::Uuid;
+use warpgate_common::agent_policy::{AGENT_TOKEN_PREFIX, agent_endpoint};
 use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, CredentialKind};
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Protocol, UserSessionId, WarpgateError};
@@ -28,6 +29,8 @@ use warpgate_common_http::{
     X_WARPGATE_CLUSTER_IDENTITY, X_WARPGATE_CLUSTER_IDENTITY_TOKEN, X_WARPGATE_TOKEN,
     is_cluster_peer_request,
 };
+use warpgate_core::agents::authenticate_agent_token;
+use warpgate_core::logging::AuditEvent;
 use warpgate_core::{ConfigProvider, vet_credential_bearer};
 use warpgate_db_entities::User;
 use warpgate_sso::WarpgateIdToken;
@@ -401,6 +404,18 @@ pub async fn authorize_session(
         .await
         .context("Session not in request")?;
 
+    // Agents never hold a web session. No login path should get here for one;
+    // this is the last gate before a cookie session is minted.
+    if warpgate_core::agents::is_agent(&ctx.services().db, user_info.id).await? {
+        tracing::warn!(
+            "Refusing a web session for agent account {}",
+            user_info.username
+        );
+        return Err(WarpgateError::InvalidRequest(
+            "agent accounts cannot sign in to the web interface".into(),
+        ));
+    }
+
     let mut server_handle = session_middleware
         .lock()
         .await
@@ -478,6 +493,8 @@ async fn cluster_request_authorization(
         .one(&ctx.services().db)
         .await
         .map_err(poem::error::InternalServerError)?
+        // A peer forwards only full users; an agent is never one.
+        .filter(|user| !user.is_agent)
         .map(|user| {
             if req
                 .headers()
@@ -530,6 +547,47 @@ async fn user_for_api_token(
     }
 
     Ok(Some(user))
+}
+
+/// Authorizes a request carrying an agent credential. Unlike a user token, a
+/// bad agent credential never degrades to an anonymous request (401), and a
+/// good one reaches only the agent allow-list (403 and an audit event
+/// otherwise).
+async fn agent_request_authorization(
+    req: &Request,
+    ctx: &UnauthenticatedRequestContext,
+    token: &str,
+) -> poem::Result<RequestAuthorization> {
+    let services = ctx.services();
+    let client_ip = get_client_ip_addr(req, services).await;
+    let Some(agent) =
+        authenticate_agent_token(&services.db, &services.login_protection, token, client_ip)
+            .await?
+    else {
+        return Err(poem::Error::from_status(StatusCode::UNAUTHORIZED));
+    };
+
+    if agent_endpoint(req.method().as_str(), req.uri().path()).is_none() {
+        AuditEvent::AgentRequestRefused {
+            credential_id: agent.credential_id,
+            user_id: agent.user.id,
+            username: agent.user.username.clone(),
+            method: req.method().to_string(),
+            path: req.uri().path().to_string(),
+            client_ip,
+        }
+        .emit();
+        return Err(poem::Error::from_string(
+            "agent credentials can only call the agent API",
+            StatusCode::FORBIDDEN,
+        ));
+    }
+
+    Ok(RequestAuthorization::AgentToken {
+        user_id: agent.user.id,
+        username: agent.user.username,
+        credential_id: agent.credential_id,
+    })
 }
 
 pub async fn inject_request_authorization<E: Endpoint + 'static>(
@@ -613,6 +671,8 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
             })
         {
             Some(RequestAuthorization::AdminToken)
+        } else if token_from_header.starts_with(AGENT_TOKEN_PREFIX) {
+            Some(agent_request_authorization(&req, &ctx, token_from_header).await?)
         } else if let Some(user) = user_for_api_token(&req, &ctx, token_from_header).await? {
             let endpoint = format!("{} {}", req.method(), req.uri().path());
             let allowed = ctx
@@ -654,6 +714,9 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
         let span = match &auth {
             RequestAuthorization::UserToken { username, .. } => {
                 tracing::info_span!("API token", session_username = %username)
+            }
+            RequestAuthorization::AgentToken { username, .. } => {
+                tracing::info_span!("Agent", session_username = %username)
             }
             RequestAuthorization::Session(auth) => tracing::info_span!(
                 "Session",

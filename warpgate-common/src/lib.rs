@@ -1,3 +1,4 @@
+pub mod agent_policy;
 pub mod api;
 pub mod auth;
 mod config;

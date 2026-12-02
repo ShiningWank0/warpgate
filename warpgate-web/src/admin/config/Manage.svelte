@@ -34,6 +34,15 @@
         '/users': wrap({
             asyncComponent: () => import('./users/Users.svelte'),
         }),
+        '/agents/create': wrap({
+            asyncComponent: () => import('./agents/CreateAgent.svelte'),
+        }),
+        '/agents/:id': wrap({
+            asyncComponent: () => import('./agents/Agent.svelte'),
+        }),
+        '/agents': wrap({
+            asyncComponent: () => import('./agents/Agents.svelte'),
+        }),
         '/policies': wrap({
             asyncComponent: () => import('./Policies.svelte'),
         }),
@@ -79,6 +88,10 @@
         {
             title: 'Users',
             href: '/manage/users',
+        },
+        {
+            title: 'Agents',
+            href: '/manage/agents',
         },
         {
             title: 'Access roles',

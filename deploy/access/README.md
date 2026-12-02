@@ -22,6 +22,27 @@ role_assignments = {
 }
 ```
 
+Agents (non-human identities) are declared the same way. Their credentials
+are issued by an administrator in Warpgate and never appear in this
+configuration, its plan or its state. See
+[Agent accounts](../../docs/agent-accounts.md).
+
+```hcl
+agents = {
+  agent-backup = {
+    description       = "Nightly backup verification"
+    allowed_ip_ranges = ["100.64.0.0/10"]
+  }
+}
+
+agent_role_assignments = {
+  agent-backup-readonly = {
+    agent   = "agent-backup"
+    role_id = "00000000-0000-0000-0000-000000000000"
+  }
+}
+```
+
 | Change | Review and application |
 | --- | --- |
 | Access for one SSH session | Request a ticket in Warpgate. After approval, the requester activates it and receives the short-lived credential. |
@@ -69,4 +90,5 @@ operation.
 ```sh
 tofu import 'restapi_object.user["alice"]' '<user-uuid>'
 tofu import 'restapi_object.role_assignment["alice-observer"]' '<role-uuid>'
+tofu import 'restapi_object.agent["agent-backup"]' '<agent-uuid>'
 ```

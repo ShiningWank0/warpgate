@@ -51,6 +51,41 @@ fn active_role_assignment_query() -> sea_orm::sea_query::SelectStatement {
         .to_owned()
 }
 
+/// Whether the user holds an active role that grants the target, read through
+/// `conn` (a transaction, for example). With `lock`, the matching user and
+/// target role assignment rows are locked `FOR UPDATE` on PostgreSQL and
+/// MySQL until the transaction ends, so a concurrent revocation or removal
+/// waits for it; SQLite has no row locks, and its write transaction already
+/// excludes other writers.
+pub async fn holds_role_for_target(
+    conn: &impl sea_orm::ConnectionTrait,
+    user_id: UserId,
+    target_id: TargetId,
+    lock: bool,
+) -> Result<bool, WarpgateError> {
+    let mut query = active_role_assignment_query();
+    query
+        .and_where(
+            Expr::col((
+                entities::UserRoleAssignment::Entity,
+                entities::UserRoleAssignment::Column::UserId,
+            ))
+            .eq(user_id),
+        )
+        .and_where(
+            Expr::col((
+                entities::TargetRoleAssignment::Entity,
+                entities::TargetRoleAssignment::Column::TargetId,
+            ))
+            .eq(target_id),
+        )
+        .expr(Expr::val(1));
+    if lock {
+        query.lock(sea_orm::sea_query::LockType::Update);
+    }
+    Ok(conn.query_one(&query).await?.is_some())
+}
+
 /// SQL `EXISTS`-style check for a query built with [`Query::select`].
 trait SelectExists {
     /// Whether the query matches at least one row; selects a constant instead
@@ -263,6 +298,14 @@ impl DatabaseConfigProvider {
             return Err(WarpgateError::NameTaken);
         }
 
+        // The agent- prefix marks agent accounts wherever a username appears.
+        if warpgate_common::agent_policy::is_reserved_for_agents(&preferred_username) {
+            error!(
+                "Cannot auto-create SSO user {preferred_username}: the name is reserved for agent accounts"
+            );
+            return Ok(None);
+        }
+
         let default_credential_policy = match default_credential_policy {
             Some(x) => x,
             None => {
@@ -420,6 +463,13 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         };
 
+        // Agents have no interactive login of any kind: they reach targets only
+        // with tickets, which bypass the credential policy.
+        if user_model.is_agent {
+            warn!("Interactive login refused for agent account {}", username);
+            return Ok(None);
+        }
+
         let user = user_model.load_details(db).await?;
 
         let mut available_credential_types = user
@@ -552,6 +602,10 @@ impl ConfigProvider for DatabaseConfigProvider {
             let user = cred.find_related(entities::User::Entity).one(db).await?;
 
             if let Some(user) = user {
+                if user.is_agent {
+                    warn!("SSO login refused for agent account {}", user.username);
+                    return Ok(None);
+                }
                 return Ok(Some(user.username));
             }
         }
@@ -593,6 +647,13 @@ impl ConfigProvider for DatabaseConfigProvider {
             error!("Selected user not found: {}", username);
             return Ok(None);
         };
+
+        // Defense in depth: the admin API refuses standing credentials for
+        // agents, and none would be accepted even if one existed.
+        if user_model.is_agent {
+            warn!("Credential presented for agent account {}", username);
+            return Ok(None);
+        }
 
         // Sync SSH keys from LDAP if user is linked
         if matches!(client_credential, AuthCredential::PublicKey { .. })
@@ -896,6 +957,11 @@ impl ConfigProvider for DatabaseConfigProvider {
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
 
+        if user.is_agent {
+            warn!("Admin role mapping skipped for agent account {username}");
+            return Ok(());
+        }
+
         let managed_admin_role_names = match managed_admin_role_names {
             Some(x) => x,
             None => entities::AdminRole::Entity::find()
@@ -1025,6 +1091,13 @@ impl ConfigProvider for DatabaseConfigProvider {
                 "No user matching the API token".into(),
             ));
         };
+
+        // Agents authenticate with agent credentials only, which are scoped to
+        // the agent API. A user API token never acts for an agent.
+        if user.is_agent {
+            warn!("User API token refused for agent account {}", user.username);
+            return Ok(None);
+        }
 
         Ok(Some(ValidatedApiToken {
             id: api_token.id,

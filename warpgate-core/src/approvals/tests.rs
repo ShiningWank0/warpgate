@@ -1444,6 +1444,7 @@ mod delivery {
             rate_limit_bytes_per_second: None,
             ldap_server_id: None,
             allowed_ip_ranges: None,
+            is_agent: false,
         }
     }
 

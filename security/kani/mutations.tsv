@@ -15,3 +15,10 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, R
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max =>	Some(max) if false =>
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	        && (!requester_is_agent || holds_role)	        
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    ) && (!requester_is_agent || agents_auto_approve)	    )
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    !requester_is_agent	    true
+agent_policy	warpgate-common/src/agent_policy.rs	    now < expiry	    now <= expiry
+agent_policy	warpgate-common/src/agent_policy.rs	    if lifetime > max_lifetime {	    if false {
+agent_policy	warpgate-common/src/agent_policy.rs	    if expiry <= now {	    if expiry < now {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !still_eligible {	    if false {

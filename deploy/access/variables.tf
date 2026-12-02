@@ -36,6 +36,42 @@ variable "role_assignments" {
   default = {}
 }
 
+variable "agents" {
+  description = "Agent accounts (non-human identities), keyed by name. Credentials are issued in Warpgate and never declared here."
+  type = map(object({
+    description       = optional(string, "")
+    allowed_ip_ranges = optional(list(string))
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for name in keys(var.agents) : can(regex("^agent-[a-z0-9][a-z0-9-]{0,57}$", name))])
+    error_message = "Agent names are agent- followed by lowercase letters, digits and hyphens."
+  }
+}
+
+variable "agent_role_assignments" {
+  description = "Access roles of agents. The roles' targets are all an agent may request; every request is still time-boxed."
+  type = map(object({
+    agent      = string
+    role_id    = string
+    expires_at = optional(string)
+  }))
+  default = {}
+}
+
+variable "agents_auto_approve" {
+  description = "Emitted as agents.auto_approve in the runtime options: let agent requests for targets that need no approval skip the human."
+  type        = bool
+  default     = false
+}
+
+variable "agent_credential_max_lifetime" {
+  description = "Emitted as agents.credential_max_lifetime in the runtime options."
+  type        = string
+  default     = "30d"
+}
+
 variable "mfa_enforcement" {
   description = "Warpgate MFA policy. Enroll prompts web users to set up TOTP. Require enforces MFA across interactive authentication."
   type        = string
