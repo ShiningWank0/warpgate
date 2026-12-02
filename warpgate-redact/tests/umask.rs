@@ -10,9 +10,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use common::{Site, write};
 use rustix::fs::Mode;
 
-const RULES: &str = include_str!("fixtures/pangolin/rules.toml");
-const COMPOSE: &[u8] = include_bytes!("fixtures/pangolin/docker-compose.yml");
-const ENV: &[u8] = include_bytes!("fixtures/pangolin/env");
+const RULES: &str = include_str!("fixtures/example_stack/rules.toml");
+const COMPOSE: &[u8] = include_bytes!("fixtures/example_stack/docker-compose.yml");
+const ENV: &[u8] = include_bytes!("fixtures/example_stack/env");
 
 fn modes(site: &Site) -> Vec<(String, u32)> {
     site.listing()

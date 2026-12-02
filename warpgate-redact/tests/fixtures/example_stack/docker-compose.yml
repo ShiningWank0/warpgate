@@ -1,6 +1,6 @@
-# Reverse proxy stack modelled on Pangolin + Gerbil + Traefik.
-# Public endpoint: pangolin.example.invalid (this comment must never be published)
-name: pangolin
+# An example application behind a tunnel and a reverse proxy.
+# Public endpoint: app.example.invalid (this comment must never be published)
+name: exampleapp
 
 x-logging: &default-logging
   driver: json-file
@@ -9,16 +9,16 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  pangolin:
-    image: docker.io/fosrl/pangolin:1.2.0
-    container_name: pangolin
+  app:
+    image: docker.io/example/app:1.2.0
+    container_name: app
     restart: unless-stopped
     logging: *default-logging
     volumes:
       - ./config:/app/config
     environment:
       DOMAIN: ${DOMAIN}
-      DASHBOARD_URL: https://pangolin.example.invalid
+      DASHBOARD_URL: https://app.example.invalid
       TZ: UTC
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
@@ -26,17 +26,17 @@ services:
       timeout: 3s
       retries: 15
 
-  gerbil:
-    image: docker.io/fosrl/gerbil:1.0.0
-    container_name: gerbil
+  tunnel:
+    image: docker.io/example/tunnel:1.0.0
+    container_name: tunnel
     restart: unless-stopped
     depends_on:
-      pangolin:
+      app:
         condition: service_healthy
     command:
-      - --reachableAt=http://gerbil:3003
-      - --generateAndSaveKeyTo=/var/config/key
-      - --remoteConfig=http://pangolin:3001/api/v1/gerbil/get-config
+      - --listen=http://tunnel:3003
+      - --key-file=/var/config/key
+      - --config-url=http://app:3001/api/v1/tunnel/config
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
@@ -48,11 +48,11 @@ services:
       <<: *default-logging
       driver: local
 
-  traefik:
+  proxy:
     image: docker.io/traefik:v3.4.0
-    container_name: traefik
+    container_name: proxy
     restart: unless-stopped
-    network_mode: service:gerbil
+    network_mode: service:tunnel
     labels:
       traefik.http.routers.dashboard.rule: "Host(`traefik.example.invalid`)"
       traefik.http.routers.example-invalid.entrypoints: websecure
@@ -70,4 +70,4 @@ services:
 networks:
   default:
     driver: bridge
-    name: pangolin
+    name: exampleapp

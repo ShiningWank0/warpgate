@@ -7,7 +7,7 @@ key_file = "@DIR@/etc/token.key"
 dir = "@DIR@/view"
 
 [[source]]
-name = "pangolin.env"
+name = "exampleapp.env"
 file = "@DIR@/stack/.env"
 format = "env"
 secret = [
@@ -56,7 +56,7 @@ allow = [
 
 [[source]]
 name = "containers.json"
-command = ["/bin/sh", "-c", "printf '%s\\n' '{\"Names\":\"pangolin\",\"State\":\"running\",\"Labels\":\"com.docker.compose.project.working_dir=/opt/example.invalid\"}' '{\"Names\":\"gerbil\",\"State\":\"running\",\"Labels\":\"\"}'"]
+command = ["/bin/sh", "-c", "printf '%s\\n' '{\"Names\":\"app\",\"State\":\"running\",\"Labels\":\"com.docker.compose.project.working_dir=/opt/example.invalid\"}' '{\"Names\":\"tunnel\",\"State\":\"running\",\"Labels\":\"\"}'"]
 format = "json_lines"
 allow = [
   { path = ["[]", "Names"], type = "identifier" },
