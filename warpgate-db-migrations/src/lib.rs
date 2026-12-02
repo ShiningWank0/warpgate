@@ -113,10 +113,11 @@ mod m00103_ldap_object_uuid_type;
 // keep their names and databases migrated by either side stay valid.
 mod m00101_ticket_notification_outbox;
 mod m00102_permanent_access_requests;
-// Fork migrations added after v0.31.0 use a `fork_` prefix, which upstream's
-// `mNNNNN_` names can never take.
-mod fork_00001_agent_accounts;
-mod fork_00002_agent_reports;
+// Later fork migrations use the `mfork` prefix so their names cannot collide
+// with upstream's `mNNNNN_` series. They run after every other migration.
+mod mfork00001_ticket_requests_role_holders_only;
+mod mfork00002_agent_accounts;
+mod mfork00003_agent_reports;
 
 pub(crate) mod helpers;
 
@@ -232,8 +233,9 @@ impl MigratorTrait for Migrator {
             // Fork migrations (see the module list above)
             Box::new(m00101_ticket_notification_outbox::Migration),
             Box::new(m00102_permanent_access_requests::Migration),
-            Box::new(fork_00001_agent_accounts::Migration),
-            Box::new(fork_00002_agent_reports::Migration),
+            Box::new(mfork00001_ticket_requests_role_holders_only::Migration),
+            Box::new(mfork00002_agent_accounts::Migration),
+            Box::new(mfork00003_agent_reports::Migration),
         ]
     }
 }
@@ -405,7 +407,7 @@ mod tests {
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.0
-    /// (no `fork_*` migration existed then)
+    /// (no `mfork*` migration existed then)
     struct ForkBeforeV0310;
 
     impl MigratorTrait for ForkBeforeV0310 {
@@ -413,7 +415,7 @@ mod tests {
             Migrator::migrations()
                 .into_iter()
                 .filter(|m| {
-                    !UPSTREAM_AFTER_FORK.contains(&m.name()) && !m.name().starts_with("fork_")
+                    !UPSTREAM_AFTER_FORK.contains(&m.name()) && !m.name().starts_with("mfork")
                 })
                 .collect()
         }
@@ -450,7 +452,7 @@ mod tests {
             Migrator::migrations()
                 .iter()
                 .map(|m| m.name().to_owned())
-                .filter(|name| name.starts_with("fork_")),
+                .filter(|name| name.starts_with("mfork")),
         );
         assert_eq!(pending, expected);
 

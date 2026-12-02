@@ -11191,6 +11191,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-redact"
+version = "0.31.0"
+dependencies = [
+ "hmac 0.13.0",
+ "rustix",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "toml_edit",
+]
+
+[[package]]
 name = "warpgate-resources"
 version = "0.31.0-beta.1"
 dependencies = [

@@ -3,78 +3,19 @@
 mod agent_policy;
 
 use agent_policy::{
-    AutoApproval, ExpiryRejection, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS,
-    ReportRejection, ReportShape, agent_may_request, check_credential_expiry, check_report,
-    credential_is_current, may_auto_approve,
+    ExpiryRejection, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection, ReportShape,
+    check_credential_expiry, check_report, credential_is_current,
 };
 
-fn any_auto_approval() -> AutoApproval {
-    AutoApproval {
-        permanent: kani::any(),
-        has_role_access: kani::any(),
-        auto_approve_existing_access: kani::any(),
-        target_requires_approval: kani::any(),
-        requester_is_agent: kani::any(),
-        agents_auto_approve: kani::any(),
-    }
-}
-
-#[kani::proof]
-fn agent_auto_approval_is_never_wider_than_for_a_human() {
-    let input = any_auto_approval();
-    if may_auto_approve(input) {
-        assert!(may_auto_approve(AutoApproval {
-            requester_is_agent: false,
-            ..input
-        }));
-    }
-}
-
-#[kani::proof]
-fn requests_needing_approval_or_permanence_are_never_auto_approved() {
-    let input = any_auto_approval();
-    if input.target_requires_approval || input.permanent || !input.has_role_access {
-        assert!(!may_auto_approve(input));
-    }
-}
-
-#[kani::proof]
-fn agents_need_the_operator_opt_in() {
-    let input = any_auto_approval();
-    if input.requester_is_agent && !input.agents_auto_approve {
-        assert!(!may_auto_approve(input));
-    }
-}
-
-#[kani::proof]
-fn the_human_rule_is_unchanged() {
-    let input = AutoApproval {
-        requester_is_agent: false,
-        ..any_auto_approval()
-    };
-    assert_eq!(
-        may_auto_approve(input),
-        !input.permanent
-            && input.has_role_access
-            && input.auto_approve_existing_access
-            && !input.target_requires_approval
-    );
-}
-
-#[kani::proof]
-fn agents_request_only_temporary_access_within_their_roles() {
-    let has_role_access: bool = kani::any();
-    let permanent: bool = kani::any();
-    if agent_may_request(has_role_access, permanent) {
-        assert!(has_role_access && !permanent);
-    }
-}
+// Which targets an agent may request and when it is auto-approved are proved
+// with everyone else's rules in `ticket_requests.rs`.
 
 #[kani::proof]
 fn a_credential_is_unusable_from_its_expiry_instant() {
     let expiry: i128 = kani::any();
     let now: i128 = kani::any();
     assert_eq!(credential_is_current(expiry, now), now < expiry);
+    kani::cover!(credential_is_current(expiry, now), "a credential in use");
 }
 
 #[kani::proof]
@@ -92,6 +33,14 @@ fn an_accepted_credential_expiry_is_in_the_future_and_within_the_maximum() {
             assert!(i128::from(expiry) - i128::from(now) > i128::from(max_lifetime));
         }
     }
+    kani::cover!(
+        check_credential_expiry(now, expiry, max_lifetime).is_ok(),
+        "an expiry is accepted"
+    );
+    kani::cover!(
+        check_credential_expiry(now, expiry, max_lifetime) == Err(ExpiryRejection::BeyondMaximum),
+        "an expiry beyond the maximum is refused"
+    );
 }
 
 fn any_report_shape() -> ReportShape {
@@ -117,6 +66,7 @@ fn an_accepted_report_is_within_every_bound() {
         assert!(!shape.body_has_nul);
         assert!(shape.stored < shape.max_stored);
     }
+    kani::cover!(check_report(shape).is_ok(), "a report is accepted");
 }
 
 #[kani::proof]

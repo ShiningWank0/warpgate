@@ -6,6 +6,7 @@ use serde::Serialize;
 use warpgate_common::{Target as TargetConfig, WarpgateError};
 use warpgate_common_http::SessionAuthorization;
 use warpgate_core::ConfigProvider;
+use warpgate_core::ticket_requests::may_request_ticket_for;
 use warpgate_db_entities::Target;
 
 use crate::api::auth_scheme::AuthedSession;
@@ -64,18 +65,22 @@ impl Api {
 
         targets.retain(|t| !t.ticket_requests_disabled);
 
-        if !policy.ticket_request_show_all_targets {
-            let authorized_ids = match &ctx.auth {
-                warpgate_common_http::RequestAuthorization::AdminToken => HashSet::default(),
-                auth => {
-                    services
-                        .config_provider
-                        .authorized_target_ids(auth.user_id())
-                        .await?
-                }
-            };
-            targets.retain(|t| authorized_ids.contains(&t.id));
-        }
+        let authorized_ids = match &ctx.auth {
+            warpgate_common_http::RequestAuthorization::AdminToken => HashSet::default(),
+            auth => {
+                services
+                    .config_provider
+                    .authorized_target_ids(auth.user_id())
+                    .await?
+            }
+        };
+        targets.retain(|t| {
+            may_request_ticket_for(
+                policy.ticket_request_show_all_targets,
+                t.ticket_requests_role_holders_only,
+                authorized_ids.contains(&t.id),
+            )
+        });
 
         let result: Vec<TicketRequestTarget> = targets
             .into_iter()

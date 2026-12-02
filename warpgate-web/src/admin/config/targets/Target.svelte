@@ -635,6 +635,27 @@
                                 </label>
 
                                 <label
+                                    for="ticketRequestsRoleHoldersOnly"
+                                    class="d-flex align-items-center mb-2"
+                                >
+                                    <Input
+                                        id="ticketRequestsRoleHoldersOnly"
+                                        class="mb-0 me-2"
+                                        type="switch"
+                                        on:change={() => {
+                                            target.ticketRequestsRoleHoldersOnly =
+                                                !target.ticketRequestsRoleHoldersOnly
+                                            update()
+                                        }}
+                                        checked={target.ticketRequestsRoleHoldersOnly}
+                                    />
+                                    <div>
+                                        Only users who hold a role for this
+                                        target can see it or request tickets
+                                    </div>
+                                </label>
+
+                                <label
                                     for="ticketRequireApproval"
                                     class="d-flex align-items-center mb-2"
                                 >

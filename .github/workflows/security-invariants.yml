@@ -17,7 +17,8 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Above the 210 min worst case of the per-run limits in security/kani/check.sh.
+    timeout-minutes: 225
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,3 +36,21 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p warpgate-core --features sqlite --lib security_invariant
+
+  test-redaction:
+    name: Redaction pipeline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      REDACT_FUZZ_CASES: "2000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p warpgate-redact
+      - name: Reader self-check as root
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin redact-reader
+          sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME REDACT_TEST_READER=redact-reader \
+            "$(command -v cargo)" test --locked -p warpgate-redact --test self_check -- --nocapture

@@ -36,9 +36,12 @@ These properties are enforced by the gateway, not by the client:
   an agent.
 * An agent's request is approved automatically only if the same request from
   a human would be **and** the operator set `agents.auto_approve: true`. A
-  target with `ticket_require_approval` always waits for a human. The rule is
-  `warpgate_common::agent_policy::may_auto_approve`; Kani proves it is never
-  wider for agents than for humans (`security/kani/agent_policy.rs`).
+  target with `ticket_require_approval` always waits for a human. Agents and
+  people go through the same rules in
+  `warpgate_common::ticket_request_policy`: `may_request_target`,
+  `may_request_permanent` and `auto_approves_request` add the agent
+  conditions to the human rule. Kani proves they are never wider for agents
+  than for people (`security/kani/ticket_requests.rs`).
 * Agent requests must name a duration. Tickets are capped by the target's and
   the global maximum, and their lifetime starts at activation.
 * Admin-issued tickets for an agent need an expiry.

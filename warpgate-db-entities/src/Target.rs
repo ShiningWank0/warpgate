@@ -60,6 +60,9 @@ pub struct Model {
     pub ticket_requests_disabled: bool,
     pub ticket_require_approval: bool,
     pub ticket_max_uses: Option<i16>,
+    /// Only users who hold a role for the target can see it among the
+    /// requestable targets or request a ticket for it
+    pub ticket_requests_role_holders_only: bool,
     pub require_approval: bool,
     pub provider: Option<ProviderId>,
 }
@@ -107,6 +110,7 @@ impl TryFrom<Model> for Target {
             group_id: model.group_id,
             ticket_max_duration_seconds: model.ticket_max_duration_seconds,
             ticket_requests_disabled: model.ticket_requests_disabled,
+            ticket_requests_role_holders_only: model.ticket_requests_role_holders_only,
             ticket_require_approval: model.ticket_require_approval,
             ticket_max_uses: model.ticket_max_uses,
             provider: model.provider,

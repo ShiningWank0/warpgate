@@ -33,6 +33,10 @@ Automation and AI agents use [agent accounts](agent-accounts.md) instead of
 user accounts: they hold no standing login, reach only a small request API,
 and receive their tickets through the same approval queue.
 
+Limit what each target lets a ticket holder open with its
+[SSH channel policy](ssh-channel-policy.md). For agents, use exec only with no
+forwarding.
+
 A forced SSH disconnect ends access through Warpgate. Processes deliberately
 detached on the target can outlive the connection. Use the target's service
 manager or session cgroup policy when detached processes must also end.
@@ -61,6 +65,28 @@ Requesters choose temporary or permanent access. Reviewers can change the
 type before approving. Temporary approval enables self-service activation
 of a ticket. If a permanent request is approved as temporary, its ticket
 is capped at five minutes as well as the configured maxima.
+
+## Targets only role holders may request
+
+Showing targets outside users' roles for requests applies to every target.
+To keep a target, such as one that logs in as `root`, out of that list,
+turn on **Only users who hold a role for this target can see it or request
+tickets** on the target (`ticket_requests_role_holders_only` in the API and
+GitOps). Users without one of the target's roles then do not see it among
+the requestable targets, and a request for it is refused with the same
+"Target not found" answer as for a target that does not exist. The check
+runs on the server for both the list and the request.
+
+Role holders can still request a ticket for it. Combine the option with
+**Always require admin approval** (`ticket_require_approval`) so such a
+request is never auto-approved, and with `require_approval` if every
+connection should be held for an administrator.
+
+Without this option, the only way to get the same visibility with existing
+settings is to turn off showing targets outside users' roles globally,
+which also hides every other target from users without a role for it.
+`ticket_requests_disabled` hides the target from everyone, role holders
+included.
 
 Permanent approval records the decision without granting live access.
 Reference the request UUID in the user-role change and apply it from the

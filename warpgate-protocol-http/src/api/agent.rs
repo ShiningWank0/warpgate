@@ -12,9 +12,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::agent_policy::{
-    AutoApproval, MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection,
-    may_auto_approve,
+    MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_TITLE_CHARS, ReportRejection,
 };
+use warpgate_common::ticket_request_policy::{auto_approves_request, may_request_target};
 use warpgate_common::{UserId, WarpgateError};
 use warpgate_common_http::{AuthenticatedRequestContext, RequestAuthorization};
 use warpgate_core::ConfigProvider;
@@ -378,20 +378,29 @@ impl Api {
             .authorized_target_ids(agent.user_id)
             .await?;
         let mut targets = services.config_provider.list_targets().await?;
-        targets.retain(|t| !t.ticket_requests_disabled && authorized.contains(&t.id));
+        // The same rule the request itself is checked with
+        targets.retain(|t| {
+            !t.ticket_requests_disabled
+                && may_request_target(
+                    policy.ticket_request_show_all_targets,
+                    t.ticket_requests_role_holders_only,
+                    authorized.contains(&t.id),
+                    true,
+                )
+        });
         targets.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(TargetsResponse::Ok(Json(
             targets
                 .into_iter()
                 .map(|t| AgentTarget {
-                    requires_approval: !may_auto_approve(AutoApproval {
-                        permanent: false,
-                        has_role_access: true,
-                        auto_approve_existing_access: policy.ticket_auto_approve_existing_access,
-                        target_requires_approval: t.ticket_require_approval,
-                        requester_is_agent: true,
+                    requires_approval: !auto_approves_request(
+                        false,
+                        true,
+                        policy.ticket_auto_approve_existing_access,
+                        t.ticket_require_approval,
+                        true,
                         agents_auto_approve,
-                    }),
+                    ),
                     max_duration_seconds: t
                         .ticket_max_duration_seconds
                         .or(policy.ticket_max_duration_seconds),

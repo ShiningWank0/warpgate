@@ -27,6 +27,7 @@ use warpgate_common::auth::{
 };
 use warpgate_common::eventhub::{EventHub, EventSender};
 use warpgate_common::helpers::username::username_eq_ci;
+use warpgate_common::ssh_channel_policy::SshChannelKind;
 use warpgate_common::{
     Secret, TargetOptions, TargetSSHOptions, TargetSessionId, UserFacingReason, UserSessionId,
     WarpgateError,
@@ -47,6 +48,7 @@ use warpgate_core::{
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 
+use super::channel_policy::{ChannelPolicyState, Refused};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
 use super::client_closer::ClientCloser;
@@ -193,6 +195,8 @@ pub struct ServerSession {
     /// Closes the client connection at teardown. Without it the connection
     /// would last until russh's inactivity timer. `None` once used
     client_closer: Option<ClientCloser>,
+    /// The selected target's SSH channel policy
+    channel_policy: ChannelPolicyState,
 }
 
 fn session_debug_tag(id: &UserSessionId, remote_address: &SocketAddr) -> String {
@@ -384,6 +388,7 @@ impl ServerSession {
             ticket_max_ttl: settings.ssh.ticket_max_ttl,
             probe: ProbeState::NoAttempt,
             client_closer: Some(client_closer),
+            channel_policy: ChannelPolicyState::Unknown,
         };
 
         let mut so_rx = this.service_output.subscribe();
@@ -827,6 +832,40 @@ impl ServerSession {
         Err(error)
     }
 
+    /// Whether the target may open a channel of `kind` to the client. Such
+    /// channels follow requests the policy already checked, so this only
+    /// stops a target that opens them unasked
+    fn admit_target_channel(&self, channel: Uuid, kind: SshChannelKind) -> bool {
+        match self.channel_policy.admit_from_target(kind) {
+            Ok(()) => true,
+            Err(refused) => {
+                self.audit_channel_denied(Some(channel), &refused, "target", None);
+                false
+            }
+        }
+    }
+
+    fn audit_channel_denied(
+        &self,
+        channel: Option<Uuid>,
+        refused: &Refused,
+        requested_by: &'static str,
+        command: Option<&str>,
+    ) {
+        warn!(
+            target: "audit",
+            _type = "SshChannelDenied1",
+            session = %self.id,
+            channel_id = %channel.map(|id| id.to_string()).unwrap_or_default(),
+            target_name = refused.target.as_deref().unwrap_or_default(),
+            user = self.user_info.as_ref().map(|u| u.username.as_str()).unwrap_or_default(),
+            kind = refused.kind.as_str(),
+            requested_by,
+            command = command.unwrap_or_default(),
+            "SSH channel request denied by the target's channel policy"
+        );
+    }
+
     /// Start connecting to the target if we aren't already.
     ///
     /// Timing of this call is important because if the client connection is
@@ -1005,6 +1044,21 @@ impl ServerSession {
                     self.disconnect_server().await;
                     return Ok(());
                 };
+                // The menu runs in a shell on a terminal, and whatever the
+                // client requested meanwhile is queued for this target
+                if let Err(refused) = self.channel_policy.select(
+                    authorization.target().name.clone(),
+                    authorization.options().channel_policy.grants(),
+                ) {
+                    self.audit_channel_denied(None, &refused, "client", None);
+                    self.emit_service_message(&format!(
+                        "Access denied: this target does not allow {}",
+                        refused.kind.as_str()
+                    ))?;
+                    self.request_disconnect();
+                    self.disconnect_server().await;
+                    return Ok(());
+                }
                 let started = self
                     .server_handle
                     .lock()
@@ -1092,7 +1146,10 @@ impl ServerSession {
                     }
                 }
                 Event::Menu(action) => {
-                    if let Err(err) = self.handle_menu_event(action).await {
+                    // In the session's span like the other handlers, so audit
+                    // events from a selection are linked to the session
+                    let span = self.make_logging_span();
+                    if let Err(err) = self.handle_menu_event(action).instrument(span).await {
                         error!(?err, "Menu loop action handler error");
                     }
                 }
@@ -1288,6 +1345,20 @@ impl ServerSession {
     }
 
     async fn handle_server_handler_event(&mut self, event: ServerHandlerEvent) -> Result<()> {
+        // Every request the channel policy governs is decided here, before
+        // any handler forwards it to the target
+        if let Some(kind) = event.policy_kind() {
+            let channel = event
+                .existing_channel()
+                .and_then(|channel| self.channels.uuid_for(channel));
+            if let Err(refused) = self.channel_policy.admit(kind) {
+                let command = event.exec_command();
+                self.audit_channel_denied(channel, &refused, "client", command.as_deref());
+                event.refuse().await;
+                return Ok(());
+            }
+        }
+
         match event {
             ServerHandlerEvent::Authenticated(handle) => {
                 self.session_handle = Some(handle.0);
@@ -1336,7 +1407,7 @@ impl ServerSession {
                 if let Some(channel_state) = self.channels.get_mut(&channel_id) {
                     channel_state.mark_pty();
                 }
-                let _ = reply.send(());
+                let _ = reply.send(true);
             }
 
             ServerHandlerEvent::ShellRequest(server_channel_id, reply) => {
@@ -1436,7 +1507,7 @@ impl ServerSession {
 
             ServerHandlerEvent::X11Request(channel, request, reply) => {
                 self._channel_x11_request(channel, request).await?;
-                let _ = reply.send(());
+                let _ = reply.send(true);
             }
 
             ServerHandlerEvent::TcpIpForward(address, port, reply) => {
@@ -1637,7 +1708,9 @@ impl ServerSession {
                 self.handle_unknown_host_key(key, reply).await?;
             }
             RCEvent::ForwardedTcpIp(id, params) => {
-                if let Some(session) = self.session_handle.clone() {
+                if !self.admit_target_channel(id, SshChannelKind::RemotePortForward) {
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.session_handle.clone() {
                     #[allow(clippy::unwrap_used)]
                     let recording = (
                         TrafficRecorderKey::Tcp(
@@ -1669,7 +1742,9 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedStreamlocal(id, params) => {
-                if let Some(session) = self.session_handle.clone() {
+                if !self.admit_target_channel(id, SshChannelKind::RemoteSocketForward) {
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.session_handle.clone() {
                     let recording = (
                         TrafficRecorderKey::Socket(params.socket_path.clone()),
                         SshRecordingMetadata::ForwardedSocket {
@@ -1688,14 +1763,18 @@ impl ServerSession {
                 }
             }
             RCEvent::ForwardedAgent(id) => {
-                if let Some(session) = self.session_handle.clone() {
+                if !self.admit_target_channel(id, SshChannelKind::AgentForward) {
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.session_handle.clone() {
                     self.open_server_channel_in_background(id, async move {
                         session.channel_open_agent().await
                     });
                 }
             }
             RCEvent::X11(id, originator_address, originator_port) => {
-                if let Some(session) = self.session_handle.clone() {
+                if !self.admit_target_channel(id, SshChannelKind::X11Forward) {
+                    let _ = self.send_command(RCCommand::Channel(id, ChannelOperation::Close));
+                } else if let Some(session) = self.session_handle.clone() {
                     self.open_server_channel_in_background(id, async move {
                         session
                             .channel_open_x11(originator_address, originator_port)
@@ -2766,6 +2845,7 @@ impl ServerSession {
 
         let Some(authorization) = authorization else {
             self.target = TargetSelection::Menu;
+            self.channel_policy = ChannelPolicyState::Provisional(vec![]);
             return Ok(());
         };
 
@@ -2774,8 +2854,13 @@ impl ServerSession {
         let target_name = authorization.target().name.clone();
         let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() else {
             self.target = TargetSelection::NotFound(target_name);
+            self.channel_policy = ChannelPolicyState::Unknown;
             warn!("Selected target is not an SSH target");
             return Ok(());
+        };
+        self.channel_policy = ChannelPolicyState::Known {
+            target: target_name,
+            grants: authorization.options().channel_policy.grants(),
         };
 
         let started = self
