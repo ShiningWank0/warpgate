@@ -168,19 +168,16 @@ class Test:
             # Refused at the gateway: the exec request fails, nothing runs
             assert code == 255 and out == b"", refused
 
-        denied = logged(shared_wg, user.username, "SshNamedOperationDenied1")
-        assert {"invalid_value", "malformed", "not_permitted"} <= {
-            entry.get("reason") for entry in denied
-        }
-        requested = logged(shared_wg, user.username, "SshNamedOperationRequested1")
-        assert "echo-word word=alpha" in {entry.get("request") for entry in requested}
-        finished = logged(shared_wg, user.username, "SshNamedOperationFinished1")
-        assert any(
-            entry.get("operation") == "echo-word"
-            and entry.get("ended") == "exit_status"
-            and str(entry.get("exit_code")) == "0"
-            for entry in finished
-        )
+        # Records arrive asynchronously: wait until all expected ones are in
+        expected_reasons = {"invalid_value", "malformed", "not_permitted"}
+        deadline = time.monotonic() + 15
+        while True:
+            denied = logged(shared_wg, user.username, "SshNamedOperationDenied1")
+            reasons = {entry.get("reason") for entry in denied}
+            if expected_reasons <= reasons or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        assert expected_reasons <= reasons, reasons
         # One finished record per accepted operation
         deadline = time.monotonic() + 15
         while True:
@@ -190,12 +187,24 @@ class Test:
                 break
             time.sleep(0.5)
         assert len(finished) == len(requested), (finished, requested)
-        env_denied = [
-            entry
-            for entry in logged(shared_wg, user.username, "SshChannelDenied1")
-            if entry.get("kind") == "env"
-        ]
-        assert any(entry.get("variable") == "LD_PRELOAD" for entry in env_denied)
+        assert "echo-word word=alpha" in {entry.get("request") for entry in requested}
+        assert any(
+            entry.get("operation") == "echo-word"
+            and entry.get("ended") == "exit_status"
+            and str(entry.get("exit_code")) == "0"
+            for entry in finished
+        )
+        deadline = time.monotonic() + 15
+        while True:
+            env_denied = [
+                entry
+                for entry in logged(shared_wg, user.username, "SshChannelDenied1")
+                if entry.get("kind") == "env"
+            ]
+            if env_denied or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        assert any(entry.get("variable") == "LD_PRELOAD" for entry in env_denied), env_denied
 
     def test_the_dispatcher_stops_requests_that_skip_warpgate(
         self, processes: ProcessManager, timeout, dispatcher_port
