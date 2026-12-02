@@ -16,6 +16,9 @@
 | Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
 | Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで |
 | Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
+| Kani | 名前付きの操作: 変更の操作は名前で許可されたときだけ実行でき、読み取りの許可では動かない |
+| Kani | 名前付きの操作: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
+| Kani | 名前付きの操作: カタログの各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
 | SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
@@ -70,6 +73,9 @@ flowchart LR
 | ロールの期限と取り消し | SQL の条件（`UserRoleAssignment` の `revoked_at`、`expires_at`） | e2e（`test_role_expiry.py`、`test_role_access_ends_sessions.py`）。証明の範囲外 |
 | 管理者による接続ごとの承認（`require_approval`） | `warpgate-core/src/approvals` | SQLite、e2e |
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
+| 名前付きの操作の区分と許可、引数の対応、argv の組み立て | `warpgate-named-ops/src/decision.rs` | Kani、Rust |
+| 名前付きの操作の要求の書式、引数の型、カタログの構文 | `warpgate-named-ops/src/request.rs`、`types.rs`、`catalog.rs` | Rust（全数・プロパティテスト）。文字列の処理なので Kani の範囲外 |
+| dispatcher の設定ファイルの所有者、実行アカウント、時間と出力の上限 | `warpgate-named-ops/src/bin/warpgate-dispatcher.rs` | Rust、e2e。証明の範囲外 |
 | ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
 | MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
 
@@ -86,6 +92,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ticket_redemption` | 時刻は UTC のナノ秒を `i128`、残回数は `i16`、寿命の上限は `u128` の全値。時計の正しさとロックは範囲外 |
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
+| `named_operations` | 区分は 2 値、許可は真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。文字列の解析と型の検査は範囲外（Rust のテストで確認） |
 | `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人かは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分は範囲外 |
 
 どのハーネスもループの展開は最大 16 回（`--default-unwind 16`）で足ります。

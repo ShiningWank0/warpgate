@@ -26,12 +26,13 @@ sysroot=$(rustup run "$toolchain" rustc --print sysroot)
 export PATH="$bundle/bin:$PATH"
 export LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests)
+harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests named_operations)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
     warpgate-common/src/ticket_request_policy.rs
     warpgate-protocol-ssh/src/server/session_deadline.rs
+    warpgate-named-ops/src/decision.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.

@@ -1,0 +1,156 @@
+# Sample catalog for Debian and Ubuntu targets.
+#
+# Review every operation before installing it: see docs/named-operations.md.
+# Operations whose output can contain secrets are deliberately absent
+# (printing arbitrary files or environment variables, docker inspect,
+# systemctl show, ps with environment). The document lists why.
+#
+# Accounts used here (create them on the target):
+#   warpgate-observe  unprivileged; member of systemd-journal for logs
+#   root              only for change operations
+
+# --- Read operations --------------------------------------------------
+
+[operation unit-status]
+description = State of one systemd unit, without log lines
+class = read
+run-as = warpgate-observe
+timeout = 10
+max-output = 65536
+program = /usr/bin/systemctl
+args = status --no-pager --lines=0 -- {unit}
+param unit = unit
+
+[operation failed-units]
+description = Units that are in the failed state
+class = read
+run-as = warpgate-observe
+timeout = 10
+max-output = 65536
+program = /usr/bin/systemctl
+args = list-units --failed --no-pager --no-legend
+
+[operation unit-logs]
+description = Recent journal lines of one unit (logs can contain secrets; restrict with an enum where possible)
+class = read
+run-as = warpgate-observe
+timeout = 20
+max-output = 262144
+program = /usr/bin/journalctl
+args = --no-pager --output=short-iso --lines={lines} --since=-{since} --unit={unit}
+param unit = unit
+param lines = integer 1-500
+param since = duration 7d
+
+[operation upgradable-packages]
+description = Packages with a newer version in the configured repositories (from the last apt update)
+class = read
+run-as = warpgate-observe
+timeout = 30
+max-output = 262144
+program = /usr/bin/apt
+args = list --upgradable
+
+[operation package-version]
+description = Installed version of one package
+class = read
+run-as = warpgate-observe
+timeout = 10
+max-output = 4096
+program = /usr/bin/dpkg-query
+args = --show -- {package}
+param package = package
+
+[operation kernel-version]
+description = Running kernel release and machine type
+class = read
+run-as = warpgate-observe
+timeout = 5
+max-output = 4096
+program = /usr/bin/uname
+args = -s -r -v -m
+
+[operation os-release]
+description = Distribution name and version
+class = read
+run-as = warpgate-observe
+timeout = 5
+max-output = 8192
+program = /usr/bin/cat
+args = /etc/os-release
+
+[operation listening-ports]
+description = Listening TCP and UDP sockets, without process details
+class = read
+run-as = warpgate-observe
+timeout = 10
+max-output = 65536
+program = /usr/bin/ss
+args = -H -l -n -t -u
+
+[operation disk-usage]
+description = Usage of mounted file systems
+class = read
+run-as = warpgate-observe
+timeout = 10
+max-output = 65536
+program = /usr/bin/df
+args = -h -x tmpfs -x devtmpfs -x overlay
+
+[operation memory]
+description = Memory and swap usage in MiB
+class = read
+run-as = warpgate-observe
+timeout = 5
+max-output = 4096
+program = /usr/bin/free
+args = -m
+
+[operation uptime]
+description = Uptime and load averages
+class = read
+run-as = warpgate-observe
+timeout = 5
+max-output = 4096
+program = /usr/bin/uptime
+
+[operation containers]
+description = Running containers (docker ps). Access to the Docker socket is root-equivalent; see the document
+class = read
+run-as = root
+timeout = 15
+max-output = 65536
+program = /usr/bin/docker
+args = ps --no-trunc
+
+# --- Change operations ------------------------------------------------
+# Not runnable unless the target's configuration names them explicitly.
+
+[operation restart-unit]
+description = Restart one systemd unit
+class = change
+run-as = root
+timeout = 120
+max-output = 65536
+program = /usr/bin/systemctl
+args = restart --no-block -- {unit}
+param unit = unit
+
+[operation refresh-package-lists]
+description = Download fresh package lists (apt-get update), installing nothing
+class = change
+run-as = root
+timeout = 600
+max-output = 262144
+program = /usr/bin/apt-get
+args = update -q
+
+[operation upgrade-package]
+description = Upgrade one already installed package to the candidate version
+class = change
+run-as = root
+timeout = 1800
+max-output = 1048576
+program = /usr/bin/apt-get
+args = install -q -y --only-upgrade --no-install-recommends -- {package}
+param package = package

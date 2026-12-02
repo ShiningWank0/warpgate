@@ -15,3 +15,10 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, R
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max =>	Some(max) if false =>
+named_operations	warpgate-named-ops/src/decision.rs	Class::Change => granted,	Class::Change => granted || read_allowed,
+named_operations	warpgate-named-ops/src/decision.rs	Class::Read => read_allowed || granted,	Class::Read => true,
+named_operations	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
+named_operations	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
+named_operations	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
+named_operations	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
+named_operations	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
