@@ -22,7 +22,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::api::{Client, TicketRequest};
+use crate::api::{Client, Ticket, TicketRequest};
 use crate::error::{AgentError, ErrorKind, Result};
 
 const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -267,6 +267,56 @@ async fn wait_for_decision(
     }
 }
 
+/// The ticket secret goes to a file only. Standard output (`-`) is refused:
+/// it tends to end up in shell history, CI logs and agent transcripts.
+fn check_secret_destination(path: &std::path::Path) -> Result<()> {
+    if path.as_os_str() == "-" {
+        return Err(AgentError::new(
+            ErrorKind::Rejected,
+            "the ticket secret is only written to a file, never to standard output",
+        )
+        .hint("pass --secret-file with the path of a new file"));
+    }
+    Ok(())
+}
+
+/// What `activate` reports: everything about the ticket except its secret.
+fn activation_summary(
+    ticket: &Ticket,
+    secret_file: &std::path::Path,
+) -> (serde_json::Value, String) {
+    let data = json!({
+        "request": ticket.request,
+        "target_kind": ticket.target_kind,
+        "expires_at": ticket.expires_at,
+        "uses_left": ticket.uses_left,
+        "secret_file": secret_file,
+    });
+    let text = format!(
+        "ticket for {} written to {} (expires {}, uses left {})",
+        ticket.request.target,
+        secret_file.display(),
+        ticket.expires_at.as_deref().unwrap_or("never"),
+        ticket
+            .uses_left
+            .map_or_else(|| "unlimited".into(), |u| u.to_string())
+    );
+    (data, text)
+}
+
+/// What `ssh --json` reports on standard error, without the ticket secret.
+/// It takes the request and expiry only, so the secret cannot be put in.
+fn ssh_summary(request: &TicketRequest, expires_at: Option<&str>, status: u8) -> serde_json::Value {
+    json!({
+        "ok": status == 0,
+        "data": {
+            "request": request,
+            "remote_exit_status": status,
+            "ticket_expires_at": expires_at,
+        }
+    })
+}
+
 fn write_secret_file(path: &PathBuf, secret: &secret::Secret) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
@@ -377,35 +427,11 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             secret_file,
         } => {
             // Refused before activating: activation hands the secret out once
-            if secret_file.as_os_str() == "-" {
-                return Err(AgentError::new(
-                    ErrorKind::Rejected,
-                    "the ticket secret is only written to a file, never to standard output",
-                )
-                .hint("pass --secret-file with the path of a new file"));
-            }
+            check_secret_destination(&secret_file)?;
             let ticket = client.activate(&request).await?;
             write_secret_file(&secret_file, &ticket.secret)?;
-            out.success(
-                &json!({
-                    "request": ticket.request,
-                    "target_kind": ticket.target_kind,
-                    "expires_at": ticket.expires_at,
-                    "uses_left": ticket.uses_left,
-                    "secret_file": secret_file,
-                }),
-                || {
-                    format!(
-                        "ticket for {} written to {} (expires {}, uses left {})",
-                        ticket.request.target,
-                        secret_file.display(),
-                        ticket.expires_at.as_deref().unwrap_or("never"),
-                        ticket
-                            .uses_left
-                            .map_or_else(|| "unlimited".into(), |u| u.to_string())
-                    )
-                },
-            );
+            let (data, text) = activation_summary(&ticket, &secret_file);
+            out.success(&data, || text);
         }
         Command::Ssh {
             target,
@@ -460,14 +486,11 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                 .map_err(|e| e.request(&request.id))?;
             drop(session);
             if out.json {
-                out.emit_json(&json!({
-                    "ok": status == 0,
-                    "data": {
-                        "request": ticket.request,
-                        "remote_exit_status": status,
-                        "ticket_expires_at": ticket.expires_at,
-                    }
-                }));
+                out.emit_json(&ssh_summary(
+                    &ticket.request,
+                    ticket.expires_at.as_deref(),
+                    status,
+                ));
             }
             return Ok(status);
         }
@@ -525,6 +548,58 @@ mod tests {
     #[test]
     fn cli_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    const TICKET_SECRET: &str = "wgticket-0123456789abcdef-SECRET";
+
+    fn ticket() -> Ticket {
+        serde_json::from_value(json!({
+            "request": {
+                "id": "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "target": "db", "status": "activated",
+                "duration_seconds": 600, "reason": "r", "created": "c", "resolved_at": null, "deny_reason": null
+            },
+            "target_kind": "Ssh",
+            "secret": TICKET_SECRET,
+            "expires_at": "2026-12-02T10:00:00Z",
+            "uses_left": 1
+        }))
+        .unwrap()
+    }
+
+    /// The secret reaches nothing the CLI prints: not the JSON or text
+    /// summaries, not `ssh --json`, not debug output, not error messages.
+    #[test]
+    fn the_ticket_secret_is_never_printed() {
+        let ticket = ticket();
+        assert_eq!(ticket.secret.expose(), TICKET_SECRET);
+        let path = PathBuf::from("/tmp/ticket");
+        let (data, text) = activation_summary(&ticket, &path);
+        let json_output = json!({"ok": true, "data": data}).to_string();
+        for printed in [
+            json_output,
+            text,
+            ssh_summary(&ticket.request, ticket.expires_at.as_deref(), 0).to_string(),
+            format!("{ticket:?}"),
+        ] {
+            assert!(!printed.contains(TICKET_SECRET), "{printed}");
+            assert!(!printed.contains("SECRET"), "{printed}");
+        }
+        // Errors carry what the gateway said, never the secret
+        let error =
+            api::error_for_status(reqwest::StatusCode::CONFLICT, "already activated".into());
+        assert!(
+            !serde_json::to_string(&error)
+                .unwrap()
+                .contains(TICKET_SECRET)
+        );
+    }
+
+    #[test]
+    fn the_secret_goes_to_a_file_only() {
+        let refused = check_secret_destination(std::path::Path::new("-")).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Rejected);
+        assert_eq!(refused.exit_code, 11);
+        assert!(check_secret_destination(std::path::Path::new("./ticket")).is_ok());
     }
 
     #[test]
