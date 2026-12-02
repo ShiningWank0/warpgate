@@ -585,10 +585,11 @@ mod db_tests {
         let db = db().await;
         let bot = account(&db, "agent-bot", true).await;
         // Even a password row that slipped past the admin API is useless.
+        let password = Uuid::new_v4().to_string();
         warpgate_db_entities::PasswordCredential::ActiveModel {
             id: Set(Uuid::new_v4()),
             user_id: Set(bot),
-            argon_hash: Set(warpgate_common::helpers::hash::hash_password("pw")),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password(&password)),
             ..Default::default()
         }
         .insert(&db)
@@ -599,7 +600,7 @@ mod db_tests {
             provider
                 .validate_credential(
                     "agent-bot",
-                    &AuthCredential::Password(warpgate_common::Secret::new("pw".into()))
+                    &AuthCredential::Password(warpgate_common::Secret::new(password.clone()))
                 )
                 .await
                 .unwrap()
