@@ -1531,6 +1531,20 @@ mod tests {
     }
 
     #[test]
+    fn named_routes_take_non_ascii_target_names() {
+        // The kubeconfig of the web UI percent-encodes the name
+        assert_eq!(
+            named_target_path(
+                "/%E6%9C%AC%E7%95%AA%E3%82%AF%E3%83%A9%E3%82%B9%E3%82%BF%E3%83%BC/api"
+            )
+            .unwrap(),
+            ("本番クラスター".into(), "api".into()),
+        );
+        // Not UTF-8
+        assert!(named_target_path("/%E6%9C/api").is_err());
+    }
+
+    #[test]
     fn normal_stream_teardown_is_not_an_error() {
         // One direction closes, the other fails writing into it.
         let closed =
