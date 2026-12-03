@@ -1,8 +1,11 @@
 /*
  * Appearance marks (fork addition): the fixed colour palette.
  *
- * Every colour has three tokens, each with a light- and a dark-theme value
- * picked by the page's `color-scheme` (both themes set it on <body>):
+ * Every colour has three tokens, each with a light- and a dark-theme value.
+ * The dark values apply when `data-wg-mark-theme="dark"` is on <html>; marks.ts
+ * keeps that attribute in step with the theme file the app has loaded.
+ * (Not `light-dark()`: the build rewrites it into variables only Bootstrap's
+ * `data-bs-theme` sets, which this app does not use.)
  *   text  the name in that colour; at least 4.5:1 on `soft` and on the page
  *   soft  the background of a name chip
  *   edge  the strip along a row or header that belongs to the object
@@ -11,39 +14,72 @@
  * which keep the theme's accent colour.
  */
 :root {
-    --wg-mark-red-text: light-dark(#991b1b, #fca5a5);
-    --wg-mark-red-soft: light-dark(#fee2e2, #450a0a);
-    --wg-mark-red-edge: light-dark(#dc2626, #f87171);
-    --wg-mark-orange-text: light-dark(#9a3412, #fdba74);
-    --wg-mark-orange-soft: light-dark(#ffedd5, #431407);
-    --wg-mark-orange-edge: light-dark(#c2410c, #fb923c);
-    --wg-mark-yellow-text: light-dark(#854d0e, #fcd34d);
-    --wg-mark-yellow-soft: light-dark(#fef3c7, #422006);
-    --wg-mark-yellow-edge: light-dark(#b45309, #fbbf24);
-    --wg-mark-green-text: light-dark(#166534, #86efac);
-    --wg-mark-green-soft: light-dark(#dcfce7, #052e16);
-    --wg-mark-green-edge: light-dark(#15803d, #4ade80);
-    --wg-mark-teal-text: light-dark(#115e59, #5eead4);
-    --wg-mark-teal-soft: light-dark(#ccfbf1, #042f2e);
-    --wg-mark-teal-edge: light-dark(#0d9488, #2dd4bf);
-    --wg-mark-blue-text: light-dark(#1e40af, #93c5fd);
-    --wg-mark-blue-soft: light-dark(#dbeafe, #172554);
-    --wg-mark-blue-edge: light-dark(#2563eb, #60a5fa);
-    --wg-mark-indigo-text: light-dark(#3730a3, #a5b4fc);
-    --wg-mark-indigo-soft: light-dark(#e0e7ff, #1e1b4b);
-    --wg-mark-indigo-edge: light-dark(#4f46e5, #818cf8);
-    --wg-mark-purple-text: light-dark(#6b21a8, #d8b4fe);
-    --wg-mark-purple-soft: light-dark(#f3e8ff, #3b0764);
-    --wg-mark-purple-edge: light-dark(#9333ea, #c084fc);
-    --wg-mark-pink-text: light-dark(#9d174d, #f9a8d4);
-    --wg-mark-pink-soft: light-dark(#fce7f3, #500724);
-    --wg-mark-pink-edge: light-dark(#db2777, #f472b6);
-    --wg-mark-gray-text: light-dark(#3f3f46, #d4d4d8);
-    --wg-mark-gray-soft: light-dark(#f4f4f5, #27272a);
-    --wg-mark-gray-edge: light-dark(#71717a, #a1a1aa);
+    --wg-mark-red-text: #991b1b;
+    --wg-mark-red-soft: #fee2e2;
+    --wg-mark-red-edge: #dc2626;
+    --wg-mark-orange-text: #9a3412;
+    --wg-mark-orange-soft: #ffedd5;
+    --wg-mark-orange-edge: #c2410c;
+    --wg-mark-yellow-text: #854d0e;
+    --wg-mark-yellow-soft: #fef3c7;
+    --wg-mark-yellow-edge: #b45309;
+    --wg-mark-green-text: #166534;
+    --wg-mark-green-soft: #dcfce7;
+    --wg-mark-green-edge: #15803d;
+    --wg-mark-teal-text: #115e59;
+    --wg-mark-teal-soft: #ccfbf1;
+    --wg-mark-teal-edge: #0d9488;
+    --wg-mark-blue-text: #1e40af;
+    --wg-mark-blue-soft: #dbeafe;
+    --wg-mark-blue-edge: #2563eb;
+    --wg-mark-indigo-text: #3730a3;
+    --wg-mark-indigo-soft: #e0e7ff;
+    --wg-mark-indigo-edge: #4f46e5;
+    --wg-mark-purple-text: #6b21a8;
+    --wg-mark-purple-soft: #f3e8ff;
+    --wg-mark-purple-edge: #9333ea;
+    --wg-mark-pink-text: #9d174d;
+    --wg-mark-pink-soft: #fce7f3;
+    --wg-mark-pink-edge: #db2777;
+    --wg-mark-gray-text: #3f3f46;
+    --wg-mark-gray-soft: #f4f4f5;
+    --wg-mark-gray-edge: #71717a;
 
     /* How much of `soft` a marked row or header is washed with */
     --wg-mark-region-strength: 45%;
+}
+
+:root[data-wg-mark-theme="dark"] {
+    --wg-mark-red-text: #fca5a5;
+    --wg-mark-red-soft: #450a0a;
+    --wg-mark-red-edge: #f87171;
+    --wg-mark-orange-text: #fdba74;
+    --wg-mark-orange-soft: #431407;
+    --wg-mark-orange-edge: #fb923c;
+    --wg-mark-yellow-text: #fcd34d;
+    --wg-mark-yellow-soft: #422006;
+    --wg-mark-yellow-edge: #fbbf24;
+    --wg-mark-green-text: #86efac;
+    --wg-mark-green-soft: #052e16;
+    --wg-mark-green-edge: #4ade80;
+    --wg-mark-teal-text: #5eead4;
+    --wg-mark-teal-soft: #042f2e;
+    --wg-mark-teal-edge: #2dd4bf;
+    --wg-mark-blue-text: #93c5fd;
+    --wg-mark-blue-soft: #172554;
+    --wg-mark-blue-edge: #60a5fa;
+    --wg-mark-indigo-text: #a5b4fc;
+    --wg-mark-indigo-soft: #1e1b4b;
+    --wg-mark-indigo-edge: #818cf8;
+    --wg-mark-purple-text: #d8b4fe;
+    --wg-mark-purple-soft: #3b0764;
+    --wg-mark-purple-edge: #c084fc;
+    --wg-mark-pink-text: #f9a8d4;
+    --wg-mark-pink-soft: #500724;
+    --wg-mark-pink-edge: #f472b6;
+    --wg-mark-gray-text: #d4d4d8;
+    --wg-mark-gray-soft: #27272a;
+    --wg-mark-gray-edge: #a1a1aa;
 }
 
 .wg-mark-c-red {

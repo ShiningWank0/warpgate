@@ -55,8 +55,14 @@ import {
     type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons'
 import type { MarkColor, MarkIcon } from 'gateway/lib/api'
+import { currentThemeFile } from 'theme'
 
 import './marks.css'
+
+// Picks the light or dark values in marks.css
+currentThemeFile.subscribe(name => {
+    document.documentElement.dataset.wgMarkTheme = name
+})
 
 export type { MarkColor, MarkIcon }
 
