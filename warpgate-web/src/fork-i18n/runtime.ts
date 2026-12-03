@@ -39,6 +39,10 @@ if (language === 'ja') {
         // Warpgate's own pages, not a target's page with the embedded menu
         if (location.pathname.startsWith('/@warpgate')) {
             document.documentElement.lang = 'ja'
+            // Japanese has no spaces: keep each word of the top menu on one line
+            const style = document.createElement('style')
+            style.textContent = ':lang(ja) header a { word-break: keep-all }'
+            document.head.append(style)
         }
     } catch (error) {
         // The English texts are still there

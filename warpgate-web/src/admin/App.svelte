@@ -199,7 +199,7 @@
             </div>
         </main>
 
-        <footer class="d-flex mt-5 gap-3">
+        <footer class="d-flex flex-wrap mt-5 gap-3">
             <div>
                 {$serverInfo?.version}
             </div>
