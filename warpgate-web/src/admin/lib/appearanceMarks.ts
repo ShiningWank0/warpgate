@@ -1,8 +1,14 @@
 // Appearance marks (fork addition) for the admin UI: every mark, loaded once
 // on first use and updated in place after an edit.
 
-import { cleanMark, type Mark } from 'common/appearance-marks/marks'
-import { writable } from 'svelte/store'
+import {
+    applyRegion,
+    cleanMark,
+    type Mark,
+    regionClasses,
+    tintClasses,
+} from 'common/appearance-marks/marks'
+import { derived, get, writable } from 'svelte/store'
 import { api } from './api'
 
 export type MarkKind = 'user' | 'role' | 'target'
@@ -71,4 +77,40 @@ export async function saveAdminMark(
         }
         return marks
     })
+}
+
+/** `$adminTint(kind, id)`: classes that tint a badge in the object's colour */
+export const adminTint = derived(
+    adminMarks,
+    marks => (kind: MarkKind, id: string | null | undefined) =>
+        id ? tintClasses(marks[kind].get(id)) : '',
+)
+
+/** `$adminRegionClass(kind, id)`: `adminRegion` for components with a `class` */
+export const adminRegionClass = derived(
+    adminMarks,
+    marks => (kind: MarkKind, id: string | null | undefined) =>
+        id ? regionClasses(marks[kind].get(id)) : '',
+)
+
+/** `use:adminRegion={[kind, id]}`: the element belongs to that object and
+ * takes its colour lightly (edge strip, wash). Without a colour, nothing. */
+export function adminRegion(
+    node: HTMLElement,
+    param: [MarkKind, string | null | undefined],
+) {
+    ensureAdminMarks()
+    let current = param
+    const unsubscribe = adminMarks.subscribe(marks => {
+        const [kind, id] = current
+        applyRegion(node, id ? marks[kind].get(id) : undefined)
+    })
+    return {
+        update(next: [MarkKind, string | null | undefined]) {
+            current = next
+            const [kind, id] = next
+            applyRegion(node, id ? get(adminMarks)[kind].get(id) : undefined)
+        },
+        destroy: unsubscribe,
+    }
 }

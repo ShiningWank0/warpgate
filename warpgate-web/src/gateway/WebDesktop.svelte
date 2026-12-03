@@ -14,7 +14,8 @@
     import { stringifyError } from 'common/errors'
     import { handleReauthError } from 'common/reauth'
     import WebClientStatus from 'common/WebClientStatus.svelte'
-    import GatewayMark from 'gateway/lib/GatewayMark.svelte'
+    import { targetRegion } from 'gateway/lib/appearanceMarks'
+    import GatewayName from 'gateway/lib/GatewayName.svelte'
     import { debounceTime, distinctUntilChanged, Subject } from 'rxjs'
     import { onDestroy, onMount } from 'svelte'
     import Fa from 'svelte-fa'
@@ -528,10 +529,12 @@
 />
 
 <div class="desktop-web-client d-flex flex-column" bind:this={rootElement}>
-    <div class="toolbar d-flex align-items-center gap-2 p-2">
-        <GatewayMark targetName={sessionInfo?.targetName} />
+    <div
+        class="toolbar d-flex align-items-center gap-2 p-2"
+        use:targetRegion={sessionInfo?.targetName}
+    >
         <span class="me-auto text-muted small"
-            >{sessionInfo?.targetName ?? ''}</span
+            ><GatewayName name={sessionInfo?.targetName} byName /></span
         >
         {#if !opening}
             <div class="me-3">

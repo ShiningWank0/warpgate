@@ -164,3 +164,31 @@ export function cleanMark(mark: Mark | null | undefined): Mark | undefined {
     const icon = isIcon(mark?.icon) ? mark.icon : undefined
     return color || icon ? { color, icon } : undefined
 }
+
+/** Classes that tint a badge in the mark's colour; empty without a colour */
+export function tintClasses(mark: Mark | null | undefined): string {
+    const color = colorClass(cleanMark(mark)?.color)
+    return color ? `wg-tinted ${color}` : ''
+}
+
+/** Classes for an element that belongs to a coloured object; empty without
+ * a colour. For components that take a `class`; elements use `applyRegion`. */
+export function regionClasses(mark: Mark | null | undefined): string {
+    const color = colorClass(cleanMark(mark)?.color)
+    return color ? `wg-region ${color}` : ''
+}
+
+const REGION_CLASSES = ['wg-region', ...MARK_COLORS.map(c => `wg-mark-c-${c}`)]
+
+/** Marks an element as belonging to a coloured object (edge strip, light
+ * wash), or removes that again. Leaves every other class alone. */
+export function applyRegion(
+    node: HTMLElement,
+    mark: Mark | null | undefined,
+): void {
+    node.classList.remove(...REGION_CLASSES)
+    const color = colorClass(cleanMark(mark)?.color)
+    if (color) {
+        node.classList.add('wg-region', color)
+    }
+}

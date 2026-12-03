@@ -5,8 +5,9 @@
         DropdownMenu,
         DropdownToggle,
     } from '@sveltestrap/sveltestrap'
-    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AdminName from 'admin/lib/AdminName.svelte'
     import { api, type LdapServerResponse, type User } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import { adminPermissions } from 'admin/lib/store'
     import ItemList, {
         type LoadOptions,
@@ -89,11 +90,15 @@
                     ? `/manage/agents/${user.id}`
                     : `/manage/users/${user.id}`}
                 use:link
+                use:adminRegion={['user', user.id]}
             >
                 <div>
                     <strong class="me-auto">
-                        <AdminMark kind="user" id={user.id} />
-                        {user.username}
+                        <AdminName
+                            kind="user"
+                            id={user.id}
+                            name={user.username}
+                        />
                     </strong>
                     {#if user.description}
                         <small class="d-block text-muted"

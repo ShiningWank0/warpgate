@@ -20,7 +20,7 @@
         ModalHeader,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
-    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AdminName from 'admin/lib/AdminName.svelte'
     import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         type AdminRole,
@@ -29,6 +29,7 @@
         type User,
         type UserRoleAssignmentResponse,
     } from 'admin/lib/api'
+    import { adminRegionClass } from 'admin/lib/appearanceMarks'
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import { adminPermissions } from 'admin/lib/store'
@@ -331,9 +332,17 @@
                 <Alert color="danger">{error}</Alert>
             {/if}
 
-            <PageSummaryBar title={user?.username ?? ''} subtitle="User">
-                {#snippet leading()}
-                    <AdminMark kind="user" id={user?.id} />
+            <PageSummaryBar
+                title={user?.username ?? ''}
+                subtitle="User"
+                class={$adminRegionClass('user', user?.id)}
+            >
+                {#snippet titleContent()}
+                    <AdminName
+                        kind="user"
+                        id={user?.id}
+                        name={user?.username}
+                    />
                 {/snippet}
             </PageSummaryBar>
 
@@ -441,11 +450,11 @@
                                                 ? 'text-decoration-line-through text-muted'
                                                 : ''}"
                                         >
-                                            <AdminMark
+                                            <AdminName
                                                 kind="role"
                                                 id={role.id}
+                                                name={role.name}
                                             />
-                                            {role.name}
                                         </div>
                                         {#if isActive && activeAssignment}
                                             <div
@@ -581,6 +590,7 @@
                     <AppearancePicker
                         kind="user"
                         id={user.id}
+                        name={user.username}
                         disabled={!$adminPermissions.usersEdit}
                     />
                 </Section>

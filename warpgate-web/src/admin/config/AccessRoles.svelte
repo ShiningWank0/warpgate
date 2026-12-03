@@ -1,6 +1,7 @@
 <script lang="ts">
-    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AdminName from 'admin/lib/AdminName.svelte'
     import { api, type Role } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import ItemList, {
         type LoadOptions,
@@ -56,11 +57,11 @@
                 class="list-group-item list-group-item-action"
                 href="/manage/access-roles/{role.id}"
                 use:link
+                use:adminRegion={['role', role.id]}
             >
                 <div>
                     <strong class="me-auto">
-                        <AdminMark kind="role" id={role.id} />
-                        {role.name}
+                        <AdminName kind="role" id={role.id} name={role.name} />
                     </strong>
                     {#if role.description}
                         <small class="d-block text-muted">

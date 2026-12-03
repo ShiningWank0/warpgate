@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
     import { faBan } from '@fortawesome/free-solid-svg-icons'
-    import MarkView from 'common/appearance-marks/MarkView.svelte'
+    import MarkedName from 'common/appearance-marks/MarkedName.svelte'
     import {
         colorClass,
         colorLabel,
@@ -28,10 +28,12 @@
     interface Props {
         kind: MarkKind
         id: string
+        /** Shown in the preview */
+        name: string
         disabled?: boolean
     }
 
-    const { kind, id, disabled = false }: Props = $props()
+    const { kind, id, name, disabled = false }: Props = $props()
 
     const withIcon = $derived(kind !== 'role')
     const groupName = $derived(`wg-mark-${kind}-${id}`)
@@ -164,14 +166,15 @@
         </div>
     {/if}
 
-    <div class="d-flex align-items-center gap-2 small text-muted">
-        <span>Preview:</span>
-        {#if color || icon}
-            <MarkView mark={{ color, icon: withIcon ? icon : undefined }} />
-        {:else}
-            <span>none</span>
-        {/if}
-        <span class="ms-auto" role="status" aria-live="polite">{status}</span>
+    <div class="d-flex align-items-center gap-2">
+        <span class="small text-muted">Preview:</span>
+        <MarkedName
+            mark={{ color, icon: withIcon ? icon : undefined }}
+            {name}
+        />
+        <span class="small text-muted ms-auto" role="status" aria-live="polite"
+            >{status}</span
+        >
     </div>
     {#if error}
         <div class="text-danger small mt-2" role="alert">{error}</div>
@@ -208,14 +211,15 @@
         height: 2rem;
         border: 1px solid var(--bs-border-color);
         border-radius: 0.375rem;
-        color: var(--wg-mark, var(--bs-body-color));
+        color: var(--wg-mark-text, var(--bs-body-color));
+        background: var(--wg-mark-soft, transparent);
     }
 
     .swatch {
         width: 1rem;
         height: 1rem;
         border-radius: 50%;
-        background: var(--wg-mark);
+        background: var(--wg-mark-edge);
     }
 
     input:checked + .face {
