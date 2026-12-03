@@ -1,6 +1,7 @@
 // Japanese texts of the web UI, keyed by the English text in the components.
 //
-// Written with an LLM and reviewed by hand; corrections are welcome.
+// Written and reviewed with an LLM (Claude); corrections by Japanese readers
+// are welcome.
 // The build turns the components' English texts into lookups in this table
 // (fork-i18n/preprocess.js). A text missing here is shown in English.
 // `node fork-i18n/check.js` lists missing and unused entries; texts that stay
