@@ -643,9 +643,11 @@ export function forkI18nVitePlugin() {
                 return
             }
             const result = transformModule(code)
-            return result.keys.size
-                ? { code: result.code, map: null }
-                : undefined
+            // Changed also when only the import was added: a module may
+            // call __t with values only, which gives no texts to collect
+            return result.code === code
+                ? undefined
+                : { code: result.code, map: null }
         },
     }
 }

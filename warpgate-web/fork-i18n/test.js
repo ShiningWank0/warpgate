@@ -10,6 +10,7 @@ import {
     translateMarkdown,
 } from '../src/fork-i18n/lookup.ts'
 import {
+    forkI18nVitePlugin,
     isTranslatedFile,
     isTranslatedModule,
     placeholderProblem,
@@ -245,6 +246,18 @@ test('explicit __t calls: text collected, template made a message, import added'
     const imported =
         "import { __t } from 'fork-i18n/runtime'\nexport const x = __t('Off')\n"
     assert.equal(transformModule(imported).code, imported)
+})
+
+test('the Vite plugin adds the import to a module that calls __t with values only', () => {
+    const plugin = forkI18nVitePlugin()
+    const source = 'export const label = (v: string) => __t(v)\n'
+    const result = plugin.transform(source, '/w/src/common/labels.ts')
+    assert.ok(result)
+    assert.match(result.code, /^import \{ __t \} from 'fork-i18n\/runtime';/)
+    assert.equal(
+        plugin.transform('export const x = 1\n', '/w/src/a.ts'),
+        undefined,
+    )
 })
 
 test('TypeScript modules: display properties of any case', () => {
