@@ -10,6 +10,7 @@
     } from '@sveltestrap/sveltestrap'
     import AdminName from 'admin/lib/AdminName.svelte'
     import { api, type Target, type TargetGroup } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import { targetAddress } from 'admin/lib/targetAddress'
     import CollapsibleGroupHeader from 'common/CollapsibleGroupHeader.svelte'
@@ -218,6 +219,7 @@
                     class="list-group-item list-group-item-action"
                     href="/manage/targets/{target.id}"
                     use:link
+                    use:adminRegion={['target', target.id]}
                 >
                     {@render cells(target)}
                 </a>
