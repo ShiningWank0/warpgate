@@ -42,9 +42,12 @@ if (language === 'ja') {
             // Japanese has no spaces, so the browser may break a line inside
             // a word. Menu items and buttons stay whole; headings and empty
             // states break between phrases where the browser can (Chromium),
-            // into lines of even length, on a wider measure than English
+            // into lines of even length, on a wider measure than English.
+            // No line starts with 「ー」 or a small kana (a long name that
+            // wraps, for example)
             const style = document.createElement('style')
             style.textContent = [
+                ':lang(ja) body { line-break: strict }',
                 ':lang(ja) :is(header a, .btn) { word-break: keep-all }',
                 ':lang(ja) :is(h1, h2, h3, h4, h5, h6, .empty-state p) { word-break: auto-phrase; text-wrap: balance }',
                 // Above the component's own rule, which may load later
