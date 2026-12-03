@@ -62,7 +62,7 @@
                 icon: withIcon ? icon : undefined,
             })
             if (mine === saveCounter) {
-                status = 'Saved'
+                status = __t('Saved')
             }
         } catch (err) {
             if (mine === saveCounter) {

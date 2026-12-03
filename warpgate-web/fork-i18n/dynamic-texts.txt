@@ -6,3 +6,62 @@ Sessions
 Commands
 Transfers
 Approvals
+# src/common/appearance-marks/marks.ts: colour and icon names
+Red
+Orange
+Yellow
+Green
+Teal
+Blue
+Indigo
+Purple
+Pink
+Gray
+User
+User in a tie
+User with a shield
+User with a gear
+Masked user
+Group
+Robot
+Server
+Database
+Disk
+Desktop
+Laptop
+Phone
+Chip
+Network
+Cloud
+Globe
+Terminal
+Code
+Box
+Cube
+Cubes
+Key
+Lock
+Shield
+Fingerprint
+House
+Building
+Factory
+Flask
+Star
+Flag
+Bolt
+Fire
+Leaf
+Rocket
+Bug
+Gear
+Wrench
+Toolbox
+Book
+Folder
+Envelope
+Bell
+Moon
+Sun
+Snowflake
+Tree
