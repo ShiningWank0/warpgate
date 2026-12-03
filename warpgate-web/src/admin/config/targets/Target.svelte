@@ -9,12 +9,15 @@
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         api,
         type Role,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import HelpText from 'admin/lib/HelpText.svelte'
     import { variantLabel } from 'admin/lib/jsonSchema'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
@@ -202,9 +205,18 @@
                     </ModalFooter>
                 </Modal>
 
-                <div class="page-summary-bar">
+                <div
+                    class="page-summary-bar"
+                    use:adminRegion={['target', target.id]}
+                >
                     <div>
-                        <h1>{target.name}</h1>
+                        <h1>
+                            <AdminName
+                                kind="target"
+                                id={target.id}
+                                name={target.name}
+                            />
+                        </h1>
                         <div class="text-muted d-flex align-items-center gap-2">
                             {#if target.options.kind === 'MySql'}
                                 MySQL target
@@ -485,7 +497,13 @@
                                                     ]}
                                                 />
                                                 <div>
-                                                    <div>{role.name}</div>
+                                                    <div>
+                                                        <AdminName
+                                                            kind="role"
+                                                            id={role.id}
+                                                            name={role.name}
+                                                        />
+                                                    </div>
                                                     {#if role.description}
                                                         <small
                                                             class="text-muted"
@@ -716,6 +734,15 @@
                         {/if}
                     </SectionedForm>
                 </fieldset>
+
+                <Section id="appearance" title="Appearance">
+                    <AppearancePicker
+                        kind="target"
+                        id={target.id}
+                        name={target.name}
+                        disabled={!$adminPermissions.targetsEdit}
+                    />
+                </Section>
             </div>
 
             {#if target}

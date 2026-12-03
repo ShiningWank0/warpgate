@@ -2,6 +2,7 @@ use poem_openapi::OpenApi;
 
 pub mod agent;
 mod api_tokens;
+mod appearance_marks;
 pub mod auth;
 mod auth_scheme;
 pub(crate) mod common;
@@ -34,5 +35,6 @@ pub fn get() -> impl OpenApi {
         web_ssh::Api,
         web_desktop::Api,
         agent::Api,
+        appearance_marks::Api,
     )
 }

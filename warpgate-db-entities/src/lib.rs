@@ -9,6 +9,7 @@ macro_rules! with_every_entity {
             AdminRole,
             AgentCredential,
             AgentReport,
+            AppearanceMark,
             ApiToken,
             CertificateCredential,
             CertificateRevocation,

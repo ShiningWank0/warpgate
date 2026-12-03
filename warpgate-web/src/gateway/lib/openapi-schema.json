@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-68-g20d9fdf8-modified"
+    "version": "v0.31.0-fork.1-57-g61f34802-modified"
   },
   "servers": [
     {
@@ -1941,6 +1941,34 @@
         ],
         "operationId": "agent_get_report"
       }
+    },
+    "/appearance-marks": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppearanceMarks"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          },
+          {
+            "ClusterSecurityScheme": []
+          }
+        ],
+        "operationId": "get_appearance_marks"
+      }
     }
   },
   "components": {
@@ -2306,6 +2334,45 @@
           "UserLocked",
           "IpRejected"
         ]
+      },
+      "AppearanceMark": {
+        "type": "object",
+        "title": "AppearanceMark",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/MarkColor"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/MarkIcon"
+          }
+        }
+      },
+      "AppearanceMarks": {
+        "type": "object",
+        "title": "AppearanceMarks",
+        "required": [
+          "targets"
+        ],
+        "properties": {
+          "user": {
+            "description": "The caller's own mark",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppearanceMark"
+              },
+              {
+                "description": "The caller's own mark"
+              }
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "description": "Marks of the targets the caller can see. Targets without a mark are\nnot listed.",
+            "items": {
+              "$ref": "#/components/schemas/TargetAppearanceMark"
+            }
+          }
+        }
       },
       "ApprovalScope": {
         "type": "string",
@@ -2944,6 +3011,76 @@
           }
         }
       },
+      "MarkColor": {
+        "type": "string",
+        "description": "Colours an administrator can give a user, role or target.",
+        "enum": [
+          "red",
+          "orange",
+          "yellow",
+          "green",
+          "teal",
+          "blue",
+          "indigo",
+          "purple",
+          "pink",
+          "gray"
+        ]
+      },
+      "MarkIcon": {
+        "type": "string",
+        "description": "Icons an administrator can give a user or target. The names are\nFont Awesome (free, solid) icon names.",
+        "enum": [
+          "user",
+          "user-tie",
+          "user-shield",
+          "user-gear",
+          "user-secret",
+          "users",
+          "robot",
+          "server",
+          "database",
+          "hard-drive",
+          "desktop",
+          "laptop",
+          "mobile-screen",
+          "microchip",
+          "network-wired",
+          "cloud",
+          "globe",
+          "terminal",
+          "code",
+          "box",
+          "cube",
+          "cubes",
+          "key",
+          "lock",
+          "shield-halved",
+          "fingerprint",
+          "house",
+          "building",
+          "industry",
+          "flask",
+          "star",
+          "flag",
+          "bolt",
+          "fire",
+          "leaf",
+          "rocket",
+          "bug",
+          "gear",
+          "wrench",
+          "toolbox",
+          "book",
+          "folder",
+          "envelope",
+          "bell",
+          "moon",
+          "sun",
+          "snowflake",
+          "tree"
+        ]
+      },
       "MyTicketModel": {
         "type": "object",
         "title": "MyTicketModel",
@@ -3296,6 +3433,29 @@
           "Unchanged",
           "Failed"
         ]
+      },
+      "TargetAppearanceMark": {
+        "type": "object",
+        "title": "TargetAppearanceMark",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "$ref": "#/components/schemas/MarkColor"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/MarkIcon"
+          }
+        }
       },
       "TargetClickAction": {
         "type": "string",
