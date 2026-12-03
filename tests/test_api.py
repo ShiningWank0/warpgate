@@ -556,7 +556,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="set_target_appearance_mark",
         permission="targets_edit",
         call=lambda api, r: api.set_target_appearance_mark_with_http_info(
-            r["target_id"], sdk.AppearanceMarkRequest(color="red", icon="server")
+            r["target_id"], sdk.AppearanceMarkRequest(color="red")
         ),
         expected_statuses={200},
     ),
