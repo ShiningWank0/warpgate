@@ -235,7 +235,7 @@
                 {/if}
 
                 <a
-                    href="https://warpgate.null.page/gitops/?utm_source=app&utm_content=gitops"
+                    href="https://warpgate.null.page/gitops/"
                     target="_blank"
                     class="d-flex align-items-center gap-2"
                 >
