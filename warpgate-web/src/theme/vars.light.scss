@@ -46,6 +46,7 @@ $form-switch-color: $secondary;
 // $form-check-color: $primary;
 $form-check-input-border: 2px solid rgba(#000, 0.25);
 
+@import "./fork.tokens.light"; // fork design tokens
 @import "bootstrap/scss/variables";
 @import "./vars.common.scss";
 
@@ -85,3 +86,5 @@ $nav-pills-link-active-color: $body-color;
 
 $code-color: #5175a1;
 $code-bg: #e9f0f8;
+
+@import "./fork.vars.post"; // fork design tokens

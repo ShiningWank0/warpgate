@@ -1,0 +1,159 @@
+// Component variables of the fork's design, for both themes. Imported at the
+// end of vars.dark.scss / vars.light.scss, after Bootstrap's and upstream's
+// values, so these win. Uses the palette from fork.tokens.<theme>.scss.
+// Variables only (see fork.tokens.common.scss).
+
+// Links: neutral text with a quiet underline.
+$link-underline-color: rgba($wg-text, 0.35);
+$link-hover-underline-color: $wg-text-strong;
+
+$hr-color: $wg-hairline;
+$hr-opacity: 1;
+
+// Semantic tints used by alerts, badges and *-subtle utilities.
+$primary-bg-subtle: $wg-accent-subtle;
+$secondary-bg-subtle: $wg-neutral-subtle;
+$success-bg-subtle: $wg-success-subtle;
+$info-bg-subtle: $wg-info-subtle;
+$warning-bg-subtle: $wg-warning-subtle;
+$danger-bg-subtle: $wg-danger-subtle;
+
+$primary-border-subtle: $wg-info-border;
+$secondary-border-subtle: $wg-neutral-border;
+$success-border-subtle: $wg-success-border;
+$info-border-subtle: $wg-info-border;
+$warning-border-subtle: $wg-warning-border;
+$danger-border-subtle: $wg-danger-border;
+
+$primary-text-emphasis: $wg-info-emphasis;
+$secondary-text-emphasis: $wg-neutral-emphasis;
+$success-text-emphasis: $wg-success-emphasis;
+$info-text-emphasis: $wg-info-emphasis;
+$warning-text-emphasis: $wg-warning-emphasis;
+$danger-text-emphasis: $wg-danger-emphasis;
+
+// Forms.
+$form-text-color: $wg-text-2;
+$input-disabled-color: $wg-text-2;
+$input-disabled-border-color: $wg-hairline-strong;
+$input-focus-box-shadow: 0 0 0 1px $wg-accent;
+$form-select-focus-box-shadow: $input-focus-box-shadow;
+$input-group-addon-bg: $wg-surface-2;
+$input-group-addon-color: $wg-text;
+$input-group-addon-border-color: $wg-border-control;
+$form-check-input-bg: $wg-surface;
+$form-check-input-checked-bg-color: $wg-accent;
+$form-check-input-checked-border-color: $wg-accent;
+$form-check-input-focus-border: $wg-accent;
+$form-check-input-focus-box-shadow: none;
+$form-check-label-color: null;
+
+// Buttons (colours per variant are set in fork.overrides.scss).
+$btn-padding-x: 1rem;
+$btn-font-weight: $wg-weight-strong;
+$btn-disabled-opacity: 1;
+$btn-focus-box-shadow: none;
+
+// Tables.
+$table-cell-padding-y: $wg-space-2;
+$table-cell-padding-x: 0.75rem;
+$table-th-font-weight: $wg-weight-strong;
+$table-border-color: $wg-hairline;
+$table-group-separator-color: $wg-hairline-strong;
+$table-striped-bg: $wg-surface;
+$table-hover-bg: $wg-surface-2;
+$table-active-bg: $wg-surface-2;
+
+// Lists.
+$list-group-bg: transparent;
+$list-group-color: $wg-text;
+$list-group-border-color: $wg-hairline;
+$list-group-hover-bg: $wg-surface-2;
+$list-group-active-bg: $wg-accent-subtle;
+$list-group-active-color: $wg-text-strong;
+$list-group-active-border-color: $wg-hairline;
+$list-group-action-color: $wg-text;
+$list-group-action-hover-color: $wg-text-strong;
+$list-group-action-active-color: $wg-text-strong;
+$list-group-action-active-bg: $wg-surface-2;
+$list-group-disabled-color: $wg-text-disabled;
+
+// Navigation.
+$nav-link-color: $wg-text;
+$nav-link-hover-color: $wg-text-strong;
+$nav-pills-link-active-color: $wg-text-strong;
+$nav-pills-link-active-bg: $wg-accent-subtle;
+$nav-pills-border-radius: $wg-radius;
+$nav-tabs-border-color: $wg-hairline;
+$nav-tabs-link-hover-border-color: $wg-hairline $wg-hairline $wg-hairline;
+$nav-tabs-link-active-color: $wg-text-strong;
+$nav-tabs-link-active-bg: $wg-canvas;
+$nav-tabs-link-active-border-color: $wg-hairline $wg-hairline $wg-canvas;
+
+$pagination-color: $wg-text;
+$pagination-hover-color: $wg-text-strong;
+$pagination-focus-color: $wg-text-strong;
+$pagination-active-color: $wg-accent-text;
+$pagination-disabled-color: $wg-text-disabled;
+$pagination-border-radius: $wg-radius;
+
+// Menus, dialogs, tooltips: one step up from the canvas, a hairline, no shadow.
+$dropdown-bg: $wg-surface;
+$dropdown-color: $wg-text;
+$dropdown-border-color: $wg-hairline-strong;
+$dropdown-divider-bg: $wg-hairline;
+$dropdown-link-color: $wg-text;
+$dropdown-link-hover-color: $wg-text-strong;
+$dropdown-link-hover-bg: $wg-surface-2;
+$dropdown-link-active-color: $wg-text-strong;
+$dropdown-link-active-bg: $wg-accent-subtle;
+$dropdown-link-disabled-color: $wg-text-disabled;
+$dropdown-box-shadow: none;
+$dropdown-border-radius: $wg-radius;
+$dropdown-padding-y: $wg-space-1;
+$dropdown-item-padding-y: $wg-space-2;
+$dropdown-item-padding-x: $wg-space-3;
+
+$modal-content-bg: $wg-surface;
+$modal-content-color: $wg-text;
+$modal-content-border-color: $wg-hairline-strong;
+$modal-content-border-width: 1px;
+$modal-content-border-radius: $wg-radius-lg;
+$modal-content-box-shadow-xs: none;
+$modal-content-box-shadow-sm-up: none;
+$modal-backdrop-bg: #000;
+$modal-backdrop-opacity: 0.6;
+
+$tooltip-bg: $wg-tooltip-bg;
+$tooltip-color: $wg-tooltip-color;
+$tooltip-opacity: 1;
+$tooltip-border-radius: $wg-radius;
+$tooltip-padding-y: $wg-space-1;
+$tooltip-padding-x: $wg-space-2;
+
+$card-bg: $wg-surface;
+$card-color: $wg-text;
+$card-border-color: $wg-hairline;
+$card-cap-bg: $wg-surface-2;
+$card-border-radius: $wg-radius;
+
+$offcanvas-bg-color: $wg-surface;
+$offcanvas-color: $wg-text;
+$offcanvas-border-color: $wg-hairline-strong;
+$offcanvas-box-shadow: none;
+
+// Alerts: a hairline in the status colour on its tint.
+$alert-border-width: 1px;
+$alert-border-radius: $wg-radius;
+$alert-padding-y: 0.75rem;
+$alert-padding-x: $wg-space-3;
+
+$badge-font-weight: $wg-weight-strong;
+$badge-border-radius: $wg-radius;
+
+$code-color: $wg-code;
+$code-bg: $wg-surface-2;
+
+$box-shadow: none;
+$box-shadow-sm: none;
+$box-shadow-lg: none;
