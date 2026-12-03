@@ -20,9 +20,9 @@
             !parameters ||
             parameters.analyticsConsent !== AnalyticsConsent.On
         ) {
-            return 'Off'
+            return __t('Off')
         }
-        return parameters.analyticsNormal ? 'Normal' : 'Reduced'
+        return parameters.analyticsNormal ? __t('Normal') : __t('Reduced')
     })
 </script>
 

@@ -1,0 +1,61 @@
+// The fork's UI translation at run time. The build rewrites the components'
+// English texts into calls of __t (see fork-i18n/preprocess.js); this module
+// loads the chosen language's dictionary before any component runs, and
+// only when that language is not English.
+
+import { setDefaultOptions } from 'date-fns'
+import {
+    type Dictionary,
+    type Language,
+    pickLanguage,
+    translate,
+} from './lookup'
+
+const STORAGE_KEY = 'warpgate-ui-language'
+
+function storedLanguage(): string | null {
+    try {
+        return localStorage.getItem(STORAGE_KEY)
+    } catch {
+        return null
+    }
+}
+
+export const language: Language = pickLanguage(
+    storedLanguage(),
+    navigator.languages?.length ? navigator.languages : [navigator.language],
+)
+
+let dictionary: Dictionary | undefined
+
+if (language === 'ja') {
+    try {
+        const [ja, dateLocale] = await Promise.all([
+            import('./ja'),
+            import('date-fns/locale/ja'),
+        ])
+        dictionary = ja.default
+        setDefaultOptions({ locale: dateLocale.ja })
+        // Warpgate's own pages, not a target's page with the embedded menu
+        if (location.pathname.startsWith('/@warpgate')) {
+            document.documentElement.lang = 'ja'
+        }
+    } catch (error) {
+        // The English texts are still there
+        console.warn('Could not load the Japanese texts', error)
+    }
+}
+
+export function __t(message: string, ...args: unknown[]): string {
+    return translate(dictionary, message, args)
+}
+
+/** Remember the choice and load the page again in that language */
+export function setLanguage(next: Language): void {
+    try {
+        localStorage.setItem(STORAGE_KEY, next)
+    } catch {
+        // Without storage the choice lasts for nothing; the browser's language stays
+    }
+    location.reload()
+}

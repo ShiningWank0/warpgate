@@ -10,6 +10,7 @@
     import Sidebar from 'common/Sidebar.svelte'
     import { sidebar } from 'common/sidebarState.svelte'
     import ThemeSwitcher from 'common/ThemeSwitcher.svelte'
+    import LanguageSwitcher from 'fork-i18n/LanguageSwitcher.svelte'
     import { SyncStatus } from 'gateway/lib/api'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { get } from 'svelte/store'
@@ -221,6 +222,7 @@
             </div>
             <div class="me-auto"></div>
             <ThemeSwitcher />
+            <LanguageSwitcher />
         </footer>
     </div>
 </Loadable>

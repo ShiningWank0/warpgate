@@ -1,0 +1,8 @@
+# Texts the UI translates where it shows them, from a value that is also
+# used in code (so the build cannot see the text itself). One per line.
+# src/admin/status/SshAudit.svelte: the tabs
+All activity
+Sessions
+Commands
+Transfers
+Approvals
