@@ -74,13 +74,18 @@ impl ImportApi {
                 if existing.is_none()
                     && !warpgate_common::agent_policy::is_reserved_for_agents(&user.username)
                 {
+                    let Some((username, description)) =
+                        super::fork_name_checks::admit_ldap_user(db, user).await?
+                    else {
+                        continue;
+                    };
                     let values = warpgate_db_entities::User::ActiveModel {
                         id: Set(UserId(Uuid::new_v4())),
-                        username: Set(user.username.clone()),
+                        username: Set(username.clone()),
                         credential_policy: Set(serde_json::to_value(
                             parameters.default_credential_policy()?,
                         )?),
-                        description: Set(user.display_name.clone().unwrap_or_default()),
+                        description: Set(description),
                         rate_limit_bytes_per_second: Set(None),
                         ldap_object_uuid: Set(Some(user.object_uuid)),
                         ldap_server_id: Set(Some(server.id)),
@@ -89,7 +94,7 @@ impl ImportApi {
                     };
                     let created = values.insert(db).await?;
                     super::users::on_user_created(db, &created, admin.auth.user_id()).await?;
-                    imported.push(user.username.clone());
+                    imported.push(username);
                 }
             }
         }

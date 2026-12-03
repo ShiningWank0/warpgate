@@ -223,11 +223,13 @@ impl AuthStateStore {
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
     ) -> Result<(User, Box<dyn CredentialPolicy + Sync + Send>), WarpgateError> {
-        let Some(user) = config_provider
-            .list_users()
-            .await?
+        let users = config_provider.list_users().await?;
+        // The exact name first, so that it wins over another that only
+        // matches ignoring case or normalisation (fork_names)
+        let Some(user) = users
             .iter()
-            .find(|u| username_eq_ci(&u.username, username))
+            .find(|u| u.username == username)
+            .or_else(|| users.iter().find(|u| username_eq_ci(&u.username, username)))
             .cloned()
         else {
             record_unknown_user_attempt(

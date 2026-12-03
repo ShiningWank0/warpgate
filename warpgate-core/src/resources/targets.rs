@@ -6,6 +6,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 pub use warpgate_common::TargetDataRequest;
+use warpgate_common::fork_names::NameKind;
 use warpgate_common::{
     RoleId, RowId, SSHTargetAuth, SshClientKeyId, StoredSecrets, Target as TargetConfig,
     TargetGroupId, TargetId, TargetOptions, TargetSecrets, WarpgateError,
@@ -20,8 +21,8 @@ use warpgate_resources::{
 
 use super::audit::{Audited, ChangedBy, Subject, Unaudited};
 use super::{
-    Actor, AdmittedSessions, OwnedEntity, ResourceError, check_name, name_taken, names_of,
-    reveal_inline,
+    Actor, AdmittedSessions, OwnedEntity, ResourceError, check_name, fork_name_rule, name_taken,
+    names_of, reveal_inline,
 };
 use crate::db::is_unique_violation;
 use crate::logging::AuditEvent;
@@ -167,6 +168,14 @@ pub async fn create<C: ConnectionTrait>(
     data: &TargetDataRequest,
 ) -> Result<Unaudited<Target::Model>, ResourceError> {
     check_name(&data.name)?;
+    let admitted = fork_name_rule::admit::<Target::Entity, _>(
+        db,
+        NameKind::Target,
+        &data.name,
+        data.description.as_deref(),
+        None,
+    )
+    .await?;
     let mut model = Target::ActiveModel {
         id: Set(TargetId(Uuid::new_v4())),
         kind: Set((&data.options).into()),
@@ -174,6 +183,7 @@ pub async fn create<C: ConnectionTrait>(
         ..Default::default()
     };
     set_data(&mut model, data)?;
+    admitted.apply(&mut model.name, &mut model.description);
     let target = model.insert(db).await.map_err(name_taken)?;
     Ok(Unaudited::created(target))
 }
@@ -194,8 +204,18 @@ pub async fn update<C: ConnectionTrait>(
         return Err(ResourceError::ProtocolChange);
     }
 
+    let admitted = fork_name_rule::admit::<Target::Entity, _>(
+        db,
+        NameKind::Target,
+        &data.name,
+        data.description.as_deref(),
+        Some((id, &before.name, &before.description)),
+    )
+    .await?;
+
     let mut model: Target::ActiveModel = before.clone().into();
     set_data(&mut model, data)?;
+    admitted.apply(&mut model.name, &mut model.description);
     let after = model.update(db).await.map_err(name_taken)?;
     Ok(Unaudited::updated(before, after))
 }

@@ -5,13 +5,14 @@ use sea_orm::{
     TransactionSession, TransactionTrait,
 };
 use uuid::Uuid;
+use warpgate_common::fork_names::NameKind;
 use warpgate_common::{RowId, TargetGroupId, WarpgateError};
 use warpgate_db_entities::TargetGroup::BootstrapThemeColor;
 use warpgate_db_entities::{Target, TargetGroup, begin_write};
 use warpgate_resources::{Comparable, ComparableValues, ResourceKind, Row, TargetGroupSpec};
 
 use super::audit::{Audited, Subject, Unaudited};
-use super::{Actor, OwnedEntity, ResourceError, check_name, name_taken};
+use super::{Actor, OwnedEntity, ResourceError, check_name, fork_name_rule, name_taken};
 
 impl OwnedEntity for TargetGroup::Entity {
     type Id = TargetGroupId;
@@ -69,12 +70,21 @@ pub async fn create<C: ConnectionTrait>(
     data: &TargetGroupDataRequest,
 ) -> Result<Unaudited<TargetGroup::Model>, ResourceError> {
     check_name(&data.name)?;
+    let admitted = fork_name_rule::admit::<TargetGroup::Entity, _>(
+        db,
+        NameKind::TargetGroup,
+        &data.name,
+        data.description.as_deref(),
+        None,
+    )
+    .await?;
     let mut model = TargetGroup::ActiveModel {
         id: Set(TargetGroupId(Uuid::new_v4())),
         provider: Set(actor.provider_id()),
         ..Default::default()
     };
     set_data(&mut model, data);
+    admitted.apply(&mut model.name, &mut model.description);
     let group = model.insert(db).await.map_err(name_taken)?;
     Ok(Unaudited::created(group))
 }
@@ -91,9 +101,18 @@ pub async fn update<C: ConnectionTrait>(
         .await?
         .ok_or(ResourceError::NotFound)?;
     actor.may_write(before.provider)?;
+    let admitted = fork_name_rule::admit::<TargetGroup::Entity, _>(
+        db,
+        NameKind::TargetGroup,
+        &data.name,
+        data.description.as_deref(),
+        Some((id, &before.name, &before.description)),
+    )
+    .await?;
 
     let mut model: TargetGroup::ActiveModel = before.clone().into();
     set_data(&mut model, data);
+    admitted.apply(&mut model.name, &mut model.description);
     let after = model.update(db).await.map_err(name_taken)?;
     Ok(Unaudited::updated(before, after))
 }

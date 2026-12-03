@@ -100,7 +100,7 @@ export function makeExampleMySQLCommand(opt: ConnectionOptions): string {
 export function makeExampleMySQLURI(opt: ConnectionOptions): string {
     const pwSuffix = opt.ticketSecret ? '' : ':<password>'
     const dbName = opt.targetDefaultDatabaseName?.trim() || 'database-name'
-    return `mysql://${makeMySQLUsername(opt)}${pwSuffix}@${protocolHost(opt, 'mysql')}:${protocolPortString(opt, 'mysql')}/${dbName}?sslMode=required`
+    return `mysql://${encodeURIComponent(makeMySQLUsername(opt))}${pwSuffix}@${protocolHost(opt, 'mysql')}:${protocolPortString(opt, 'mysql')}/${encodeURIComponent(dbName)}?sslMode=required`
 }
 
 export const makePostgreSQLUsername = makeMySQLUsername
@@ -126,7 +126,7 @@ export function makeExamplePostgreSQLCommand(opt: ConnectionOptions): string {
 export function makeExamplePostgreSQLURI(opt: ConnectionOptions): string {
     const pwSuffix = opt.ticketSecret ? '' : ':<password>'
     const dbName = opt.targetDefaultDatabaseName?.trim() || 'database-name'
-    return `postgresql://${makePostgreSQLUsername(opt)}${pwSuffix}@${protocolHost(opt, 'postgres')}:${protocolPortString(opt, 'postgres')}/${dbName}?sslmode=require`
+    return `postgresql://${encodeURIComponent(makePostgreSQLUsername(opt))}${pwSuffix}@${protocolHost(opt, 'postgres')}:${protocolPortString(opt, 'postgres')}/${encodeURIComponent(dbName)}?sslmode=require`
 }
 
 export function makeTargetURL(opt: ConnectionOptions): string {

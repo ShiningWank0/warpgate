@@ -1,9 +1,12 @@
-"""Japanese names and descriptions: stored as given on every database
-backend, found by search, and usable for logging in through each protocol."""
+"""Japanese names and descriptions: stored on every database backend, found
+by search, usable for logging in through each protocol, and held to one rule
+(normalised to NFC, no two names that read the same, no characters that have
+no place in a name), without locking out rows written before the rule."""
 
 import os
 import subprocess
 from urllib.parse import quote
+import unicodedata
 from uuid import uuid4
 
 import pytest
@@ -11,7 +14,13 @@ import requests
 
 from .conftest import ProcessManager, WarpgateProcess
 from .test_http_common import *  # noqa
-from .util import wait_mysql_port, wait_port, mysql_client_opts, mysql_client_ssl_opt
+from .util import (
+    mysql_client_opts,
+    mysql_client_ssl_opt,
+    open_wg_sqlite_db,
+    wait_mysql_port,
+    wait_port,
+)
 
 ADMIN_ROLE_PERMISSIONS = [
     "targets_create",
@@ -46,6 +55,8 @@ class Admin:
     def call(self, method, path, expect, **kwargs):
         response = self.session.request(method, self.url + path, **kwargs)
         assert response.status_code == expect, (method, path, response.text)
+        if response.status_code >= 400:
+            return response.text
         return response.json() if response.content else None
 
     def get(self, path, **params):
@@ -460,3 +471,210 @@ class TestLogin:
         output = client.communicate(b"select 'marker' || '1';", timeout=timeout)[0]
         assert b"marker1" in output
         assert client.returncode == 0
+
+
+def _nfd(text):
+    return unicodedata.normalize("NFD", text)
+
+
+def _nfc(text):
+    return unicodedata.normalize("NFC", text)
+
+
+class TestNameRule:
+    """What the admin API accepts and refuses"""
+
+    def test_stored_in_nfc(self, shared_wg: WarpgateProcess):
+        admin = Admin(shared_wg)
+        s = _suffix()
+        # が and ぐ typed as base kana + combining voiced sound mark
+        name = f"ながぐつ-{s}"
+        assert _nfd(name) != name
+        user = admin.post("/users", {"username": _nfd(name), "description": _nfd("説明が")})
+        assert user["username"] == name
+        assert admin.get(f"/users/{user['id']}")["description"] == "説明が"
+        target = admin.post("/targets", _target(_nfd(name), _ssh_target_options(22)))
+        assert target["name"] == name
+        group = admin.post("/target-groups", {"name": _nfd(name)})
+        assert group["name"] == name
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "田中\u200b太郎",  # zero-width space
+            "abc\u202egpj",  # right-to-left override
+            "\ufeff田中",  # byte order mark
+            "田中\u3000太郎",  # ideographic space
+            " 田中",  # leading space
+            "田中\n太郎",  # line break
+            "田中\x1b[31m",  # control character
+            "田中\ue000",  # private use
+            "田中：本番",  # full-width colon
+            "田中＃本番",  # full-width number sign
+            "田中／本番",  # full-width slash
+            "漢" * 86,  # 258 bytes
+        ],
+    )
+    def test_refused_everywhere(self, shared_wg: WarpgateProcess, name):
+        admin = Admin(shared_wg)
+        name = f"{name}-{_suffix()}" if not name.endswith("漢") else name
+        assert admin.post("/users", {"username": name}, expect=400)
+        assert admin.post("/roles", {"name": name}, expect=400)
+        assert admin.post("/target-groups", {"name": name}, expect=400)
+        assert admin.post("/targets", _target(name, _ssh_target_options(22)), expect=400)
+        assert admin.post(
+            "/admin-roles",
+            {"name": name, **{p: False for p in ADMIN_ROLE_PERMISSIONS}},
+            expect=400,
+        )
+
+    def test_reason_is_given(self, shared_wg: WarpgateProcess):
+        admin = Admin(shared_wg)
+        reason = admin.post("/targets", _target(f"本番\u200b-{_suffix()}", _ssh_target_options(22)), expect=400)
+        assert "U+200B" in reason
+
+    def test_username_separators_and_reserved(self, shared_wg: WarpgateProcess):
+        admin = Admin(shared_wg)
+        s = _suffix()
+        for name in [
+            f"tanaka:{s}",
+            f"tanaka#{s}",
+            f"ａｇｅｎｔ－{s}",
+            f"ｔｉｃｋｅｔ－{s}",
+            "ａｄｍｉｎ",
+        ]:
+            admin.post("/users", {"username": name}, expect=400)
+        # Separators stay allowed in other names, as before
+        admin.post("/targets", _target(f"host:22-{s}", _ssh_target_options(22)))
+        admin.post("/roles", {"name": f"ops#1-{s}"})
+        # E-mail style names from SSO/LDAP stay valid
+        admin.post("/users", {"username": f"taro.yamada+{s}@example.co.jp"})
+
+    def test_names_that_read_the_same(self, shared_wg: WarpgateProcess):
+        admin = Admin(shared_wg)
+        s = _suffix()
+        admin.post("/users", {"username": f"ＳＡＴＯ-{s}"})
+        admin.post("/users", {"username": f"sato-{s}"}, expect=400)
+        admin.post("/users", {"username": f"ｓａｔｏ-{s}"}, expect=400)
+        admin.post("/roles", {"name": f"ｵﾍﾟﾚｰﾀｰ-{s}"})
+        admin.post("/roles", {"name": f"オペレーター-{s}"}, expect=409)
+        admin.post("/targets", _target(f"サーバー１-{s}", _ssh_target_options(22)))
+        admin.post("/targets", _target(f"サーバー1-{s}", _ssh_target_options(22)), expect=409)
+        # Different kana are different names
+        admin.post("/roles", {"name": f"はし-{s}"})
+        admin.post("/roles", {"name": f"ばし-{s}"})
+        admin.post("/roles", {"name": f"ハシ-{s}"})
+
+    def test_descriptions(self, shared_wg: WarpgateProcess):
+        admin = Admin(shared_wg)
+        s = _suffix()
+        role = admin.post("/roles", {"name": f"説明-{s}", "description": "一行目\n二行目"})
+        assert role["description"] == "一行目\n二行目"
+        admin.post("/roles", {"name": f"説明2-{s}", "description": "a\u202eb"}, expect=400)
+        admin.post("/users", {"username": f"説明-{s}", "description": "a\x00b"}, expect=400)
+
+
+class TestOlderRows:
+    """Rows written before the rule, here put straight into the database, keep
+    working: their users log in, their targets are selected, and they can
+    be edited without renaming them."""
+
+    @pytest.fixture(scope="class")
+    def wg(self, processes: ProcessManager, timeout):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, for_process=wg.process, recv=False, timeout=timeout)
+        return wg
+
+    def _login(self, wg, username, password):
+        session = requests.Session()
+        session.verify = False
+        response = session.post(
+            f"https://localhost:{wg.http_port}/@warpgate/api/auth/login",
+            json={"username": username, "password": password},
+        )
+        return session, response.status_code
+
+    def _info(self, wg, session):
+        return session.get(f"https://localhost:{wg.http_port}/@warpgate/api/info").json()
+
+    def test_nfd_user_and_target(self, wg, echo_server_port):
+        admin = Admin(wg)
+        s = _suffix()
+        role = admin.post("/roles", {"name": f"role-{s}"})
+        user = _user_with_password(admin, f"user-{s}", "pw-older-1", role["id"])
+        target = admin.post(
+            "/targets",
+            _target(
+                f"target-{s}",
+                {
+                    "kind": "Http",
+                    "url": f"http://localhost:{echo_server_port}",
+                    "headers": {},
+                    "tls": {"mode": "Disabled", "verify": False},
+                },
+            ),
+        )
+        admin.post(f"/targets/{target['id']}/roles/{role['id']}")
+
+        user_name = f"かがみ-{s}"
+        target_name = f"ぎんが-{s}"
+        with open_wg_sqlite_db(wg.config_path) as db:
+            db.execute(
+                "UPDATE users SET username = ? WHERE username = ?",
+                (_nfd(user_name), f"user-{s}"),
+            )
+            db.execute(
+                "UPDATE targets SET name = ? WHERE name = ?",
+                (_nfd(target_name), f"target-{s}"),
+            )
+
+        # Typed as an IME types it (NFC), and as stored (NFD)
+        for typed in [user_name, _nfd(user_name)]:
+            session, status = self._login(wg, typed, "pw-older-1")
+            assert status == 201, typed
+            assert _nfc(self._info(wg, session)["username"]) == user_name
+        response = session.get(
+            f"https://localhost:{wg.http_port}/some/path?warpgate-target={quote(target_name)}",
+            allow_redirects=False,
+        )
+        assert response.status_code == 200
+        assert response.json()["path"] == "/some/path"
+
+        # Editing without renaming keeps the stored name
+        updated = admin.put(
+            f"/users/{user['id']}", {"username": _nfd(user_name), "description": "更新"}
+        )
+        assert updated["username"] == _nfd(user_name)
+        # A name that reads the same as the older one is still taken
+        admin.post("/users", {"username": user_name}, expect=400)
+
+    def test_name_that_breaks_the_rule_stays_editable(self, wg):
+        admin = Admin(wg)
+        s = _suffix()
+        role = admin.post("/roles", {"name": f"role2-{s}"})
+        older = f"旧\u200bロール-{s}"
+        with open_wg_sqlite_db(wg.config_path) as db:
+            db.execute("UPDATE roles SET name = ? WHERE name = ?", (older, f"role2-{s}"))
+        updated = admin.put(f"/role/{role['id']}", {"name": older, "description": "変更"})
+        assert updated["name"] == older
+        assert updated["description"] == "変更"
+        # Renaming it runs the rule
+        admin.put(f"/role/{role['id']}", {"name": f"新\u200bロール-{s}"}, expect=400)
+        assert admin.put(f"/role/{role['id']}", {"name": f"新ロール-{s}"})["name"] == f"新ロール-{s}"
+
+    def test_names_differing_in_width_each_log_in_as_themselves(self, wg):
+        admin = Admin(wg)
+        s = _suffix()
+        role = admin.post("/roles", {"name": f"role3-{s}"})
+        wide = _user_with_password(admin, f"ＫＥＮ-{s}", "pw-wide-1", role["id"])
+        narrow = _user_with_password(admin, f"ken-tmp-{s}", "pw-narrow-1", role["id"])
+        with open_wg_sqlite_db(wg.config_path) as db:
+            db.execute(
+                "UPDATE users SET username = ? WHERE username = ?",
+                (f"ｋｅｎ-{s}", f"ken-tmp-{s}"),
+            )
+        for name, password in [(f"ＫＥＮ-{s}", "pw-wide-1"), (f"ｋｅｎ-{s}", "pw-narrow-1")]:
+            session, status = self._login(wg, name, password)
+            assert status == 201, name
+            assert self._info(wg, session)["username"] == name
+        assert wide["username"] == f"ＫＥＮ-{s}"

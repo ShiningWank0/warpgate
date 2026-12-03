@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod export;
+mod fork_name_rule;
 pub mod reconcile;
 pub mod roles;
 pub mod ssh_client_keys;
@@ -27,6 +28,9 @@ pub enum ResourceError {
     EmptyName,
     #[error("name already taken")]
     NameTaken,
+    /// Refused by the name rule (`fork_names`); the message says why
+    #[error("{0}")]
+    InvalidName(String),
     #[error("not found")]
     NotFound,
     #[error("a target's protocol cannot be changed after creation")]
@@ -57,6 +61,7 @@ impl From<ResourceError> for WarpgateError {
         match err {
             ResourceError::Other(err) => err,
             ResourceError::NameTaken => Self::NameTaken,
+            ResourceError::InvalidName(message) => Self::InvalidRequest(message),
             err => Self::Other(Box::new(err)),
         }
     }
