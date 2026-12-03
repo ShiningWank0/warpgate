@@ -1,6 +1,8 @@
 <script lang="ts">
     import { faComputer } from '@fortawesome/free-solid-svg-icons'
     import { Badge } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
+    import { adminTint } from 'admin/lib/appearanceMarks'
     import { adminPermissions } from 'admin/lib/store'
     import Fa from 'svelte-fa'
 
@@ -13,8 +15,8 @@
         ? `#/manage/targets/${id}`
         : undefined}
     color="info"
-    class="d-flex align-items-center gap-2"
+    class="d-flex align-items-center gap-2 {$adminTint('target', id)}"
 >
     <Fa icon={faComputer} />
-    {name}
+    <AdminName kind="target" {id} {name} bare />
 </Badge>

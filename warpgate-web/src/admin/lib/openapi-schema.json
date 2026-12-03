@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-42-gd57582e1-modified"
+    "version": "v0.31.0-fork.1-57-g61f34802-modified"
   },
   "servers": [
     {
@@ -6135,6 +6135,214 @@
         ],
         "operationId": "get_discord_comments"
       }
+    },
+    "/appearance-marks": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppearanceMarks"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_appearance_marks"
+      }
+    },
+    "/appearance-marks/users/{id}": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AppearanceMarkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppearanceMark"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_user_appearance_mark"
+      }
+    },
+    "/appearance-marks/roles/{id}": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AppearanceMarkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppearanceMark"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_role_appearance_mark"
+      }
+    },
+    "/appearance-marks/targets/{id}": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AppearanceMarkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppearanceMark"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_target_appearance_mark"
+      }
     }
   },
   "components": {
@@ -6619,6 +6827,89 @@
           "created": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AppearanceMark": {
+        "type": "object",
+        "title": "AppearanceMark",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/MarkColor"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/MarkIcon"
+          }
+        }
+      },
+      "AppearanceMarkEntry": {
+        "type": "object",
+        "title": "AppearanceMarkEntry",
+        "description": "The mark of one user, role or target.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "color": {
+            "$ref": "#/components/schemas/MarkColor"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/MarkIcon"
+          }
+        }
+      },
+      "AppearanceMarkRequest": {
+        "type": "object",
+        "title": "AppearanceMarkRequest",
+        "description": "A new mark. Leaving out both parts removes the mark.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/MarkColor"
+          },
+          "icon": {
+            "description": "Users and targets only.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MarkIcon"
+              },
+              {
+                "description": "Users and targets only."
+              }
+            ]
+          }
+        }
+      },
+      "AppearanceMarks": {
+        "type": "object",
+        "title": "AppearanceMarks",
+        "description": "Every mark. Objects without a mark are not listed.",
+        "required": [
+          "users",
+          "roles",
+          "targets"
+        ],
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppearanceMarkEntry"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppearanceMarkEntry"
+            }
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppearanceMarkEntry"
+            }
           }
         }
       },
@@ -8020,6 +8311,76 @@
             "description": "Client ID of a user-assigned identity; `None` selects the system-assigned one."
           }
         }
+      },
+      "MarkColor": {
+        "type": "string",
+        "description": "Colours an administrator can give a user, role or target.",
+        "enum": [
+          "red",
+          "orange",
+          "yellow",
+          "green",
+          "teal",
+          "blue",
+          "indigo",
+          "purple",
+          "pink",
+          "gray"
+        ]
+      },
+      "MarkIcon": {
+        "type": "string",
+        "description": "Icons an administrator can give a user or target. The names are\nFont Awesome (free, solid) icon names.",
+        "enum": [
+          "user",
+          "user-tie",
+          "user-shield",
+          "user-gear",
+          "user-secret",
+          "users",
+          "robot",
+          "server",
+          "database",
+          "hard-drive",
+          "desktop",
+          "laptop",
+          "mobile-screen",
+          "microchip",
+          "network-wired",
+          "cloud",
+          "globe",
+          "terminal",
+          "code",
+          "box",
+          "cube",
+          "cubes",
+          "key",
+          "lock",
+          "shield-halved",
+          "fingerprint",
+          "house",
+          "building",
+          "industry",
+          "flask",
+          "star",
+          "flag",
+          "bolt",
+          "fire",
+          "leaf",
+          "rocket",
+          "bug",
+          "gear",
+          "wrench",
+          "toolbox",
+          "book",
+          "folder",
+          "envelope",
+          "bell",
+          "moon",
+          "sun",
+          "snowflake",
+          "tree"
+        ]
       },
       "MfaEnforcement": {
         "type": "string",

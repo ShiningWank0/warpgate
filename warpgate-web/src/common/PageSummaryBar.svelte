@@ -6,6 +6,8 @@
         subtitle?: string
         class?: string
         extra?: Snippet
+        /** Replaces `title` inside the heading */
+        titleContent?: Snippet
     }
 
     const props: Props = $props()
@@ -13,7 +15,13 @@
 
 <div class="page-summary-bar {props.class ?? ''}">
     <div>
-        <h1>{props.title}</h1>
+        <h1>
+            {#if props.titleContent}
+                {@render props.titleContent()}
+            {:else}
+                {props.title}
+            {/if}
+        </h1>
         {#if props.subtitle}
             <div class="text-muted">{props.subtitle}</div>
         {/if}

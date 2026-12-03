@@ -1,6 +1,9 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import { api, type Role, type Target, type User } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { stringifyError } from 'common/errors'
@@ -88,9 +91,11 @@
 <div class="container-max-md">
     <Loadable promise={initPromise} bind:value={role}>
         {#snippet children(role)}
-            <div class="page-summary-bar">
+            <div class="page-summary-bar" use:adminRegion={['role', role.id]}>
                 <div>
-                    <h1>{role.name}</h1>
+                    <h1>
+                        <AdminName kind="role" id={role.id} name={role.name} />
+                    </h1>
                     <div class="text-muted d-flex align-items-center gap-2">
                         role
                     </div>
@@ -118,6 +123,14 @@
                     </label>
                 </div>
             </fieldset>
+
+            <h4 class="mt-4">Appearance</h4>
+            <AppearancePicker
+                kind="role"
+                id={role.id}
+                name={role.name}
+                disabled={!$adminPermissions.accessRolesEdit}
+            />
         {/snippet}
     </Loadable>
 
@@ -133,10 +146,15 @@
                 class="list-group-item list-group-item-action"
                 href="/manage/users/{user.id}"
                 use:link
+                use:adminRegion={['user', user.id]}
             >
                 <div>
                     <strong class="me-auto">
-                        {user.username}
+                        <AdminName
+                            kind="user"
+                            id={user.id}
+                            name={user.username}
+                        />
                     </strong>
                     {#if user.description}
                         <small class="d-block text-muted"
@@ -159,10 +177,15 @@
                 class="list-group-item list-group-item-action"
                 href="/manage/targets/{target.id}"
                 use:link
+                use:adminRegion={['target', target.id]}
             >
                 <div class="me-auto">
                     <strong>
-                        {target.name}
+                        <AdminName
+                            kind="target"
+                            id={target.id}
+                            name={target.name}
+                        />
                     </strong>
                     {#if target.description}
                         <small class="d-block text-muted"

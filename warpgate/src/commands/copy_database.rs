@@ -53,6 +53,7 @@ macro_rules! with_every_table_in_order {
             CertificateCredential,
             SessionApprovalRequest,
             AgentReport,
+            AppearanceMark,
             DiscordUserLink,
             DiscordOutbox,
             DiscordPost,

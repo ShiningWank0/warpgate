@@ -41,7 +41,7 @@
 
     <ListGroup flush>
         <a
-            href="https://warpgate.null.page/docs/?utm_source=app&utm_content=getting-started"
+            href="https://warpgate.null.page/docs/"
             target="_blank"
             class="list-group-item list-group-item-action d-flex align-items-center"
         >
@@ -90,7 +90,6 @@
         padding: 25px 30px;
 
         h2 {
-            font-family: 'Poppins';
             font-weight: 700;
         }
 

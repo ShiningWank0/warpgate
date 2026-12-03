@@ -20,6 +20,8 @@
         ModalHeader,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         type AdminRole,
         api,
@@ -27,6 +29,7 @@
         type User,
         type UserRoleAssignmentResponse,
     } from 'admin/lib/api'
+    import { adminRegionClass } from 'admin/lib/appearanceMarks'
     import Section from 'admin/lib/Section.svelte'
     import SectionedForm from 'admin/lib/SectionedForm.svelte'
     import { adminPermissions } from 'admin/lib/store'
@@ -329,7 +332,19 @@
                 <Alert color="danger">{error}</Alert>
             {/if}
 
-            <PageSummaryBar title={user?.username ?? ''} subtitle="User" />
+            <PageSummaryBar
+                title={user?.username ?? ''}
+                subtitle="User"
+                class={$adminRegionClass('user', user?.id)}
+            >
+                {#snippet titleContent()}
+                    <AdminName
+                        kind="user"
+                        id={user?.id}
+                        name={user?.username}
+                    />
+                {/snippet}
+            </PageSummaryBar>
 
             <SectionedForm class="user-form">
                 <Section id="info" title="General">
@@ -435,7 +450,11 @@
                                                 ? 'text-decoration-line-through text-muted'
                                                 : ''}"
                                         >
-                                            {role.name}
+                                            <AdminName
+                                                kind="role"
+                                                id={role.id}
+                                                name={role.name}
+                                            />
                                         </div>
                                         {#if isActive && activeAssignment}
                                             <div
@@ -565,6 +584,15 @@
                     </FormGroup>
 
                     <AllowedIpRangesEditor bind:ranges={user.allowedIpRanges} />
+                </Section>
+
+                <Section id="appearance" title="Appearance">
+                    <AppearancePicker
+                        kind="user"
+                        id={user.id}
+                        name={user.username}
+                        disabled={!$adminPermissions.usersEdit}
+                    />
                 </Section>
             </SectionedForm>
 

@@ -1,0 +1,257 @@
+// The fork's design rules that Bootstrap variables cannot express.
+// Imported last from theme.dark.scss / theme.light.scss, so equal-specificity
+// rules here win over upstream's _theme.scss. Selectors only target Bootstrap
+// classes and elements upstream already styles globally: no markup depends on
+// this file, and removing the import restores upstream's look.
+
+// Tokens as CSS custom properties, for anything that wants them at runtime.
+:root {
+    --wg-canvas: #{$wg-canvas};
+    --wg-surface: #{$wg-surface};
+    --wg-surface-2: #{$wg-surface-2};
+    --wg-hairline: #{$wg-hairline};
+    --wg-hairline-strong: #{$wg-hairline-strong};
+    --wg-border-control: #{$wg-border-control};
+    --wg-text: #{$wg-text};
+    --wg-text-strong: #{$wg-text-strong};
+    --wg-text-2: #{$wg-text-2};
+    --wg-accent: #{$wg-accent};
+    --wg-accent-subtle: #{$wg-accent-subtle};
+    --wg-on-accent: #{$wg-on-accent};
+    --wg-focus: #{$wg-focus};
+    --wg-radius: #{$wg-radius};
+    --wg-font-sans: #{inspect($wg-font-sans)};
+    --wg-font-mono: #{inspect($wg-font-mono)};
+}
+
+// --- Type --------------------------------------------------------------------
+
+// Page titles: system font, one strong weight, a calmer size.
+.page-summary-bar {
+    h1 {
+        font-family: inherit;
+        font-weight: $wg-weight-strong;
+        font-size: clamp(1.5rem, 1.25rem + 1vw, 2rem);
+        line-height: 1.25;
+        letter-spacing: -0.01em;
+    }
+
+    .counter {
+        padding: 0 $wg-space-2;
+        background: $wg-surface-2;
+        color: $wg-text;
+        border-radius: $wg-radius;
+        font-weight: $wg-weight-strong;
+    }
+}
+
+.badge {
+    font-family: inherit;
+}
+
+code {
+    font-family: $wg-font-mono;
+    border-radius: $wg-radius-sm;
+}
+
+// --- Hairlines instead of shadows -----------------------------------------------
+
+header {
+    border-bottom: 1px solid $wg-hairline;
+}
+
+footer {
+    border-top: 1px solid $wg-hairline;
+}
+
+.modal-content {
+    box-shadow: none;
+}
+
+// --- Buttons -----------------------------------------------------------------
+// Upstream draws every button as a tint with underlined text. Here: one
+// solid accent button for the primary action, neutral buttons for the rest,
+// tinted buttons only where the colour means something (danger, warning...).
+
+.btn {
+    text-decoration-line: none;
+}
+
+@mixin wg-button($bg, $color, $border, $hover-bg, $hover-color, $hover-border) {
+    --#{$prefix}btn-color: #{$color};
+    --#{$prefix}btn-bg: #{$bg};
+    --#{$prefix}btn-border-color: #{$border};
+    --#{$prefix}btn-hover-color: #{$hover-color};
+    --#{$prefix}btn-hover-bg: #{$hover-bg};
+    --#{$prefix}btn-hover-border-color: #{$hover-border};
+    --#{$prefix}btn-active-color: #{$hover-color};
+    --#{$prefix}btn-active-bg: #{$hover-bg};
+    --#{$prefix}btn-active-border-color: #{$hover-border};
+    --#{$prefix}btn-disabled-color: #{$wg-text-disabled};
+    --#{$prefix}btn-disabled-bg: #{$wg-surface};
+    --#{$prefix}btn-disabled-border-color: #{$wg-hairline};
+}
+
+.btn-primary {
+    @include wg-button(
+        $wg-accent,
+        $wg-on-accent,
+        $wg-accent,
+        $wg-accent-hover,
+        $wg-on-accent,
+        $wg-accent-hover
+    );
+}
+
+.btn-secondary,
+.btn-light,
+.btn-dark,
+.btn-outline-secondary,
+.btn-outline-light,
+.btn-outline-dark,
+.btn-outline-primary {
+    @include wg-button(
+        $wg-surface,
+        $wg-text,
+        $wg-hairline-strong,
+        $wg-surface-2,
+        $wg-text-strong,
+        $wg-border-control
+    );
+}
+
+$wg-semantic-buttons: (
+    "danger": (
+        $wg-danger,
+        $wg-danger-emphasis,
+        $wg-danger-subtle,
+        $wg-danger-border,
+    ),
+    "success": (
+        $wg-success,
+        $wg-success-emphasis,
+        $wg-success-subtle,
+        $wg-success-border,
+    ),
+    "warning": (
+        $wg-warning,
+        $wg-warning-emphasis,
+        $wg-warning-subtle,
+        $wg-warning-border,
+    ),
+    "info": (
+        $wg-info,
+        $wg-info-emphasis,
+        $wg-info-subtle,
+        $wg-info-border,
+    ),
+);
+
+@each $name, $c in $wg-semantic-buttons {
+    $solid: nth($c, 1);
+    $emphasis: nth($c, 2);
+    $subtle: nth($c, 3);
+    $border: nth($c, 4);
+    $on-solid: if($name == "warning", #1d1f22, $wg-on-semantic);
+
+    .btn-#{$name},
+    .btn-outline-#{$name} {
+        @include wg-button(
+            $subtle,
+            $emphasis,
+            $border,
+            $solid,
+            $on-solid,
+            $solid
+        );
+    }
+}
+
+.btn-link {
+    font-weight: $wg-weight-regular;
+    text-decoration-line: underline;
+    text-decoration-color: var(--wg-link-underline-color);
+    --#{$prefix}btn-color: #{$wg-text};
+    --#{$prefix}btn-hover-color: #{$wg-text-strong};
+    --#{$prefix}btn-active-color: #{$wg-text-strong};
+    --#{$prefix}btn-disabled-color: #{$wg-text-disabled};
+}
+
+// Badges from sveltestrap's <Badge color=...>: tint + emphasis text.
+@each $name, $value in $theme-colors {
+    .text-bg-#{$name} {
+        color: var(--#{$prefix}#{$name}-text-emphasis) !important;
+        background-color: var(--#{$prefix}#{$name}-bg-subtle) !important;
+    }
+}
+
+// A solid warning fill is light in both themes: it carries dark text.
+.badge.bg-warning {
+    color: #1d1f22;
+}
+
+// --- Focus -------------------------------------------------------------------
+// One visible ring for every keyboard-focusable element.
+
+:focus-visible {
+    outline: $wg-focus-width solid $wg-focus;
+    outline-offset: $wg-focus-offset;
+}
+
+.btn:focus-visible,
+.btn-check:focus-visible + .btn,
+.btn-close:focus-visible,
+.page-link:focus-visible,
+.form-check-input:focus-visible,
+.form-range:focus-visible {
+    outline: $wg-focus-width solid $wg-focus;
+    outline-offset: $wg-focus-offset;
+    box-shadow: none;
+}
+
+.btn-close:focus {
+    box-shadow: none;
+}
+
+// Items inside menus, lists and scrolling tab bars: draw the ring inside, so
+// the container's edge or overflow does not clip it.
+.dropdown-item:focus-visible,
+.list-group-item-action:focus-visible,
+.nav-link:focus-visible {
+    outline: $wg-focus-width solid $wg-focus;
+    outline-offset: -$wg-focus-width;
+    box-shadow: none;
+}
+
+// Text fields show focus through their own border plus a 1px accent ring.
+.form-control:focus-visible,
+.form-select:focus-visible {
+    outline: none;
+}
+
+// --- Navigation and lists --------------------------------------------------------
+
+.list-group-item-action {
+    transition: none;
+}
+
+.nav-pills .nav-link {
+    text-decoration: none;
+}
+
+.dropdown-item {
+    border-radius: 0;
+}
+
+// --- Motion ------------------------------------------------------------------
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        // A tiny duration rather than none keeps transitionend firing, which
+        // sveltestrap's modal and collapse wait for.
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

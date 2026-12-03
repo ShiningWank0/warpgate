@@ -3,6 +3,7 @@ use poem_openapi::OpenApi;
 mod admin_roles;
 mod agent_reports;
 mod agents;
+mod appearance_marks;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
@@ -99,5 +100,6 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::DetailApi,
         ),
         (secret_backends::Api, gitops::Api, discord::Api),
+        appearance_marks::Api,
     )
 }
