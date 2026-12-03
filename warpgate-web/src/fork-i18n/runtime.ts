@@ -39,9 +39,16 @@ if (language === 'ja') {
         // Warpgate's own pages, not a target's page with the embedded menu
         if (location.pathname.startsWith('/@warpgate')) {
             document.documentElement.lang = 'ja'
-            // Japanese has no spaces: keep each word of the top menu on one line
+            // Japanese has no spaces, so the browser may break a line inside
+            // a word. Menu items and buttons stay whole (unless they cannot
+            // fit at all); headings and empty states break between phrases
+            // where the browser can (Chromium), into lines of even length
             const style = document.createElement('style')
-            style.textContent = ':lang(ja) header a { word-break: keep-all }'
+            style.textContent = [
+                ':lang(ja) :is(header a, .btn) { word-break: keep-all; overflow-wrap: anywhere }',
+                ':lang(ja) :is(h1, h2, h3, h4, h5, h6, .empty-state p) { word-break: auto-phrase; text-wrap: balance }',
+                ':lang(ja) .empty-state { width: min(100%, 36rem) }',
+            ].join('\n')
             document.head.append(style)
         }
     } catch (error) {
