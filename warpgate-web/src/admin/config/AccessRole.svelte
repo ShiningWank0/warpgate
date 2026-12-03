@@ -1,5 +1,7 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import { api, type Role, type Target, type User } from 'admin/lib/api'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
@@ -90,7 +92,10 @@
         {#snippet children(role)}
             <div class="page-summary-bar">
                 <div>
-                    <h1>{role.name}</h1>
+                    <h1>
+                        <AdminMark kind="role" id={role.id} />
+                        {role.name}
+                    </h1>
                     <div class="text-muted d-flex align-items-center gap-2">
                         role
                     </div>
@@ -118,6 +123,13 @@
                     </label>
                 </div>
             </fieldset>
+
+            <h4 class="mt-4">Appearance</h4>
+            <AppearancePicker
+                kind="role"
+                id={role.id}
+                disabled={!$adminPermissions.accessRolesEdit}
+            />
         {/snippet}
     </Loadable>
 
@@ -136,6 +148,7 @@
             >
                 <div>
                     <strong class="me-auto">
+                        <AdminMark kind="user" id={user.id} />
                         {user.username}
                     </strong>
                     {#if user.description}
@@ -162,6 +175,7 @@
             >
                 <div class="me-auto">
                     <strong>
+                        <AdminMark kind="target" id={target.id} />
                         {target.name}
                     </strong>
                     {#if target.description}

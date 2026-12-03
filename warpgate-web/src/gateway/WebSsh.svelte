@@ -20,6 +20,7 @@
     import { stringifyError } from 'common/errors'
     import { handleReauthError } from 'common/reauth'
     import WebClientStatus from 'common/WebClientStatus.svelte'
+    import GatewayMark from 'gateway/lib/GatewayMark.svelte'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { onDestroy, onMount, tick } from 'svelte'
     import { SvelteMap } from 'svelte/reactivity'
@@ -352,6 +353,7 @@
     </div>
 
     <div class="toolbar d-flex align-items-center gap-2 p-2">
+        <GatewayMark targetName={sessionInfo?.targetName} />
         <div class="tab-bar d-flex align-items-stretch gap-2 flex-grow-1">
             {#each channelOrder as id (id)}
                 {@const ch = channels.get(id)}

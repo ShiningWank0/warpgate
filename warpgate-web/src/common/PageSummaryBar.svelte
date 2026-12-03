@@ -6,6 +6,8 @@
         subtitle?: string
         class?: string
         extra?: Snippet
+        /** Shown before the title */
+        leading?: Snippet
     }
 
     const props: Props = $props()
@@ -13,7 +15,7 @@
 
 <div class="page-summary-bar {props.class ?? ''}">
     <div>
-        <h1>{props.title}</h1>
+        <h1>{@render props.leading?.()} {props.title}</h1>
         {#if props.subtitle}
             <div class="text-muted">{props.subtitle}</div>
         {/if}

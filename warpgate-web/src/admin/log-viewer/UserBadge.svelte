@@ -1,6 +1,7 @@
 <script lang="ts">
     import { faUser } from '@fortawesome/free-regular-svg-icons'
     import { Badge } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import Fa from 'svelte-fa'
 
@@ -16,5 +17,6 @@
     class="d-flex align-items-center"
 >
     <Fa icon={faUser} class="me-2" />
+    <AdminMark kind="user" {id} onColor />
     {name}
 </Badge>

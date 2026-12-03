@@ -1,4 +1,5 @@
 <script lang="ts">
+    import AdminMark from 'admin/lib/AdminMark.svelte'
     import { api, type Role } from 'admin/lib/api'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import ItemList, {
@@ -58,6 +59,7 @@
             >
                 <div>
                     <strong class="me-auto">
+                        <AdminMark kind="role" id={role.id} />
                         {role.name}
                     </strong>
                     {#if role.description}

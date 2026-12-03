@@ -9,6 +9,8 @@
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         api,
         type Role,
@@ -204,7 +206,10 @@
 
                 <div class="page-summary-bar">
                     <div>
-                        <h1>{target.name}</h1>
+                        <h1>
+                            <AdminMark kind="target" id={target.id} />
+                            {target.name}
+                        </h1>
                         <div class="text-muted d-flex align-items-center gap-2">
                             {#if target.options.kind === 'MySql'}
                                 MySQL target
@@ -485,7 +490,13 @@
                                                     ]}
                                                 />
                                                 <div>
-                                                    <div>{role.name}</div>
+                                                    <div>
+                                                        <AdminMark
+                                                            kind="role"
+                                                            id={role.id}
+                                                        />
+                                                        {role.name}
+                                                    </div>
                                                     {#if role.description}
                                                         <small
                                                             class="text-muted"
@@ -716,6 +727,14 @@
                         {/if}
                     </SectionedForm>
                 </fieldset>
+
+                <Section id="appearance" title="Appearance">
+                    <AppearancePicker
+                        kind="target"
+                        id={target.id}
+                        disabled={!$adminPermissions.targetsEdit}
+                    />
+                </Section>
             </div>
 
             {#if target}

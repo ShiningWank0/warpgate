@@ -20,6 +20,8 @@
         ModalHeader,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         type AdminRole,
         api,
@@ -329,7 +331,11 @@
                 <Alert color="danger">{error}</Alert>
             {/if}
 
-            <PageSummaryBar title={user?.username ?? ''} subtitle="User" />
+            <PageSummaryBar title={user?.username ?? ''} subtitle="User">
+                {#snippet leading()}
+                    <AdminMark kind="user" id={user?.id} />
+                {/snippet}
+            </PageSummaryBar>
 
             <SectionedForm class="user-form">
                 <Section id="info" title="General">
@@ -435,6 +441,10 @@
                                                 ? 'text-decoration-line-through text-muted'
                                                 : ''}"
                                         >
+                                            <AdminMark
+                                                kind="role"
+                                                id={role.id}
+                                            />
                                             {role.name}
                                         </div>
                                         {#if isActive && activeAssignment}
@@ -565,6 +575,14 @@
                     </FormGroup>
 
                     <AllowedIpRangesEditor bind:ranges={user.allowedIpRanges} />
+                </Section>
+
+                <Section id="appearance" title="Appearance">
+                    <AppearancePicker
+                        kind="user"
+                        id={user.id}
+                        disabled={!$adminPermissions.usersEdit}
+                    />
                 </Section>
             </SectionedForm>
 

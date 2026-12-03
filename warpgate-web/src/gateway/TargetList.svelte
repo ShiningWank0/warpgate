@@ -41,6 +41,7 @@
         TargetKind,
         type TargetSnapshot,
     } from 'gateway/lib/api'
+    import GatewayMark from 'gateway/lib/GatewayMark.svelte'
     import { from, map, type Observable } from 'rxjs'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
@@ -233,6 +234,7 @@
 
 {#snippet nameCell(target: TargetSnapshot)}
     <div class="d-flex align-items-center gap-2">
+        <GatewayMark targetId={target.id} />
         {target.name}
     </div>
     {#if target.description}

@@ -5,6 +5,7 @@
         DropdownMenu,
         DropdownToggle,
     } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
     import { api, type LdapServerResponse, type User } from 'admin/lib/api'
     import { adminPermissions } from 'admin/lib/store'
     import ItemList, {
@@ -91,6 +92,7 @@
             >
                 <div>
                     <strong class="me-auto">
+                        <AdminMark kind="user" id={user.id} />
                         {user.username}
                     </strong>
                     {#if user.description}

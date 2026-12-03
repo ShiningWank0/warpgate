@@ -8,6 +8,7 @@
         DropdownToggle,
         Tooltip,
     } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
     import { api, type Target, type TargetGroup } from 'admin/lib/api'
     import ManagedIcon from 'admin/lib/ManagedIcon.svelte'
     import { targetAddress } from 'admin/lib/targetAddress'
@@ -113,6 +114,7 @@
 </script>
 
 {#snippet nameCell(target: Target)}
+    <AdminMark kind="target" id={target.id} />
     <strong>{target.name}</strong>
 {/snippet}
 

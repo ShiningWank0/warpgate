@@ -1,6 +1,7 @@
 <script lang="ts">
     import { faCircleDot as iconActive } from '@fortawesome/free-regular-svg-icons'
     import { Input } from '@sveltestrap/sveltestrap'
+    import AdminMark from 'admin/lib/AdminMark.svelte'
     import { api, type UserSessionSnapshot } from 'admin/lib/api'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { autosave } from 'common/autosave'
@@ -148,11 +149,18 @@
 {/snippet}
 {#snippet usernameCell(session: UserSessionSnapshot)}
     <strong>
+        <AdminMark kind="user" id={session.userId} />
         {session.username ??
             (session.ended ? '<not logged in>' : '<logging in>')}
     </strong>
 {/snippet}
 {#snippet targetsCell(session: UserSessionSnapshot)}
+    <AdminMark
+        kind="target"
+        ids={session.targetSessions
+            .filter(t => session.ended || !t.ended)
+            .map(t => t.targetId)}
+    />
     {describeTargets(session)}
 {/snippet}
 {#snippet durationCell(session: UserSessionSnapshot)}

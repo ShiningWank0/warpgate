@@ -1,0 +1,52 @@
+/*
+ * Appearance marks (fork addition): the fixed colour palette.
+ *
+ * Each colour has a variant for light and for dark surfaces, chosen by the
+ * page's `color-scheme` (both themes set it on <body>). Every variant keeps at
+ * least 3:1 contrast against white to light grey (light) and black to dark grey
+ * (dark) surfaces, which is the minimum for meaningful graphics (WCAG 1.4.11).
+ * Marks never use the theme's accent colour.
+ */
+:root {
+    --wg-mark-red: light-dark(#c81e1e, #f87171);
+    --wg-mark-orange: light-dark(#c2410c, #fb923c);
+    --wg-mark-yellow: light-dark(#946200, #facc15);
+    --wg-mark-green: light-dark(#15803d, #4ade80);
+    --wg-mark-teal: light-dark(#0f766e, #2dd4bf);
+    --wg-mark-blue: light-dark(#1d4ed8, #60a5fa);
+    --wg-mark-indigo: light-dark(#4338ca, #818cf8);
+    --wg-mark-purple: light-dark(#7e22ce, #c084fc);
+    --wg-mark-pink: light-dark(#be185d, #f472b6);
+    --wg-mark-gray: light-dark(#52525b, #a1a1aa);
+}
+
+.wg-mark-c-red {
+    --wg-mark: var(--wg-mark-red);
+}
+.wg-mark-c-orange {
+    --wg-mark: var(--wg-mark-orange);
+}
+.wg-mark-c-yellow {
+    --wg-mark: var(--wg-mark-yellow);
+}
+.wg-mark-c-green {
+    --wg-mark: var(--wg-mark-green);
+}
+.wg-mark-c-teal {
+    --wg-mark: var(--wg-mark-teal);
+}
+.wg-mark-c-blue {
+    --wg-mark: var(--wg-mark-blue);
+}
+.wg-mark-c-indigo {
+    --wg-mark: var(--wg-mark-indigo);
+}
+.wg-mark-c-purple {
+    --wg-mark: var(--wg-mark-purple);
+}
+.wg-mark-c-pink {
+    --wg-mark: var(--wg-mark-pink);
+}
+.wg-mark-c-gray {
+    --wg-mark: var(--wg-mark-gray);
+}
