@@ -82,6 +82,7 @@ $form-check-input-border: 2px solid $input-border-color;
 $form-switch-color: $secondary;
 $form-check-color: $primary;
 
+@import "./fork.tokens.dark"; // fork design tokens
 @import "bootstrap/scss/variables";
 @import "./vars.common.scss";
 
@@ -120,3 +121,5 @@ $nav-pills-link-active-color: $body-color;
 $nav-pills-link-active-bg: $component-active-bg;
 $dropdown-link-active-bg: $component-active-bg;
 $dropdown-border-color: #ffffff1f;
+
+@import "./fork.vars.post"; // fork design tokens

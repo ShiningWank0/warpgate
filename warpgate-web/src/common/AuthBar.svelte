@@ -10,6 +10,7 @@
 
     import { navigateToExternalUrl } from 'common/helpers'
     import { api } from 'gateway/lib/api'
+    import GatewayName from 'gateway/lib/GatewayName.svelte'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import Fa from 'svelte-fa'
 
@@ -28,7 +29,7 @@
 {#if $serverInfo?.username}
     <div class="d-flex align-items-center">
         <a href="/@warpgate/#/profile">
-            {$serverInfo.username}
+            <GatewayName self name={$serverInfo.username} />
         </a>
         {#if $serverInfo.authorizedViaTicket}
             <span class="ml-2">(ticket auth)</span>

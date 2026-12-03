@@ -1,0 +1,106 @@
+// Fork palette for the dark theme. Imported from vars.dark.scss right
+// before Bootstrap's variables; see fork.tokens.common.scss. Variables only.
+//
+// Contrast (WCAG 2) on the canvas: text 14.2:1, secondary text 7.3:1,
+// accent 6.6:1, focus ring 9.2:1, form control border 3.7:1 (3.4:1 on a field).
+
+@import "./fork.tokens.common";
+
+// Surfaces: depth through steps of neutral, not shadows.
+$wg-canvas: #17181b;
+$wg-surface: #1f2124; // fields, menus, modals, cards
+$wg-surface-2: #282a2f; // hover, selected rows, code
+$wg-hairline: #2f3237; // dividers
+$wg-hairline-strong: #44484e; // button outlines
+$wg-border-control: #6e737b; // form control borders (>= 3:1)
+
+// Text.
+$wg-text-strong: #f4f5f7;
+$wg-text: #e4e6ea;
+$wg-text-2: #a2a7af; // secondary text
+$wg-text-disabled: #7d828a;
+
+// The one accent: interactive and primary elements only.
+$wg-accent: #4aa8cf;
+$wg-accent-hover: #6bbad9;
+$wg-accent-text: #6fbfe0; // accent used as text on the canvas
+$wg-accent-subtle: #1c2e37; // selected navigation
+$wg-on-accent: #0d1418;
+$wg-focus: #7cc4e4;
+
+// Semantic colours (status, never decoration).
+$wg-on-semantic: $wg-canvas;
+$wg-danger: #e5675a;
+$wg-danger-emphasis: #f0a39a;
+$wg-danger-subtle: #3a2321;
+$wg-danger-border: #6b3631;
+$wg-success: #5bbf86;
+$wg-success-emphasis: #a8dcbc;
+$wg-success-subtle: #1f3328;
+$wg-success-border: #2f5a40;
+$wg-warning: #e0a84e;
+$wg-warning-emphasis: #f0cb8e;
+$wg-warning-subtle: #3a2f1c;
+$wg-warning-border: #6a5229;
+$wg-info: $wg-accent;
+$wg-info-emphasis: #9fd3ea;
+$wg-info-subtle: $wg-accent-subtle;
+$wg-info-border: #2b5568;
+$wg-neutral: #8b9098; // Bootstrap's "secondary"
+$wg-neutral-emphasis: #c9ccd1;
+$wg-neutral-subtle: $wg-surface-2;
+$wg-neutral-border: #3a3d43;
+
+$wg-code: $wg-text;
+$wg-tooltip-bg: #3a3d43;
+$wg-tooltip-color: $wg-text-strong;
+
+// --- Bootstrap: colours that Bootstrap derives other variables from -------
+$body-bg: $wg-canvas;
+$body-color: $wg-text;
+$body-emphasis-color: $wg-text-strong;
+$body-secondary-color: $wg-text-2;
+$body-secondary-bg: $wg-surface-2;
+$body-tertiary-color: $wg-text-2;
+$body-tertiary-bg: $wg-surface;
+$border-color: $wg-hairline;
+$border-color-translucent: $wg-hairline;
+$link-color: $wg-text;
+$link-hover-color: $wg-text-strong;
+
+$blue: $wg-accent;
+$red: $wg-danger;
+$yellow: $wg-warning;
+$orange: $wg-warning;
+$green: $wg-success;
+$cyan: $wg-accent;
+$primary: $wg-accent;
+$secondary: $wg-neutral;
+$success: $wg-success;
+$info: $wg-info;
+$warning: $wg-warning;
+$danger: $wg-danger;
+
+$component-active-bg: $wg-accent-subtle;
+$component-active-color: $wg-text-strong;
+
+$input-bg: $wg-surface;
+$input-color: $wg-text;
+$input-border-color: $wg-border-control;
+$input-focus-bg: $wg-surface;
+$input-focus-color: $wg-text;
+$input-focus-border-color: $wg-accent;
+$input-disabled-bg: $wg-canvas;
+$input-placeholder-color: $wg-text-2;
+$input-btn-focus-color: $wg-focus;
+
+$form-check-input-border: 1px solid $wg-border-control;
+$form-check-input-checked-color: $wg-on-accent;
+$form-switch-color: $wg-text-2;
+$form-switch-checked-color: $wg-on-accent;
+$form-select-indicator-color: $wg-text-2;
+
+$btn-close-color: $wg-text;
+$btn-disabled-color: $wg-text-disabled;
+$btn-link-disabled-color: $wg-text-disabled;
+$badge-color: $wg-on-semantic;

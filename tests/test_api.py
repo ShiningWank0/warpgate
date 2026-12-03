@@ -531,6 +531,36 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_appearance_marks",
+        permission=None,
+        call=lambda api, r: api.get_appearance_marks_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="set_user_appearance_mark",
+        permission="users_edit",
+        call=lambda api, r: api.set_user_appearance_mark_with_http_info(
+            r["user_id"], sdk.AppearanceMarkRequest(color="blue")
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="set_role_appearance_mark",
+        permission="access_roles_edit",
+        call=lambda api, r: api.set_role_appearance_mark_with_http_info(
+            r["role_id"], sdk.AppearanceMarkRequest(color="green")
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="set_target_appearance_mark",
+        permission="targets_edit",
+        call=lambda api, r: api.set_target_appearance_mark_with_http_info(
+            r["target_id"], sdk.AppearanceMarkRequest(color="red")
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="add_target_role",
         permission="access_roles_assign",
         call=lambda api, r: api.add_target_role_with_http_info(
