@@ -1,6 +1,6 @@
 <script lang="ts">
     import { faGithub } from '@fortawesome/free-brands-svg-icons'
-    import { faBriefcase, faNavicon } from '@fortawesome/free-solid-svg-icons'
+    import { faNavicon } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Button } from '@sveltestrap/sveltestrap'
     import AuthBar from 'common/AuthBar.svelte'
     import Brand from 'common/Brand.svelte'
@@ -205,18 +205,11 @@
             &middot;
             <div class="d-flex align-items-center gap-2">
                 <Fa icon={faGithub} class="text-muted" />
-                <a target="_blank" href="https://github.com/warp-tech/warpgate">
-                    GitHub
-                </a>
-            </div>
-            &middot;
-            <div class="d-flex align-items-center gap-2">
-                <Fa icon={faBriefcase} class="text-muted" />
                 <a
                     target="_blank"
-                    href="https://warpgate.null.page/for-business/?utm_source=app&utm_content=footer"
+                    href="https://github.com/ShiningWank0/warpgate"
                 >
-                    Professional support
+                    GitHub
                 </a>
             </div>
             <div class="me-auto"></div>
