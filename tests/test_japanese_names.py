@@ -540,7 +540,6 @@ class TestNameRule:
             f"tanaka:{s}",
             f"tanaka#{s}",
             f"ａｇｅｎｔ－{s}",
-            f"ｔｉｃｋｅｔ－{s}",
             "ａｄｍｉｎ",
         ]:
             admin.post("/users", {"username": name}, expect=400)

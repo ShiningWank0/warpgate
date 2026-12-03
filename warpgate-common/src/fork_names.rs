@@ -19,7 +19,6 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::agent_policy::AGENT_USERNAME_PREFIX;
-use crate::consts::TICKET_SELECTOR_PREFIX;
 
 /// A name may have at most this many characters (Unicode scalar values)…
 pub const MAX_NAME_CHARS: usize = 128;
@@ -275,12 +274,8 @@ pub fn validate_name(kind: NameKind, name: &str) -> Result<String, NameError> {
         check_char(kind, c)?;
     }
     let key = fold_key(&name);
-    if kind == NameKind::User {
-        for prefix in [AGENT_USERNAME_PREFIX, TICKET_SELECTOR_PREFIX] {
-            if key.starts_with(prefix) {
-                return Err(NameError::ReservedPrefix(prefix));
-            }
-        }
+    if kind == NameKind::User && key.starts_with(AGENT_USERNAME_PREFIX) {
+        return Err(NameError::ReservedPrefix(AGENT_USERNAME_PREFIX));
     }
     for reserved in kind.reserved() {
         if name != *reserved && key == fold_key(reserved) {
@@ -589,10 +584,8 @@ mod tests {
                 "{bad}"
             );
         }
-        assert_eq!(
-            validate_name(NameKind::User, "ｔｉｃｋｅｔ－abc"),
-            Err(NameError::ReservedPrefix("ticket-"))
-        );
+        // Usernames starting with ticket- are in use today and stay valid
+        assert!(validate_name(NameKind::User, "ticket-user").is_ok());
         for kind in [NameKind::User, NameKind::Role] {
             assert_eq!(validate_name(kind, "admin").as_deref(), Ok("admin"));
             for bad in ["ａｄｍｉｎ", "Admin", "ADMIN", "ａdmin"] {
