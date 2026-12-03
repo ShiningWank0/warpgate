@@ -23,7 +23,6 @@
     }
 
     h2 {
-        font-family: 'Poppins';
         color: var(--bs-secondary-color);
     }
 

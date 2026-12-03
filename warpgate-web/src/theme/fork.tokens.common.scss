@@ -1,0 +1,123 @@
+// Fork design tokens shared by both themes: type, shape, spacing, motion.
+//
+// Imported from vars.dark.scss / vars.light.scss right before Bootstrap's
+// variables, so the values below win over upstream's and still feed
+// Bootstrap's derived variables. Variables only: vars.light.scss is also
+// pulled into component styles (the log viewer), so this must never emit CSS.
+
+// Type. System fonts only: nothing to download. Latin-only system fonts come
+// first, then Japanese ones (Hiragino on macOS/iOS, Yu Gothic UI/Meiryo on
+// Windows, Noto Sans CJK JP on Linux/Android). `system-ui` stays near the end:
+// on Windows and Linux it can resolve to a Chinese font, which would draw
+// kanji in their Chinese forms.
+$wg-font-sans:
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    "Noto Sans",
+    "Liberation Sans",
+    Arial,
+    "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN",
+    "Yu Gothic UI",
+    "Meiryo UI",
+    Meiryo,
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    system-ui,
+    sans-serif,
+    "Apple Color Emoji",
+    "Segoe UI Emoji",
+    "Segoe UI Symbol",
+    "Noto Color Emoji";
+$wg-font-mono:
+    ui-monospace,
+    SFMono-Regular,
+    "SF Mono",
+    Menlo,
+    Consolas,
+    "Cascadia Mono",
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono CJK JP",
+    monospace;
+
+// Two weights: regular for reading, strong for headings, labels and buttons.
+$wg-weight-regular: 400;
+$wg-weight-strong: 600;
+
+// Type scale (rem, 16px base). Hierarchy comes from size and weight.
+$wg-text-xs: 0.75rem;
+$wg-text-sm: 0.875rem;
+$wg-text-md: 1rem;
+$wg-text-lg: 1.125rem;
+$wg-text-xl: 1.25rem;
+$wg-text-2xl: 1.375rem;
+$wg-text-3xl: 1.5rem;
+$wg-text-4xl: 1.75rem;
+
+// 8px spacing ladder (with a 4px half step).
+$wg-space-1: 0.25rem;
+$wg-space-2: 0.5rem;
+$wg-space-3: 1rem;
+$wg-space-4: 1.5rem;
+$wg-space-5: 2rem;
+$wg-space-6: 3rem;
+
+// Small radii suit a dense console.
+$wg-radius-sm: 2px;
+$wg-radius: 4px;
+$wg-radius-lg: 6px;
+
+// Focus ring geometry.
+$wg-focus-width: 2px;
+$wg-focus-offset: 2px;
+
+// Motion: short, only on transform/opacity.
+$wg-duration: 160ms;
+$wg-ease: cubic-bezier(0.2, 0, 0, 1);
+
+// --- Bootstrap: type -------------------------------------------------------
+$font-family-sans-serif: $wg-font-sans;
+$font-family-monospace: $wg-font-mono;
+$font-weight-normal: $wg-weight-regular;
+$font-weight-semibold: $wg-weight-strong;
+$font-weight-bold: $wg-weight-strong;
+$font-weight-bolder: $wg-weight-strong;
+$headings-font-weight: $wg-weight-strong;
+$line-height-base: 1.5;
+$h1-font-size: $wg-text-4xl;
+$h2-font-size: $wg-text-3xl;
+$h3-font-size: $wg-text-2xl;
+$h4-font-size: $wg-text-xl;
+$h5-font-size: $wg-text-lg;
+$h6-font-size: $wg-text-md;
+
+// --- Bootstrap: shape ------------------------------------------------------
+$border-width: 1px;
+$border-radius: $wg-radius;
+$border-radius-sm: $wg-radius-sm;
+$border-radius-lg: $wg-radius-lg;
+$border-radius-xl: $wg-radius-lg;
+$border-radius-xxl: $wg-radius-lg;
+
+// Controls are 40px tall: 7px + 24px line + 7px + 2px border.
+$input-btn-padding-y: 0.4375rem;
+$input-btn-padding-x: 0.75rem;
+
+// --- Bootstrap: focus ------------------------------------------------------
+$focus-ring-width: $wg-focus-width;
+$focus-ring-opacity: 1;
+$input-btn-focus-width: $wg-focus-width;
+$input-btn-focus-color-opacity: 1;
+
+// --- Bootstrap: motion -----------------------------------------------------
+// Colour changes are instant; only fades and the modal slide move.
+$btn-transition: none;
+$input-transition: none;
+$nav-link-transition: none;
+$form-switch-transition: none;
+$pagination-transition: none;
+$modal-transition: transform $wg-duration $wg-ease;

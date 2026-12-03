@@ -90,7 +90,6 @@
         padding: 25px 30px;
 
         h2 {
-            font-family: 'Poppins';
             font-weight: 700;
         }
 
