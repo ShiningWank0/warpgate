@@ -1596,6 +1596,113 @@ const ja: Record<string, string> = {
     Commands: 'コマンド',
     Transfers: '転送',
     Approvals: '承認',
+    // admin/config/targets/protocolInfo.ts (Markdown, one entry per line)
+    'Warpgate ↔ target': 'Warpgate ↔ ターゲット',
+    'Warpgate ↔ client': 'Warpgate ↔ クライアント',
+    'Supported Warpgate credentials': '使える Warpgate の認証情報',
+    "Authenticates with a stored password, Warpgate's managed public key, or an IAM role (EC2 Instance Connect).":
+        '保存したパスワード、Warpgate が管理する公開鍵、または IAM ロール（EC2 Instance Connect）で認証します。',
+    'Keyboard-interactive prompts from the target are auto-answered empty.':
+        'ターゲットからの keyboard-interactive の問い合わせには、自動で空の応答を返します。',
+    'Client authenticates with a public key, password or keyboard-interactive (for OTP, SSO and web approval).':
+        'クライアントは公開鍵、パスワード、または keyboard-interactive（OTP、SSO、Web 承認用）で認証します。',
+    'SSH protocol': 'SSH プロトコル',
+    'Only secure kex and encryption is allowed by default.':
+        'デフォルトでは、安全な鍵交換（kex）と暗号化だけを許可します。',
+    'Per-target `Allow insecure algorithms` re-enables legacy DH-group1/14, 3DES, HMAC-SHA1 and RSA-SHA1 for older targets.':
+        'ターゲットごとの `Allow insecure algorithms` で、古いターゲット向けに従来の DH-group1/14、3DES、HMAC-SHA1、RSA-SHA1 を再び有効にできます。',
+    'Minimum target: any SSH2 server; pre-OpenSSH 6.5 (2014) may require `Allow insecure algorithms`.':
+        '対応するターゲット：SSH2 サーバーならどれでも使えます。OpenSSH 6.5（2014 年）より前のものは `Allow insecure algorithms` が必要な場合があります。',
+    'SSO (browser approval)': 'SSO（ブラウザーでの承認）',
+    Ticket: 'チケット',
+    'No credential injection.': '認証情報の付与は行いません。',
+    'Basic credentials embedded in the target URL are forwarded as-is.':
+        'ターゲットの URL に含まれる Basic 認証の情報は、そのまま転送します。',
+    'Warpgate adds `X-Warpgate-Username`, `X-Warpgate-Authentication-Type` and `X-Forwarded-*`.':
+        'Warpgate は `X-Warpgate-Username`、`X-Warpgate-Authentication-Type`、`X-Forwarded-*` を付け加えます。',
+    'TLS at target is optional.': 'ターゲット側の TLS は任意です。',
+    'Warpgate requires TLS from the client and sets HSTS.':
+        'Warpgate はクライアントに TLS を求め、HSTS を設定します。',
+    'Target selection: through the menu, `?warpgate-target=<name>` or a subdomain bound in the target options.':
+        'ターゲットの選び方：メニュー、`?warpgate-target=<name>`、またはターゲットのオプションで割り当てたサブドメインで選びます。',
+    'HTTP protocol': 'HTTP プロトコル',
+    'HTTP/1.1 and HTTP/2': 'HTTP/1.1 と HTTP/2',
+    'HTTP/3 is not supported.': 'HTTP/3 には対応していません。',
+    'API token': 'API トークン',
+    'Warpgate authenticates against the target using `caching_sha2_password`, `sha256_password` or `mysql_native_password`.':
+        'Warpgate は `caching_sha2_password`、`sha256_password`、または `mysql_native_password` でターゲットに認証します。',
+    'Warpgate requires TLS from the client.':
+        'Warpgate はクライアントに TLS を求めます。',
+    'Client authenticates using cleartext password (must be explicitly enabled) over mandatory TLS.':
+        'クライアントは、必須の TLS の上で平文のパスワードを使って認証します（明示的に有効にする必要があります）。',
+    'The client must support the `mysql_clear_password` plugin (for `caching_sha2_password` auth).':
+        'クライアントは `mysql_clear_password` プラグインに対応している必要があります（`caching_sha2_password` の認証用）。',
+    'MySQL protocol': 'MySQL プロトコル',
+    'Warpgate advertises itself as `8.0.3-Warpgate` (configurable).':
+        'Warpgate は自身を `8.0.3-Warpgate` として名乗ります（設定で変更できます）。',
+    'Minimum target: MySQL 5.x+ or MariaDB 10.x+.':
+        '対応するターゲット：MySQL 5.x 以降、または MariaDB 10.x 以降。',
+    'Warpgate will emulate MySQL protocol capabilities missing at the target: `DEPRECATE_EOF`, `SESSION_TRACK`, `CONNECT_WITH_DB`.':
+        'ターゲットにない MySQL プロトコルの機能は Warpgate が代わりに扱います：`DEPRECATE_EOF`、`SESSION_TRACK`、`CONNECT_WITH_DB`。',
+    'Authenticates with a stored password or an IAM role (RDS auth token).':
+        '保存したパスワード、または IAM ロール（RDS の認証トークン）で認証します。',
+    'Auth methods: cleartext, MD5 or SCRAM (SASL).':
+        '認証方式：平文、MD5、または SCRAM（SASL）。',
+    'Client authenticates using cleartext password over the mandatory TLS.':
+        'クライアントは、必須の TLS の上で平文のパスワードを使って認証します。',
+    'PostgreSQL protocol': 'PostgreSQL プロトコル',
+    'Wire protocol 3.0 and 3.2 (configurable).':
+        '通信プロトコル 3.0 と 3.2（設定で変更できます）。',
+    'Minimum target: PostgreSQL 7.4+':
+        '対応するターゲット：PostgreSQL 7.4 以降',
+    'Warpgate will translate between protocol versions 3.0 and 3.2 in case of a mismatch.':
+        'プロトコルのバージョンが合わないときは、Warpgate が 3.0 と 3.2 の間で変換します。',
+    'Web approval (browser link prompt)':
+        'Web 承認（ブラウザーで開くリンクの案内）',
+    'Authenticates to the cluster with a client certificate (mTLS), a bearer token, or an IAM role (EKS token).':
+        'クライアント証明書（mTLS）、Bearer トークン、または IAM ロール（EKS トークン）でクラスターに認証します。',
+    'Client authenticates with a Warpgate-issued client certificate, a Warpgate API token, or an SSO/OIDC id-token (via kubelogin).':
+        'クライアントは、Warpgate が発行したクライアント証明書、Warpgate の API トークン、または SSO/OIDC の ID トークン（kubelogin 経由）で認証します。',
+    'Kubernetes protocol': 'Kubernetes プロトコル',
+    'WebSocket/SPDY `exec`/`attach`/`port-forward` streams are supported.':
+        'WebSocket/SPDY による `exec`/`attach`/`port-forward` のストリームに対応しています。',
+    'Protobuf streams are not supported.':
+        'Protobuf のストリームには対応していません。',
+    'Client certificate': 'クライアント証明書',
+    'Warpgate API token as bearer token':
+        'Bearer トークンとしての Warpgate API トークン',
+    'Web approval': 'Web 承認',
+    'Authenticates over CredSSP/NLA with a username and password.':
+        'CredSSP/NLA で、ユーザー名とパスワードを使って認証します。',
+    'TLS at target is required.': 'ターゲット側の TLS は必須です。',
+    '`Verify TLS certificate` is off by default (RDP servers commonly self-sign)':
+        '`Verify TLS certificate` はデフォルトでオフです（RDP サーバーは自己署名の証明書を使うことが多いため）',
+    'The client connects over NLA/CredSSP.':
+        'クライアントは NLA/CredSSP で接続します。',
+    'Authentication always starts with a password, other credentials (OTP / web approval) are then collected over a visual UI.':
+        '認証は必ずパスワードから始まり、ほかの認証情報（OTP や Web 承認）はその後に画面上で受け付けます。',
+    'RDP protocol': 'RDP プロトコル',
+    'CredSSP/NLA logon': 'CredSSP/NLA によるログオン',
+    'Legacy Standard RDP Security is not supported':
+        '従来の Standard RDP Security には対応していません',
+    'Minimum target: Windows Server 2008 (or any NLA/CredSSP enabled server with TLS support, e.g. xrdp)':
+        '対応するターゲット：Windows Server 2008 以降（または NLA/CredSSP が有効で TLS に対応したサーバー。例：xrdp）',
+    'Authentication with or without a password.':
+        'パスワードありでもなしでも認証できます。',
+    'No TLS support.': 'TLS には対応していません。',
+    'Mandatory TLS via VeNCrypt (X509Plain) unless Apple-DH authentication is enabled.':
+        'Apple-DH 認証を有効にしていない限り、VeNCrypt（X509Plain）による TLS が必須です。',
+    'Optional Apple-DH (ARD) auth does not support TLS and must be enabled in the config file.':
+        '任意の Apple-DH（ARD）認証は TLS に対応しておらず、設定ファイルで有効にする必要があります。',
+    'VNC protocol': 'VNC プロトコル',
+    'RFB 003.008 to the viewer.': 'ビューアーとは RFB 003.008 で通信します。',
+    'Plain `None` and legacy `VncAuth` schemes are not supported.':
+        '暗号化なしの `None` と、従来の `VncAuth` 方式には対応していません。',
+    'macOS built-in Screen Sharing client is not supported.':
+        'macOS 標準の画面共有クライアントには対応していません。',
+    'Minimum target: RFB 3.3+ (e.g. TigerVNC, RealVNC, TightVNC, x11vnc).':
+        '対応するターゲット：RFB 3.3 以降（例：TigerVNC、RealVNC、TightVNC、x11vnc）。',
+
     // Punctuation left after an inline element
     '.': '。',
     ',': '、',

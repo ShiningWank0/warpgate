@@ -45,3 +45,23 @@ export function translate(
         return String(args[i] ?? '')
     })
 }
+
+// A heading or list item of a Markdown text, and its marker
+const MARKDOWN_LINE = /^(#+ |\* )?(.*\S.*)$/gm
+
+/** The texts of a Markdown text's lines, without heading and list markers */
+export function markdownTexts(markdown: string): string[] {
+    return [...markdown.matchAll(MARKDOWN_LINE)].map(m => (m[2] ?? '').trim())
+}
+
+/** A Markdown text with each line translated on its own */
+export function translateMarkdown(
+    markdown: string,
+    t: (message: string) => string,
+): string {
+    return markdown.replace(
+        MARKDOWN_LINE,
+        (_, marker: string | undefined, text: string) =>
+            (marker ?? '') + t(text.trim()),
+    )
+}

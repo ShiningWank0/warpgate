@@ -3,7 +3,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { compile } from 'svelte/compiler'
-import { pickLanguage, translate } from '../src/fork-i18n/lookup.ts'
+import {
+    markdownTexts,
+    pickLanguage,
+    translate,
+    translateMarkdown,
+} from '../src/fork-i18n/lookup.ts'
 import {
     isTranslatedFile,
     isTranslatedModule,
@@ -247,4 +252,18 @@ test('TypeScript modules: display properties of any case', () => {
         "const M = { label: 'minutes', seconds: 60 }\nconst K = { key: 'minutes' }\n",
     )
     assert.deepEqual([...keys], ['minutes'])
+})
+
+test('Markdown: each heading and list item is a text, markers stay', () => {
+    const md = '\n## Client side\n\n* Uses `TLS`.\n* Ticket\n'
+    assert.deepEqual(markdownTexts(md), [
+        'Client side',
+        'Uses `TLS`.',
+        'Ticket',
+    ])
+    const ja = { 'Client side': 'クライアント側', Ticket: 'チケット' }
+    assert.equal(
+        translateMarkdown(md, m => translate(ja, m, [])),
+        '\n## クライアント側\n\n* Uses `TLS`.\n* チケット\n',
+    )
 })

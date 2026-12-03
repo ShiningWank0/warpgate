@@ -8,7 +8,8 @@
 // An unused entry is a warning: it costs a few bytes and nothing else.
 // Texts listed in kept-in-english.txt need no translation; those in
 // dynamic-texts.txt count as used.
-// A broken entry fails: one whose {0}, {1}... do not fit the English text's,
+// A broken entry fails: one whose `code` spans differ from the English text's,
+// or whose {0}, {1}... do not fit the English text's,
 // because the page would show a wrong value or lose one (dropping a plural
 // suffix such as the {1} of `item{1}` is fine).
 
@@ -27,6 +28,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dictionaryFile = path.join(root, 'src/fork-i18n/ja.ts')
 const keptFile = path.join(root, 'fork-i18n/kept-in-english.txt')
 const dynamicFile = path.join(root, 'fork-i18n/dynamic-texts.txt')
+// Modules of Markdown texts that a component translates line by line
+const markdownModules = ['src/admin/config/targets/protocolInfo.ts']
 const args = new Set(process.argv.slice(2))
 const inCI = !!process.env.GITHUB_ACTIONS
 
@@ -83,6 +86,17 @@ function lines(file) {
 }
 
 const texts = collectTexts()
+const { markdownTexts } = await import(
+    pathToFileURL(path.join(root, 'src/fork-i18n/lookup.ts')).href
+)
+for (const file of markdownModules) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8')
+    for (const [, body] of source.matchAll(/:\s*`((?:[^`\\]|\\.)*)`/g)) {
+        for (const text of markdownTexts(body.replaceAll('\\`', '`'))) {
+            texts.set(text, [...(texts.get(text) ?? []), file])
+        }
+    }
+}
 for (const text of lines(dynamicFile)) {
     texts.set(text, [...(texts.get(text) ?? []), 'fork-i18n/dynamic-texts.txt'])
 }
@@ -99,8 +113,12 @@ const unused = [
     ...[...kept].filter(k => !texts.has(k)),
 ]
 const keptAndTranslated = Object.keys(dictionary).filter(k => kept.has(k))
+/** @param {string} s */
+const codeSpans = s => (s.match(/`[^`]*`/g) ?? []).sort().join(' ')
 const broken = Object.entries(dictionary).flatMap(([k, v]) => {
-    const problem = placeholderProblem(k, v)
+    const problem =
+        placeholderProblem(k, v) ??
+        (codeSpans(k) !== codeSpans(v) ? '`code` differs' : null)
     return problem ? [{ k, v, problem }] : []
 })
 
