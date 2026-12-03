@@ -677,3 +677,39 @@ class TestOlderRows:
             assert status == 201, name
             assert self._info(wg, session)["username"] == name
         assert wide["username"] == f"ＫＥＮ-{s}"
+
+    def test_policy_and_credentials_come_from_the_same_row(self, wg):
+        """Two older rows differing only in width, with different credential
+        policies and the same password: each spelling gets its own row's
+        policy, and a third spelling matching both logs in as neither."""
+        admin = Admin(wg)
+        s = _suffix()
+        role = admin.post("/roles", {"name": f"role4-{s}"})
+        wide = _user_with_password(admin, f"ＴＡＲＯ-{s}", "pw-same-1", role["id"])
+        admin.post(
+            f"/users/{wide['id']}/credentials/otp", {"secret_key": list(range(20))}
+        )
+        admin.put(
+            f"/users/{wide['id']}",
+            {
+                "username": wide["username"],
+                "credential_policy": {"http": ["Password", "Totp"]},
+            },
+        )
+        _user_with_password(admin, f"taro-tmp-{s}", "pw-same-1", role["id"])
+        with open_wg_sqlite_db(wg.config_path) as db:
+            db.execute(
+                "UPDATE users SET username = ? WHERE username = ?",
+                (f"ｔａｒｏ-{s}", f"taro-tmp-{s}"),
+            )
+
+        # Its own policy: the password is enough
+        session, status = self._login(wg, f"ｔａｒｏ-{s}", "pw-same-1")
+        assert status == 201
+        assert self._info(wg, session)["username"] == f"ｔａｒｏ-{s}"
+        # Its own policy: a one-time password is still needed
+        _, status = self._login(wg, f"ＴＡＲＯ-{s}", "pw-same-1")
+        assert status != 201
+        # Matches both rows ignoring case: neither
+        _, status = self._login(wg, f"Ｔａｒｏ-{s}", "pw-same-1")
+        assert status != 201

@@ -228,6 +228,9 @@ async fn authorize_user<T: DbAuthTransport>(
             Some("password"),
         )
         .await?;
+    // From here on, the stored name of the row that was chosen
+    let chosen = state_arc.lock().await.user_info().username.clone();
+    let username = chosen.as_str();
 
     // Sent before the approval prompt because some clients discard anything that
     // arrives ahead of it, which spends the permit early.
