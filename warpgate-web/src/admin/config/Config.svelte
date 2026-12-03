@@ -31,10 +31,6 @@
         '/parameters/recordings': wrap({
             asyncComponent: () => import('./parameters/Recordings.svelte'),
         }),
-        '/parameters/installation-counter': wrap({
-            asyncComponent: () =>
-                import('./parameters/InstallationCounter.svelte'),
-        }),
         '/gitops': wrap({
             asyncComponent: () => import('./GitopsSettings.svelte'),
         }),
@@ -99,10 +95,6 @@
         {
             title: 'LDAP servers',
             href: '/config/ldap-servers',
-        },
-        {
-            title: 'Installation counter',
-            href: '/config/parameters/installation-counter',
         },
     ])
 </script>

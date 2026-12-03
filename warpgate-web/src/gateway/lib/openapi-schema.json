@@ -2758,7 +2758,6 @@
           "has_ldap",
           "needs_mfa_setup",
           "otp_setup_enforced",
-          "should_prompt_analytics",
           "banner",
           "show_session_menu"
         ],
@@ -2845,9 +2844,6 @@
             "$ref": "#/components/schemas/AdminPermissions"
           },
           "running_on_ec2": {
-            "type": "boolean"
-          },
-          "should_prompt_analytics": {
             "type": "boolean"
           },
           "banner": {

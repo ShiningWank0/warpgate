@@ -4747,43 +4747,6 @@
         "operationId": "update_parameters"
       }
     },
-    "/parameters/analytics-preview": {
-      "get": {
-        "parameters": [
-          {
-            "name": "normal",
-            "schema": {
-              "type": "boolean"
-            },
-            "in": "query",
-            "required": true,
-            "deprecated": false,
-            "explode": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/AnalyticsPreview"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "TokenSecurityScheme": []
-          },
-          {
-            "CookieSecurityScheme": []
-          }
-        ],
-        "operationId": "get_analytics_preview"
-      }
-    },
     "/parameters/logo": {
       "put": {
         "summary": "Replaces the Warpgate logo in the web UI. `GET /@warpgate/api/logo`\nserves it.",
@@ -6659,33 +6622,6 @@
           }
         }
       },
-      "AnalyticsConsent": {
-        "type": "string",
-        "description": "Whether the instance reports anonymous usage analytics, and at which\npayload level. `Undecided` triggers the one-time opt-in prompt in the admin\nUI; the instance never reports until the choice is made.",
-        "enum": [
-          "Undecided",
-          "Off",
-          "On"
-        ]
-      },
-      "AnalyticsPreview": {
-        "type": "object",
-        "title": "AnalyticsPreview",
-        "required": [
-          "url",
-          "payload"
-        ],
-        "properties": {
-          "url": {
-            "type": "string",
-            "description": "The target URL the report would be POSTed to."
-          },
-          "payload": {
-            "type": "string",
-            "description": "Pretty-printed JSON request body that would be sent."
-          }
-        }
-      },
       "ApprovalRequestStatus": {
         "type": "string",
         "enum": [
@@ -8446,12 +8382,6 @@
             "format": "int64",
             "minimum": 1.0
           },
-          "analytics_consent": {
-            "$ref": "#/components/schemas/AnalyticsConsent"
-          },
-          "analytics_normal": {
-            "type": "boolean"
-          },
           "recordings_enable": {
             "type": "boolean"
           },
@@ -8519,8 +8449,6 @@
           "lp_user_exempt_admins",
           "banner",
           "web_clients_enabled",
-          "analytics_consent",
-          "analytics_normal",
           "recordings_enable",
           "recordings_storage",
           "gitops_sync_on_startup",
@@ -8675,12 +8603,6 @@
           "admin_approval_grace_period_seconds": {
             "type": "integer",
             "format": "int64"
-          },
-          "analytics_consent": {
-            "$ref": "#/components/schemas/AnalyticsConsent"
-          },
-          "analytics_normal": {
-            "type": "boolean"
           },
           "recordings_enable": {
             "type": "boolean"
