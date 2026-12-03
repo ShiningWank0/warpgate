@@ -37,32 +37,11 @@
 // web terminal / Web SSH Web ターミナル / in-browser ブラウザー内 / browser ブラウザー / connection instructions 接続方法 / port forwarding ポートフォワーディング / reverse proxy リバースプロキシ
 // webhook Webhook / repository リポジトリ / branch ブランチ / commit コミット / storage ストレージ / bucket バケット / region リージョン / endpoint エンドポイント
 // label ラベル / name 名前 / description 説明 / type 種類 / status 状態 (status page title: ステータス) / details 詳細 / search 検索 / filter 絞り込み / all すべて / none なし
-// installation counter インストール数の集計 / heartbeat ハートビート
 // Status (top nav) ステータス / Manage (top nav) 管理 / Log (top nav) ログ / Config (top nav, sidebar) 設定
 
 const ja: Record<string, string> = {
-    // admin/AnalyticsConsentModal.svelte
-    'Installation counter': 'インストール数の集計',
-    "Warpgate can send a heartbeat request so that the project can count active installations and their sizes. It's off unless you enable it.":
-        'Warpgate は、プロジェクトが稼働中のインストール数とその規模を集計できるよう、ハートビートリクエストを送信できます。有効にしない限りオフです。',
-    'Below, you can see the exact payload that would get sent - nothing more.':
-        '送信される内容は以下のペイロードがすべてです。それ以外は送信されません。',
-    'Version + approximate stats': 'バージョンとおおよその統計',
-    'Version only': 'バージョンのみ',
-    'Nothing at all': '何も送信しない',
-    'You can change this later under':
-        'この選択は後から次の場所で変更できます：',
+    // admin/App.svelte (and others)
     Config: '設定',
-    'Warpgate uses OpenPanel, which is an open-source statistics platform. It is hosted in the EU, does not store IP addresses and is GDPR compliant.':
-        'Warpgate はオープンソースの統計プラットフォームである OpenPanel を使用しています。OpenPanel は EU でホストされ、IP アドレスを保存せず、GDPR に準拠しています。',
-    'The instance ID is random and is not derived from the environment.':
-        'インスタンス ID はランダムに生成され、環境から導出されるものではありません。',
-    'Only a single heartbeat is sent per day.':
-        'ハートビートの送信は 1 日 1 回のみです。',
-    'Save selection': '選択を保存',
-    // admin/AnalyticsPreview.svelte
-    'Sent as POST to': 'POST での送信先：',
-    // admin/App.svelte
     Menu: 'メニュー',
     Status: 'ステータス',
     Manage: '管理',
@@ -486,11 +465,7 @@ const ja: Record<string, string> = {
     'API tokens': 'API トークン',
     'Maximum API token duration (blank = unlimited)':
         'API トークンの最大期間（空欄 = 無制限）',
-    // admin/config/parameters/InstallationCounter.svelte
-    Normal: '通常',
-    Reduced: '最小限',
-    'installation counter': 'インストール数の集計',
-    'Reporting:': '報告：',
+    // admin/config/parameters/* and others
     Change: '変更',
     // admin/config/parameters/LoginProtection.svelte
     'login protection': 'ログイン保護',
