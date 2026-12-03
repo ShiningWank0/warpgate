@@ -65,3 +65,6 @@ Moon
 Sun
 Snowflake
 Tree
+# src/admin/status/Sessions.svelte: the name shown before a user is known
+<not logged in>
+<logging in>

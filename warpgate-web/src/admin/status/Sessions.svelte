@@ -154,7 +154,7 @@
             kind="user"
             id={session.userId}
             name={session.username ??
-                (session.ended ? '<not logged in>' : '<logging in>')}
+                (session.ended ? __t('<not logged in>') : __t('<logging in>'))}
         />
     </strong>
 {/snippet}
