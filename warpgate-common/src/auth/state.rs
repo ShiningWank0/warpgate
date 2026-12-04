@@ -510,6 +510,7 @@ impl AuthState {
                 user_info: self.user_info.clone(),
             },
             CredentialPolicyResponse::Need(kinds) => AuthResult::Need(kinds),
+            CredentialPolicyResponse::Refused => AuthResult::Rejected,
         }
     }
 
@@ -761,5 +762,52 @@ mod tests {
             rx.recv().await.unwrap(),
             AuthResult::Accepted { .. }
         ));
+    }
+
+    /// A user whose only factor is TOTP, under MFA that asks for TOTP and a
+    /// separate factor this protocol cannot offer: the login is rejected,
+    /// before and after a valid one-time password, and never accepted.
+    #[tokio::test]
+    async fn security_invariant_totp_alone_is_rejected_when_mfa_needs_another_factor() {
+        use crate::auth::{AllCredentialsPolicy, MfaEnforcementPolicy};
+
+        let totp: HashSet<_> = [CredentialKind::Totp].into_iter().collect();
+        let mut state = AuthState::new(
+            UserSessionId(Uuid::new_v4()),
+            None,
+            AuthStateUserInfo {
+                id: UserId(Uuid::new_v4()),
+                username: "alice".into(),
+            },
+            Protocol::Ssh,
+            "target".into(),
+            Box::new(MfaEnforcementPolicy {
+                inner: Box::new(AllCredentialsPolicy {
+                    required_credential_types: totp.clone(),
+                    supported_credential_types: totp.clone(),
+                }),
+                required: [(Protocol::Ssh, CredentialKind::Totp)]
+                    .into_iter()
+                    .collect(),
+                supported_credential_types: totp,
+            }),
+            broadcast::channel(8).0,
+        );
+        assert_eq!(state.verify(), AuthResult::Rejected);
+
+        let otp = AuthCredential::Otp(Secret::new("123456".into()));
+        let outcome = state
+            .submit_credential(otp, |_, _| async {
+                Ok(Some(StoredCredential::new(
+                    StoredCredentialKind::Totp,
+                    Uuid::from_u128(7),
+                    StoredCredentialFingerprint::of_stored_verifier([7; 32].as_slice()),
+                )))
+            })
+            .await
+            .unwrap();
+        assert!(outcome.is_valid());
+        assert_eq!(outcome.result(), &AuthResult::Rejected);
+        assert_eq!(state.verify(), AuthResult::Rejected);
     }
 }

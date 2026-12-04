@@ -7,6 +7,11 @@ ssh_session_deadline	warpgate-protocol-ssh/src/server/session_deadline.rs	Self::
 ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Shell => self.shell,	SshChannelKind::Shell => true,
 ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Unclassified => self.is_unrestricted(),	SshChannelKind::Unclassified => self.exec,
 ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	.find(|kind| !grants.permits(*kind))	.find(|_| false)
+mfa_policy	warpgate-common/src/auth/mfa_policy.rs	        primary: requires_totp && !primary_verified,	        primary: !primary_verified,
+mfa_policy	warpgate-common/src/auth/mfa_policy.rs	        required: !required_verified,	        required: false,
+mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    if !missing.required && !missing.primary {	    if !missing.required {
+mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    let separate = missing.primary && !inner_offers_separate;	    let separate = missing.primary;
+mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    if separate && !separate_available {	    if false {
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role || (show_all_targets && !role_holders_only)	holds_role || show_all_targets
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role && auto_approve_existing_access && !target_requires_approval	holds_role && auto_approve_existing_access
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	!permanent && holds_role && auto_approve_existing_access	holds_role && auto_approve_existing_access

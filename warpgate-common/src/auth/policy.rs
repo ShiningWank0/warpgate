@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use super::CredentialKind;
-use super::mfa_policy::missing_mfa_factors;
+use super::mfa_policy::{MfaDecision, mfa_decision, missing_mfa_factors};
 use crate::Protocol;
 
 pub enum CredentialPolicyResponse {
     Ok,
     Need(HashSet<CredentialKind>),
+    /// The policy can never be satisfied with the credentials this user and
+    /// protocol support. The login is refused.
+    Refused,
 }
 
 pub trait CredentialPolicy {
@@ -104,37 +107,53 @@ impl CredentialPolicy for MfaEnforcementPolicy {
         valid_credentials: &HashSet<CredentialKind>,
     ) -> CredentialPolicyResponse {
         let response = self.inner.is_sufficient(protocol, valid_credentials);
-        let Some(&factor) = self.required.get(&protocol) else {
+        let Some(&factor_kind) = self.required.get(&protocol) else {
             return response;
         };
         let missing = missing_mfa_factors(
-            valid_credentials.contains(&factor),
-            factor == CredentialKind::Totp,
+            valid_credentials.contains(&factor_kind),
+            factor_kind == CredentialKind::Totp,
             valid_credentials
                 .iter()
                 .any(|kind| *kind != CredentialKind::Totp),
         );
-        if !missing.required && !missing.primary {
-            return response;
-        }
-        let mut needed = match response {
-            CredentialPolicyResponse::Ok => HashSet::new(),
-            CredentialPolicyResponse::Need(needed) => needed,
+        let inner_offers_separate = match &response {
+            CredentialPolicyResponse::Ok => false,
+            CredentialPolicyResponse::Need(needed) => {
+                needed.iter().any(|kind| *kind != CredentialKind::Totp)
+            }
+            CredentialPolicyResponse::Refused => return CredentialPolicyResponse::Refused,
         };
-        if missing.required {
-            needed.insert(factor);
-        }
         // The account policy can explicitly require only OTP. With global
         // MFA enabled, offer a separate factor the protocol and user support.
-        if missing.primary && !needed.iter().any(|kind| *kind != CredentialKind::Totp) {
-            needed.extend(
-                self.supported_credential_types
-                    .iter()
-                    .copied()
-                    .filter(|kind| *kind != CredentialKind::Totp),
-            );
+        let separate_factors = self
+            .supported_credential_types
+            .iter()
+            .copied()
+            .filter(|kind| *kind != CredentialKind::Totp);
+        match mfa_decision(
+            missing,
+            inner_offers_separate,
+            separate_factors.clone().next().is_some(),
+        ) {
+            MfaDecision::Inner => response,
+            MfaDecision::Need { factor, separate } => {
+                let mut needed = match response {
+                    CredentialPolicyResponse::Need(needed) => needed,
+                    CredentialPolicyResponse::Ok | CredentialPolicyResponse::Refused => {
+                        HashSet::new()
+                    }
+                };
+                if factor {
+                    needed.insert(factor_kind);
+                }
+                if separate {
+                    needed.extend(separate_factors);
+                }
+                CredentialPolicyResponse::Need(needed)
+            }
+            MfaDecision::Refuse => CredentialPolicyResponse::Refused,
         }
-        CredentialPolicyResponse::Need(needed)
     }
 }
 
@@ -309,5 +328,108 @@ mod tests {
                 .into_iter()
                 .collect()
         );
+    }
+
+    /// The account policy asks only for TOTP and the user has nothing else.
+    fn totp_only_account(supported: &[CredentialKind]) -> MfaEnforcementPolicy {
+        MfaEnforcementPolicy {
+            inner: Box::new(AllCredentialsPolicy {
+                required_credential_types: kinds(&[CredentialKind::Totp]),
+                supported_credential_types: kinds(supported),
+            }),
+            required: [(Protocol::Ssh, CredentialKind::Totp)]
+                .into_iter()
+                .collect(),
+            supported_credential_types: kinds(supported),
+        }
+    }
+
+    #[test]
+    fn security_invariant_mfa_refuses_when_no_separate_factor_can_be_offered() {
+        let policy = totp_only_account(&[CredentialKind::Totp]);
+        for valid in [kinds(&[]), kinds(&[CredentialKind::Totp])] {
+            assert!(
+                matches!(
+                    policy.is_sufficient(Protocol::Ssh, &valid),
+                    CredentialPolicyResponse::Refused
+                ),
+                "with {valid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn security_invariant_mfa_asks_totp_only_users_for_another_factor_they_have() {
+        // The browser approval is the only other factor this user has
+        let policy = totp_only_account(&[CredentialKind::Totp, CredentialKind::WebUserApproval]);
+        let CredentialPolicyResponse::Need(needed) =
+            policy.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::Totp]))
+        else {
+            panic!("expected the browser approval to be asked for");
+        };
+        assert_eq!(needed, kinds(&[CredentialKind::WebUserApproval]));
+        assert!(matches!(
+            policy.is_sufficient(
+                Protocol::Ssh,
+                &kinds(&[CredentialKind::Totp, CredentialKind::WebUserApproval])
+            ),
+            CredentialPolicyResponse::Ok
+        ));
+    }
+
+    #[test]
+    fn security_invariant_mfa_never_answers_need_with_nothing_to_give() {
+        let all = [
+            CredentialKind::Password,
+            CredentialKind::PublicKey,
+            CredentialKind::Totp,
+            CredentialKind::Sso,
+            CredentialKind::WebUserApproval,
+        ];
+        // Every subset of supported factors, valid factors and account
+        // policy requirements, with TOTP as the MFA factor
+        let subsets = |mask: u32| -> HashSet<CredentialKind> {
+            all.iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, kind)| *kind)
+                .collect()
+        };
+        for supported in 0..32 {
+            for required in 0..32 {
+                for valid in 0..32 {
+                    let policy = MfaEnforcementPolicy {
+                        inner: Box::new(AllCredentialsPolicy {
+                            required_credential_types: subsets(required),
+                            supported_credential_types: subsets(supported),
+                        }),
+                        required: [(Protocol::Ssh, CredentialKind::Totp)]
+                            .into_iter()
+                            .collect(),
+                        supported_credential_types: subsets(supported),
+                    };
+                    let valid = subsets(valid);
+                    let separate = valid.iter().any(|kind| *kind != CredentialKind::Totp);
+                    match policy.is_sufficient(Protocol::Ssh, &valid) {
+                        CredentialPolicyResponse::Ok => {
+                            assert!(valid.contains(&CredentialKind::Totp) && separate);
+                        }
+                        CredentialPolicyResponse::Need(needed) => {
+                            assert!(!needed.is_empty(), "{supported} {required} {valid:?}");
+                        }
+                        CredentialPolicyResponse::Refused => {
+                            assert!(!separate);
+                            assert!(
+                                !subsets(supported)
+                                    .iter()
+                                    .chain(subsets(required).iter())
+                                    .any(|kind| *kind != CredentialKind::Totp
+                                        && !valid.contains(kind))
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
