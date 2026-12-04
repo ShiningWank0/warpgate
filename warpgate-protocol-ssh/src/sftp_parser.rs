@@ -23,10 +23,12 @@
 #[path = "sftp_rules.rs"]
 pub mod rules;
 
-use rules::{
+// `self::` so that the path also resolves under Rust 2015, which the Kani
+// driver uses for this file.
+use self::rules::{
     Gate, admit_handle, admit_request, bytes_to_take, data_length, frame_length, string_size,
 };
-pub use rules::{
+pub use self::rules::{
     Invalid, LENGTH_FIELD_SIZE, MAX_HANDLE_SIZE, MAX_HANDLES, MAX_IN_FLIGHT, MAX_PACKET_SIZE,
     MAX_PATH_SIZE,
 };
