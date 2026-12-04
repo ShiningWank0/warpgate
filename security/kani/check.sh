@@ -26,10 +26,15 @@ sysroot=$(rustup run "$toolchain" rustc --print sysroot)
 export PATH="$bundle/bin:$PATH"
 export LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests agent_policy chat_approval named_operations
-    terminal_input)
+harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests agent_policy chat_approval named_operations)
 # The redaction view's harness files: each harness in them runs on its own.
 redact_files=(redact_path redact_types redact_tree)
+# The SFTP audit parser's harness file: each harness in it runs on its own.
+# They and their mutants run only with KANI_SUITE=sftp, in a job of their own.
+sftp_files=(sftp_audit)
+# The terminal input bounds' harness file: each harness in it runs on its own.
+# They and their mutants run only with KANI_SUITE=terminal, in a job of their own.
+terminal_files=(terminal_input)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
@@ -38,6 +43,8 @@ sources=(
     warpgate-common/src/chat_approval_policy.rs
     warpgate-protocol-ssh/src/server/session_deadline.rs
     warpgate-named-ops/src/decision.rs
+    warpgate-protocol-ssh/src/sftp_parser.rs
+    warpgate-protocol-ssh/src/sftp_rules.rs
     warpgate-common/src/terminal_input.rs
 )
 
@@ -45,7 +52,7 @@ sources=(
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}" "${redact_files[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
@@ -63,8 +70,12 @@ redact_unwind=8
 time_limit=5m
 memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case for the job (the workflow's limit must stay above it):
-# 8 harness files + 49 mutants + 11 redaction harnesses at 5 min, and one
-# redaction harness at 10 min = 350 min.
+# 7 harness files + 44 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 320 min.
+# Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
+# 8 SFTP harnesses + 12 SFTP mutants at 5 min = 100 min.
+# Worst case with KANI_SUITE=terminal (its job's limit must stay above it):
+# 4 terminal input harnesses + 5 terminal input mutants at 5 min = 45 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;
@@ -119,6 +130,26 @@ harnesses_of() {
 status=0
 cd "$work_dir/src"
 
+sftp_run=()
+terminal_run=()
+case "${KANI_SUITE:-}" in
+    sftp)
+        harnesses=()
+        redact_files=()
+        sftp_run=("${sftp_files[@]}")
+        ;;
+    terminal)
+        harnesses=()
+        redact_files=()
+        terminal_run=("${terminal_files[@]}")
+        ;;
+    "") ;;
+    *)
+        printf 'Unknown KANI_SUITE: %s\n' "$KANI_SUITE" >&2
+        exit 1
+        ;;
+esac
+
 # KANI_FILES (and optionally KANI_HARNESS) select redaction harnesses only;
 # the redaction mutation workflow uses them and skips everything else.
 if [[ -n "${KANI_FILES:-}" ]]; then
@@ -135,7 +166,7 @@ for harness in "${harnesses[@]}"; do
     judge "$harness" "$rc" "$log"
 done
 
-for file in "${redact_files[@]}"; do
+for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}"; do
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         printf '\nVerifying %s::%s\n' "$file" "$harness"
         log="$work_dir/$file.$harness.log"
@@ -156,6 +187,21 @@ done
 # "Redaction proof mutants" workflow, one job each.)
 while IFS=$'\t' read -r harness file from to; do
     [[ -z "$harness" || "$harness" == \#* ]] && continue
+    # FILE::HARNESS names one harness of a file. The SFTP audit's rows run
+    # only with KANI_SUITE=sftp, the terminal input bounds' rows only with
+    # KANI_SUITE=terminal, and only a suite's rows run with it.
+    proof_file=${harness%%::*}
+    row_suite=
+    if [[ " ${sftp_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=sftp
+    elif [[ " ${terminal_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=terminal
+    fi
+    [[ "$row_suite" == "${KANI_SUITE:-}" ]] || continue
+    args=()
+    if [[ "$harness" == *::* ]]; then
+        args=(--harness "${harness#*::}")
+    fi
     rm -rf "$work_dir/mutant"
     cp -R "$work_dir/src" "$work_dir/mutant"
     if ! python3 - "$work_dir/mutant/$file" "$from" "$to" <<'PY'
@@ -171,7 +217,7 @@ PY
         continue
     fi
     printf '\nMutant of %s: %s -> %s\n' "$harness" "$from" "$to"
-    (cd "$work_dir/mutant" && kani "$harness" "$time_limit" "$unwind" >"$work_dir/mutant.log" 2>&1) || true
+    (cd "$work_dir/mutant" && kani "$proof_file" "$time_limit" "$unwind" "${args[@]}" >"$work_dir/mutant.log" 2>&1) || true
     # Only a failed property counts: a mutant that does not compile proves nothing
     if grep -q 'VERIFICATION:- FAILED' "$work_dir/mutant.log"; then
         printf 'detected\n'

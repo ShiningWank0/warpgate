@@ -17,13 +17,41 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    # Above the 350 min worst case of the per-run limits in security/kani/check.sh.
-    timeout-minutes: 365
+    # Above the 315 min worst case of the per-run limits in security/kani/check.sh.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash security/kani/check.sh
+
+  verify-sftp-audit:
+    name: Kani proofs of the SFTP audit parser
+    runs-on: ubuntu-24.04
+    # Above the 100 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=sftp.
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: sftp
+
+  verify-terminal-input:
+    name: Kani proofs of the terminal input bounds
+    runs-on: ubuntu-24.04
+    # Above the 45 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=terminal.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: terminal
 
   test-ticket-transactions:
     name: SQLite ticket transaction tests
