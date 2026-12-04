@@ -33,6 +33,7 @@
 | 変異テスト | 判定を1行だけ壊した版（`security/kani/mutations.tsv`）では、対応する Kani の検証が必ず失敗する |
 | Rust | セッションの中身を読む端末エミュレータ（シェルコマンドの検出、録画のスナップショット）の中で失敗が起きても、そのチャネル（録画）の検出（スナップショット）が止まり監査イベントが 1 つ出るだけで、通信・録画・SFTP の監査・他のチャネルは続く |
 | ソース検査 | ゲートウェイのコードはプロセスを起動しない（除外は下の「プロセスを起動しない」を参照） |
+| Kani | 端末エミュレータに渡すバイト列の制限: どの状態・どのバイトでも、パニックせず、制御シーケンスの数値の引数は 1024 以下、文字列シーケンスの本体は 1024 バイト以下に収まり、1 バイトの入力に対する出力は 5 バイト以内。それ以外のバイトは変えずに渡す |
 
 ```mermaid
 flowchart LR
@@ -99,6 +100,7 @@ flowchart LR
 | 伏せ字ビュー: 秘密の照合と公開前の最終チェック | `warpgate-redact/src/core/matcher.rs` の `gate`、`decide` | Rust（全数テスト、秘密を埋め込んだランダム文書）。証明の範囲外 |
 | シェルコマンドの検出の隔離と停止、`ssh.shell_command_detection` | `warpgate-protocol-ssh/src/channel_audit.rs`（`detect`）、`command_detector.rs` | Rust（失敗の注入）。下の「セッションの中身を読む端末エミュレータ」を参照 |
 | 録画のスナップショット用エミュレータの隔離 | `warpgate-core/src/recordings/terminal.rs`（`on_screen`）、`protocols/terminal_screen.rs` | SQLite（失敗の注入） |
+| 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
 
@@ -204,6 +206,12 @@ SSH の通信は利用者や接続先が送るバイト列で、敵対的であ�
 （[`docs/ssh-audit.md`](../docs/ssh-audit.md)）。録画への書き込みはエミュレータより先に行うので、
 エミュレータが失敗しても録画のバイト列は欠けません。この隔離はリリースビルドがパニックを巻き戻す
 （`panic = "abort"` にしない）ことを前提にしています。
+
+どちらのエミュレータにも、セッションの中身をそのまま渡さず、`TerminalInputBounds`
+（[`terminal_input.rs`](../warpgate-common/src/terminal_input.rs)）を通してから渡します。私的な印のない
+制御シーケンス（CSI）の数値の引数は画面の最大の大きさ（1024）で頭打ちにし、文字列シーケンス
+（OSC、DCS、SOS、PM、APC）の本体は 1024 バイトまで渡して残りを捨てます。どちらもエミュレータが画面に描く
+結果を変えません。録画そのものには何も手を加えません。1 バイトずつの処理は Kani で証明します。
 
 第三者のエミュレータ全体を Kani で証明するのは現実的ではありません（対象のコードと状態が大きいため）。代わりに、テスト用の仕掛けでエミュレータの中に失敗を起こし、隔離の働きを確かめます。
 
