@@ -38,11 +38,24 @@ pub const REQUEST_REFUSED: Invalid =
 pub const HANDLE_REFUSED: Invalid = Invalid("too many tracked SFTP handles");
 pub const STOPPED: Invalid = Invalid("SFTP parser stopped after an earlier error");
 
+// The Kani driver compiles this file as Rust 2015, where `TryFrom` is not in
+// the prelude, so the two conversions below name the trait in full.
+
+/// `value` as a `usize`, when it fits.
+fn u32_to_usize(value: u32) -> Option<usize> {
+    <usize as ::std::convert::TryFrom<u32>>::try_from(value).ok()
+}
+
+/// `value` as a `u32`, when it fits.
+fn usize_to_u32(value: usize) -> Option<u32> {
+    <u32 as ::std::convert::TryFrom<usize>>::try_from(value).ok()
+}
+
 /// The length of the frame (length field and packet) for a packet whose
 /// length field says `declared`. Refused unless `1 <= declared <=
 /// max_packet`.
 pub fn frame_length(declared: u32, max_packet: usize) -> Result<usize, Invalid> {
-    let size = usize::try_from(declared).map_err(|_| PACKET_SIZE_REFUSED)?;
+    let size = u32_to_usize(declared).ok_or(PACKET_SIZE_REFUSED)?;
     if size == 0 || size > max_packet {
         return Err(PACKET_SIZE_REFUSED);
     }
@@ -63,7 +76,7 @@ pub fn bytes_to_take(target: usize, buffered: usize, available: usize) -> Result
 /// `remaining` bytes after the length field and a limit of `max`. Refused
 /// when over the limit or when fewer bytes remain.
 pub fn string_size(declared: u32, remaining: usize, max: usize) -> Result<usize, Invalid> {
-    let size = usize::try_from(declared).map_err(|_| STRING_SIZE_REFUSED)?;
+    let size = u32_to_usize(declared).ok_or(STRING_SIZE_REFUSED)?;
     if size > max {
         return Err(STRING_SIZE_REFUSED);
     }
@@ -76,7 +89,7 @@ pub fn string_size(declared: u32, remaining: usize, max: usize) -> Result<usize,
 /// A data length as reported in the audit event. Data strings are at most
 /// `MAX_PACKET_SIZE` bytes, which always fits.
 pub fn data_length(len: usize) -> Result<u32, Invalid> {
-    u32::try_from(len).map_err(|_| DATA_LENGTH_REFUSED)
+    usize_to_u32(len).ok_or(DATA_LENGTH_REFUSED)
 }
 
 /// Whether a request may join `pending` requests awaiting a response.
