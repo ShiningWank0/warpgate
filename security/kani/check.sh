@@ -69,7 +69,7 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # 7 harness files + 44 mutants + 11 redaction harnesses at 5 min, and one
 # redaction harness at 10 min = 320 min.
 # Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
-# 10 SFTP harnesses + 16 SFTP mutants at 5 min = 130 min.
+# 8 SFTP harnesses + 12 SFTP mutants at 5 min = 100 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

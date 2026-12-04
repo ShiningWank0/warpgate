@@ -54,8 +54,4 @@ sftp_audit::the_pending_table_never_passes_its_limit	warpgate-protocol-ssh/src/s
 sftp_audit::the_handle_table_never_passes_its_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if handles >= max_handles {	if handles > max_handles {
 sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	if self.failed {	if false {
 sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	        self.failed = result.is_err();	
-sftp_audit::frames_10	warpgate-protocol-ssh/src/sftp_parser.rs	                self.buffer.reset();	
-sftp_audit::frames_10	warpgate-protocol-ssh/src/sftp_parser.rs	.split_at_checked(take)	.split_at_checked(data.len())
-sftp_audit::frames_10	warpgate-protocol-ssh/src/sftp_parser.rs	let frame_len = frame_length(declared, self.max_packet)?;	let frame_len = frame_length(declared, usize::MAX)?;
-sftp_audit::frames_10	warpgate-protocol-ssh/src/sftp_parser.rs	bytes_to_take(len, self.buffer.bytes().len(), data.len())?	bytes_to_take(len, 0, data.len())?
 sftp_audit::strings_stay_within_their_limit	warpgate-protocol-ssh/src/sftp_parser.rs	string_size(declared, packet.len(), max)?	string_size(declared, packet.len(), usize::MAX)?

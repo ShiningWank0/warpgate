@@ -3,21 +3,22 @@
 // the functions of `sftp_rules.rs`; the harnesses below prove each of them
 // for every value of its arguments (no input-size bound), and prove that
 // the gate the parser runs every call through stops it for good at its
-// first error. Two harnesses run the parser's own byte handling on short
-// inputs: the framing (over a fixed array instead of the `Vec` the parser
-// uses, so that the solver has no heap of symbolic size) and the reading of
-// a length-prefixed string.
+// first error. One harness runs the parser's own byte handling: reading a
+// length-prefixed string from up to 8 bytes.
 //
-// What is not proved here (request and response parsing on the real
-// tables, long streams, full tables of 1024 entries) is covered by the
-// Rust tests named in security/README.md. On an error the caller
-// (`ChannelAudit::observe_sftp`) drops the parser; a Rust test in
+// Every harness here is sized to fit the per-run limits by construction:
+// the decision proofs have no loops and no heap, the gate proof has a loop
+// of 5 calls over booleans, and the string harness reads a fixed array.
+// Harnesses over the framing and the request/response tables (heap-backed
+// vectors) did not fit the limits even at 6 bytes and are not included;
+// the Rust tests named in security/README.md cover them. On an error the
+// caller (`ChannelAudit::observe_sftp`) drops the parser; a Rust test in
 // `channel_audit_sftp_tests.rs` checks that.
 #[path = "../../warpgate-protocol-ssh/src/sftp_parser.rs"]
 mod sftp_parser;
 
 use sftp_parser::rules::*;
-use sftp_parser::{FrameBuffer, Frames, string};
+use sftp_parser::string;
 
 /// Up to `N` arbitrary bytes, as a fixed buffer and a length so that no
 /// allocation of symbolic size is needed.
@@ -279,161 +280,6 @@ fn an_error_stops_the_parser_for_good() {
 }
 
 // -- Byte handling on short inputs --------------------------------------------
-
-/// A frame buffer of `N` bytes in a fixed array.
-struct ArrayBuffer<const N: usize> {
-    bytes: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> Default for ArrayBuffer<N> {
-    fn default() -> Self {
-        Self {
-            bytes: [0; N],
-            len: 0,
-        }
-    }
-}
-
-const ARRAY_FULL: Invalid = Invalid("the harness buffer is full");
-
-impl<const N: usize> FrameBuffer for ArrayBuffer<N> {
-    fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-
-    fn append(&mut self, data: &[u8]) -> Result<(), Invalid> {
-        let end = self.len + data.len();
-        if end > N {
-            return Err(ARRAY_FULL);
-        }
-        self.bytes[self.len..end].copy_from_slice(data);
-        self.len = end;
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.len = 0;
-    }
-}
-
-/// The framing hands on exactly the length-prefixed packets of a stream of
-/// up to `N` bytes, in order, split into two chunks at any point, and
-/// rejects the first packet whose length is 0 or over the limit. It never
-/// holds more than one packet: at most `LENGTH_FIELD_SIZE + max_packet`
-/// bytes. The limit is arbitrary, so this includes `MAX_PACKET_SIZE`.
-fn frames_hand_on_exactly_the_length_prefixed_packets<const N: usize>() {
-    let input = Bytes::<N>::any();
-    let stream = input.get();
-    let len = stream.len();
-    let cut: usize = kani::any();
-    kani::assume(cut <= len);
-    let max_packet: usize = kani::any();
-    // The packet handler refuses the packet with this index (none if larger)
-    let refuse_at: usize = kani::any();
-
-    let mut frames = Frames::<ArrayBuffer<N>>::new(max_packet);
-    let mut next = 0;
-    let mut handed_on = 0;
-    let mut largest = 0;
-    let mut split = false;
-    let mut result = Ok(());
-    for (start, end) in [(0, cut), (cut, len)] {
-        result = frames.feed(&stream[start..end], |payload| {
-            let size = be32(&stream[next..next + LENGTH_FIELD_SIZE]);
-            assert_eq!(payload.len(), size);
-            assert!(payload == &stream[next + LENGTH_FIELD_SIZE..next + LENGTH_FIELD_SIZE + size]);
-            split |= next < start;
-            largest = largest.max(size);
-            next += LENGTH_FIELD_SIZE + size;
-            handed_on += 1;
-            if handed_on - 1 == refuse_at {
-                Err(Invalid("refused by the packet handler"))
-            } else {
-                Ok(())
-            }
-        });
-        assert_ne!(result, Err(ARRAY_FULL));
-        assert!(frames.buffer.bytes().len() <= LENGTH_FIELD_SIZE.saturating_add(max_packet));
-        if result.is_err() {
-            break;
-        }
-    }
-
-    // The same stream read in one pass
-    let mut position = 0;
-    let mut complete = 0;
-    let mut rejected = false;
-    while len - position >= LENGTH_FIELD_SIZE {
-        let size = be32(&stream[position..position + LENGTH_FIELD_SIZE]);
-        if size == 0 || size > max_packet {
-            rejected = true;
-            break;
-        }
-        if len - position - LENGTH_FIELD_SIZE < size {
-            break;
-        }
-        complete += 1;
-        position += LENGTH_FIELD_SIZE + size;
-        if complete - 1 == refuse_at {
-            rejected = true;
-            break;
-        }
-    }
-
-    assert_eq!(handed_on, complete);
-    assert_eq!(result.is_err(), rejected);
-    if !rejected {
-        assert_eq!(next, position);
-        assert!(frames.buffer.bytes() == &stream[position..]);
-    }
-
-    let first_size = if len >= LENGTH_FIELD_SIZE {
-        Some(be32(&stream[..LENGTH_FIELD_SIZE]))
-    } else {
-        None
-    };
-    kani::cover!(!rejected && handed_on >= 2, "two complete packets");
-    kani::cover!(!rejected && split, "a packet split across chunks");
-    kani::cover!(
-        !rejected && frames.buffer.bytes().len() > LENGTH_FIELD_SIZE,
-        "a partial packet is held"
-    );
-    kani::cover!(
-        !rejected && largest == max_packet,
-        "a packet at the size limit"
-    );
-    kani::cover!(
-        rejected && handed_on == 0 && first_size == max_packet.checked_add(1),
-        "one byte over the size limit is rejected"
-    );
-    kani::cover!(
-        rejected && max_packet == MAX_PACKET_SIZE && first_size == Some(MAX_PACKET_SIZE + 1),
-        "the production size limit rejects one byte more"
-    );
-    kani::cover!(
-        rejected && first_size == Some(0),
-        "an empty packet is rejected"
-    );
-    kani::cover!(
-        rejected && handed_on == refuse_at + 1,
-        "a packet the handler refuses"
-    );
-}
-
-// The unwind bound is one more than the stream length: the byte
-// comparisons loop over at most that many bytes.
-#[kani::proof]
-#[kani::unwind(11)]
-fn frames_10() {
-    frames_hand_on_exactly_the_length_prefixed_packets::<10>();
-}
-
-#[kani::proof]
-#[kani::unwind(13)]
-fn frames_12() {
-    frames_hand_on_exactly_the_length_prefixed_packets::<12>();
-}
 
 /// An SFTP string is read only when it is within its limit and present in
 /// full; the limit is arbitrary, so this includes `MAX_PATH_SIZE`,

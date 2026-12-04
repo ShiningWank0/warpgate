@@ -24,57 +24,30 @@
 pub mod rules;
 
 use rules::{
-    Gate, REQUEST_REFUSED, admit_handle, admit_request, bytes_to_take, data_length, frame_length,
-    string_size,
+    Gate, admit_handle, admit_request, bytes_to_take, data_length, frame_length, string_size,
 };
 pub use rules::{
     Invalid, LENGTH_FIELD_SIZE, MAX_HANDLE_SIZE, MAX_HANDLES, MAX_IN_FLIGHT, MAX_PACKET_SIZE,
     MAX_PATH_SIZE,
 };
 
-/// Where `Frames` holds a partial packet. The parser uses a `Vec`; the Kani
-/// harness uses a fixed array, which spares the solver heap allocations of
-/// symbolic size.
-pub trait FrameBuffer: Default {
-    /// The bytes held.
-    fn bytes(&self) -> &[u8];
-    /// Appends `data`. A buffer that cannot hold it refuses.
-    fn append(&mut self, data: &[u8]) -> Result<(), Invalid>;
-    fn reset(&mut self);
-}
-
-impl FrameBuffer for Vec<u8> {
-    fn bytes(&self) -> &[u8] {
-        self
-    }
-
-    fn append(&mut self, data: &[u8]) -> Result<(), Invalid> {
-        self.extend_from_slice(data);
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.clear();
-    }
-}
-
 /// Splits one direction of the stream into packets. It holds at most one
 /// packet: `LENGTH_FIELD_SIZE + max_packet` bytes.
-pub struct Frames<B: FrameBuffer = Vec<u8>> {
-    pub(crate) buffer: B,
+pub struct Frames {
+    pub(crate) buffer: Vec<u8>,
     pub(crate) max_packet: usize,
 }
 
-impl<B: FrameBuffer> Default for Frames<B> {
+impl Default for Frames {
     fn default() -> Self {
         Self::new(MAX_PACKET_SIZE)
     }
 }
 
-impl<B: FrameBuffer> Frames<B> {
-    pub fn new(max_packet: usize) -> Self {
+impl Frames {
+    pub const fn new(max_packet: usize) -> Self {
         Self {
-            buffer: B::default(),
+            buffer: Vec::new(),
             max_packet,
         }
     }
@@ -86,35 +59,34 @@ impl<B: FrameBuffer> Frames<B> {
         mut on_frame: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         while !data.is_empty() {
-            if self.buffer.bytes().len() < LENGTH_FIELD_SIZE {
+            if self.buffer.len() < LENGTH_FIELD_SIZE {
                 data = self.fill_to_length(data, LENGTH_FIELD_SIZE)?;
-                if self.buffer.bytes().len() < LENGTH_FIELD_SIZE {
+                if self.buffer.len() < LENGTH_FIELD_SIZE {
                     break;
                 }
             }
-            let declared = take_u32(&mut self.buffer.bytes())
+            let declared = take_u32(&mut self.buffer.as_slice())
                 .ok_or(Invalid("truncated SFTP packet length"))?;
             let frame_len = frame_length(declared, self.max_packet)?;
             data = self.fill_to_length(data, frame_len)?;
-            if self.buffer.bytes().len() == frame_len {
+            if self.buffer.len() == frame_len {
                 let payload = self
                     .buffer
-                    .bytes()
                     .get(LENGTH_FIELD_SIZE..)
                     .ok_or(Invalid("missing SFTP packet payload"))?;
                 on_frame(payload)?;
-                self.buffer.reset();
+                self.buffer.clear();
             }
         }
         Ok(())
     }
 
     fn fill_to_length<'a>(&mut self, data: &'a [u8], len: usize) -> Result<&'a [u8], Invalid> {
-        let take = bytes_to_take(len, self.buffer.bytes().len(), data.len())?;
+        let take = bytes_to_take(len, self.buffer.len(), data.len())?;
         let (chunk, rest) = data
             .split_at_checked(take)
             .ok_or(Invalid("invalid SFTP frame boundary"))?;
-        self.buffer.append(chunk)?;
+        self.buffer.extend_from_slice(chunk);
         Ok(rest)
     }
 }
@@ -277,10 +249,10 @@ impl Protocol {
         }
         let slot = self.pending.binary_search_by_key(&id, |(known, _)| *known);
         admit_request(self.pending.len(), self.max_in_flight, slot.is_ok())?;
-        let Err(index) = slot else {
-            return Err(REQUEST_REFUSED);
-        };
-        self.pending.insert(index, (id, Box::new(request)));
+        // `admit_request` refused a pending id, so the slot is free here
+        if let Err(index) = slot {
+            self.pending.insert(index, (id, Box::new(request)));
+        }
         Ok(())
     }
 
