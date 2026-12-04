@@ -41,6 +41,7 @@ sources=(
     warpgate-protocol-ssh/src/server/session_deadline.rs
     warpgate-named-ops/src/decision.rs
     warpgate-protocol-ssh/src/sftp_parser.rs
+    warpgate-protocol-ssh/src/sftp_rules.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.
@@ -68,7 +69,7 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # 7 harness files + 44 mutants + 11 redaction harnesses at 5 min, and one
 # redaction harness at 10 min = 320 min.
 # Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
-# 5 SFTP harnesses + 13 SFTP mutants at 5 min = 90 min.
+# 10 SFTP harnesses + 16 SFTP mutants at 5 min = 130 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

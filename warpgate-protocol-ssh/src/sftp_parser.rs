@@ -3,36 +3,78 @@
 //! they are untrusted: they are only measured and copied, and every table
 //! has a fixed limit. This file uses only `std` so that the Kani harness
 //! `security/kani/sftp_audit.rs` compiles it unchanged.
+//!
+//! Every length, limit and table-size decision is made by a function in
+//! `sftp_rules.rs`. The lints below keep anything that can panic out of
+//! this file: bytes are read only through checked accessors, and integers
+//! are never added, subtracted or cast here.
+#![deny(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
 
-/// Why the parser stopped. The caller drops the parser on any error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Invalid(pub &'static str);
+#[path = "sftp_rules.rs"]
+pub mod rules;
 
-// OpenSSH's limit is 256 KiB. Allow headroom for other v3 implementations.
-pub const MAX_PACKET_SIZE: usize = 512 * 1024;
-pub const LENGTH_FIELD_SIZE: usize = size_of::<u32>();
-pub const MAX_IN_FLIGHT: usize = 1024;
-pub const MAX_HANDLES: usize = 1024;
-pub const MAX_PATH_SIZE: usize = 4096;
-pub const MAX_HANDLE_SIZE: usize = 256;
+use rules::{
+    Gate, REQUEST_REFUSED, admit_handle, admit_request, bytes_to_take, data_length, frame_length,
+    string_size,
+};
+pub use rules::{
+    Invalid, LENGTH_FIELD_SIZE, MAX_HANDLE_SIZE, MAX_HANDLES, MAX_IN_FLIGHT, MAX_PACKET_SIZE,
+    MAX_PATH_SIZE,
+};
+
+/// Where `Frames` holds a partial packet. The parser uses a `Vec`; the Kani
+/// harness uses a fixed array, which spares the solver heap allocations of
+/// symbolic size.
+pub trait FrameBuffer: Default {
+    /// The bytes held.
+    fn bytes(&self) -> &[u8];
+    /// Appends `data`. A buffer that cannot hold it refuses.
+    fn append(&mut self, data: &[u8]) -> Result<(), Invalid>;
+    fn reset(&mut self);
+}
+
+impl FrameBuffer for Vec<u8> {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn append(&mut self, data: &[u8]) -> Result<(), Invalid> {
+        self.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.clear();
+    }
+}
 
 /// Splits one direction of the stream into packets. It holds at most one
 /// packet: `LENGTH_FIELD_SIZE + max_packet` bytes.
-pub struct Frames {
-    pub(crate) buffer: Vec<u8>,
+pub struct Frames<B: FrameBuffer = Vec<u8>> {
+    pub(crate) buffer: B,
     pub(crate) max_packet: usize,
 }
 
-impl Default for Frames {
+impl<B: FrameBuffer> Default for Frames<B> {
     fn default() -> Self {
         Self::new(MAX_PACKET_SIZE)
     }
 }
 
-impl Frames {
-    pub const fn new(max_packet: usize) -> Self {
+impl<B: FrameBuffer> Frames<B> {
+    pub fn new(max_packet: usize) -> Self {
         Self {
-            buffer: Vec::new(),
+            buffer: B::default(),
             max_packet,
         }
     }
@@ -44,39 +86,35 @@ impl Frames {
         mut on_frame: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         while !data.is_empty() {
-            if self.buffer.len() < LENGTH_FIELD_SIZE {
+            if self.buffer.bytes().len() < LENGTH_FIELD_SIZE {
                 data = self.fill_to_length(data, LENGTH_FIELD_SIZE)?;
-                if self.buffer.len() < LENGTH_FIELD_SIZE {
+                if self.buffer.bytes().len() < LENGTH_FIELD_SIZE {
                     break;
                 }
             }
-            let size = take_u32(&mut self.buffer.as_slice())
-                .ok_or(Invalid("truncated SFTP packet length"))? as usize;
-            if !(1..=self.max_packet).contains(&size) {
-                return Err(Invalid("unsupported SFTP packet size").into());
-            }
-            let frame_len = LENGTH_FIELD_SIZE + size;
+            let declared = take_u32(&mut self.buffer.bytes())
+                .ok_or(Invalid("truncated SFTP packet length"))?;
+            let frame_len = frame_length(declared, self.max_packet)?;
             data = self.fill_to_length(data, frame_len)?;
-            if self.buffer.len() == frame_len {
+            if self.buffer.bytes().len() == frame_len {
                 let payload = self
                     .buffer
+                    .bytes()
                     .get(LENGTH_FIELD_SIZE..)
                     .ok_or(Invalid("missing SFTP packet payload"))?;
                 on_frame(payload)?;
-                self.buffer.clear();
+                self.buffer.reset();
             }
         }
         Ok(())
     }
 
     fn fill_to_length<'a>(&mut self, data: &'a [u8], len: usize) -> Result<&'a [u8], Invalid> {
-        let needed = len
-            .checked_sub(self.buffer.len())
-            .ok_or(Invalid("buffer is larger than the SFTP frame"))?;
+        let take = bytes_to_take(len, self.buffer.bytes().len(), data.len())?;
         let (chunk, rest) = data
-            .split_at_checked(needed.min(data.len()))
+            .split_at_checked(take)
             .ok_or(Invalid("invalid SFTP frame boundary"))?;
-        self.buffer.extend_from_slice(chunk);
+        self.buffer.append(chunk)?;
         Ok(rest)
     }
 }
@@ -100,14 +138,12 @@ fn take_u64(packet: &mut &[u8]) -> Option<u64> {
 }
 
 /// Reads an SFTP string of at most `max` bytes.
-pub(crate) fn string<'a>(packet: &mut &'a [u8], max: usize) -> Result<&'a [u8], Invalid> {
-    let size = take_u32(packet).ok_or(Invalid("truncated SFTP string length"))? as usize;
-    if size > max {
-        return Err(Invalid("invalid SFTP string size"));
-    }
+pub fn string<'a>(packet: &mut &'a [u8], max: usize) -> Result<&'a [u8], Invalid> {
+    let declared = take_u32(packet).ok_or(Invalid("truncated SFTP string length"))?;
+    let size = string_size(declared, packet.len(), max)?;
     let (value, rest) = packet
         .split_at_checked(size)
-        .ok_or(Invalid("truncated SFTP string"))?;
+        .ok_or(rules::STRING_TRUNCATED)?;
     *packet = rest;
     Ok(value)
 }
@@ -215,7 +251,7 @@ impl Protocol {
                     request.bytes_requested = Some(if kind == 5 {
                         take_u32(&mut packet).ok_or(Invalid("missing SFTP read length"))?
                     } else {
-                        string(&mut packet, MAX_PACKET_SIZE)?.len() as u32
+                        data_length(string(&mut packet, MAX_PACKET_SIZE)?.len())?
                     });
                 }
             }
@@ -239,17 +275,13 @@ impl Protocol {
             },
             _ => {}
         }
-        let refused = Invalid("duplicate SFTP request id or too many pending requests");
-        if self.pending.len() >= self.max_in_flight {
-            return Err(refused);
-        }
-        match self.pending.binary_search_by_key(&id, |(known, _)| *known) {
-            Ok(_) => Err(refused),
-            Err(index) => {
-                self.pending.insert(index, (id, Box::new(request)));
-                Ok(())
-            }
-        }
+        let slot = self.pending.binary_search_by_key(&id, |(known, _)| *known);
+        admit_request(self.pending.len(), self.max_in_flight, slot.is_ok())?;
+        let Err(index) = slot else {
+            return Err(REQUEST_REFUSED);
+        };
+        self.pending.insert(index, (id, Box::new(request)));
+        Ok(())
     }
 
     pub fn response(
@@ -291,15 +323,13 @@ impl Protocol {
             102 => {
                 let handle = string(&mut packet, MAX_HANDLE_SIZE)?;
                 if let Some(path) = &request.path {
-                    if self.handles.len() >= self.max_handles {
-                        return Err(Invalid("too many tracked SFTP handles"));
-                    }
+                    admit_handle(self.handles.len(), self.max_handles)?;
                     self.remember_handle(handle, path);
                 }
                 0
             }
             103 => {
-                transferred = Some(string(&mut packet, MAX_PACKET_SIZE)?.len() as u32);
+                transferred = Some(data_length(string(&mut packet, MAX_PACKET_SIZE)?.len())?);
                 0
             }
             104 | 105 | 201 => 0, // NAME, ATTRS and EXTENDED_REPLY.
@@ -342,7 +372,7 @@ pub struct Session {
     pub(crate) input: Frames,
     pub(crate) output: Frames,
     pub(crate) protocol: Protocol,
-    pub(crate) failed: bool,
+    pub(crate) gate: Gate,
 }
 
 impl Session {
@@ -354,22 +384,23 @@ impl Session {
         from_client: bool,
         mut report: impl FnMut(Request, u32, Option<u32>),
     ) -> Result<(), Invalid> {
-        if self.failed {
-            return Err(Invalid("SFTP parser stopped after an earlier error"));
-        }
-        let protocol = &mut self.protocol;
-        let result = if from_client {
-            self.input.feed(data, |packet| protocol.request(packet))
-        } else {
-            self.output
-                .feed(data, |packet| protocol.response(packet, &mut report))
-        };
-        self.failed = result.is_err();
-        result
+        let Self {
+            input,
+            output,
+            protocol,
+            gate,
+        } = self;
+        gate.run(|| {
+            if from_client {
+                input.feed(data, |packet| protocol.request(packet))
+            } else {
+                output.feed(data, |packet| protocol.response(packet, &mut report))
+            }
+        })
     }
 
     /// Requests still awaiting a response.
-    pub fn pending(&self) -> usize {
+    pub const fn pending(&self) -> usize {
         self.protocol.pending.len()
     }
 }
