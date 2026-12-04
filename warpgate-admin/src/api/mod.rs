@@ -8,6 +8,7 @@ mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
 mod discord;
+mod fork_name_checks;
 mod gitops;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed

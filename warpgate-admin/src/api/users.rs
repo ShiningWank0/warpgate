@@ -18,6 +18,7 @@ use warpgate_core::logging::{AuditEvent, format_related_ids};
 use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment};
 
+use super::fork_name_checks::admit_user;
 use super::{AdminContext, guard_user_mutation};
 use crate::api::common::case_insensitive_search;
 
@@ -115,14 +116,22 @@ impl ListApi {
                 "a user with this username already exists",
             )));
         }
+        let Some(admitted) =
+            admit_user(db, &body.username, body.description.as_deref(), None).await?
+        else {
+            return Ok(CreateUserResponse::BadRequest(invalid_field(
+                "username",
+                "a user with a name that reads the same already exists",
+            )));
+        };
 
         let values = User::ActiveModel {
             id: Set(UserId(Uuid::new_v4())),
-            username: Set(body.username.clone()),
+            username: Set(admitted.name),
             credential_policy: Set(serde_json::to_value(
                 admin.parameters().await?.default_credential_policy()?,
             )?),
-            description: Set(body.description.clone().unwrap_or_default()),
+            description: Set(admitted.description.unwrap_or_default()),
             rate_limit_bytes_per_second: Set(None),
             ldap_server_id: Set(None),
             ldap_object_uuid: Set(None),
@@ -300,6 +309,14 @@ impl DetailApi {
                 "another user already has this username",
             )));
         }
+        let Some(admitted) =
+            admit_user(db, &body.username, body.description.as_deref(), Some(&user)).await?
+        else {
+            return Ok(UpdateUserResponse::BadRequest(invalid_field(
+                "username",
+                "another user has a name that reads the same",
+            )));
+        };
 
         let allowed_ip_ranges = match body.allowed_ip_ranges.clone() {
             Some(ranges) => match User::parse_allowed_ip_ranges(ranges) {
@@ -323,8 +340,10 @@ impl DetailApi {
 
         let mut model: User::ActiveModel = user.clone().into();
 
-        model.username = Set(body.username.clone());
-        model.description = Set(body.description.clone().unwrap_or_default());
+        model.username = Set(admitted.name);
+        model.description = Set(admitted
+            .description
+            .unwrap_or_else(|| body.description.clone().unwrap_or_default()));
         model.credential_policy = Set(credential_policy);
         model.rate_limit_bytes_per_second = Set(body.rate_limit_bytes_per_second.map(i64::from));
         model.allowed_ip_ranges = Set(allowed_ip_ranges);

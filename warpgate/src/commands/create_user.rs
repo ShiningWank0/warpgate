@@ -33,6 +33,17 @@ pub async fn command(
         info!("User {username} already exists, leaving its credentials untouched");
         (x, false)
     } else {
+        use warpgate_core::fork_user_names::{NewUsername, admit_new_username};
+        let username = match admit_new_username(db, username).await? {
+            NewUsername::Accepted(name) => name,
+            NewUsername::Refused(reason) => {
+                anyhow::bail!("Cannot create user {username:?}: {reason}")
+            }
+            NewUsername::Taken => anyhow::bail!(
+                "Cannot create user {username:?}: another user has a name that reads the same"
+            ),
+        };
+        let username = username.as_str();
         let values = User::ActiveModel {
             id: Set(UserId(Uuid::new_v4())),
             username: Set(username.to_owned()),
@@ -76,7 +87,7 @@ pub async fn command(
     if let Some(role_name) = role {
         // try regular role first
         if let Some(db_role) = Role::Entity::find()
-            .filter(Role::Column::Name.eq(role_name.clone()))
+            .filter(Role::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(role_name)))
             .one(db)
             .await?
         {
@@ -85,7 +96,9 @@ pub async fn command(
 
         // admin role
         if let Some(db_admin) = AdminRole::Entity::find()
-            .filter(AdminRole::Column::Name.eq(role_name.clone()))
+            .filter(
+                AdminRole::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(role_name)),
+            )
             .one(db)
             .await?
             && UserAdminRoleAssignment::Entity::find()

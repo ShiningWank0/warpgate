@@ -4,12 +4,13 @@ use sea_orm::{
     TransactionSession, TransactionTrait,
 };
 use uuid::Uuid;
+use warpgate_common::fork_names::NameKind;
 use warpgate_common::{RoleId, RowId, WarpgateError};
 use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment, begin_write};
 use warpgate_resources::{Comparable, ComparableValues, ResourceKind, RoleSpec, Row};
 
 use super::audit::{Audited, Subject, Unaudited};
-use super::{Actor, OwnedEntity, ResourceError, check_name, name_taken};
+use super::{Actor, OwnedEntity, ResourceError, check_name, fork_name_rule, name_taken};
 
 impl OwnedEntity for Role::Entity {
     type Id = RoleId;
@@ -69,6 +70,14 @@ pub async fn create<C: ConnectionTrait>(
     data: &RoleDataRequest,
 ) -> Result<Unaudited<Role::Model>, ResourceError> {
     check_name(&data.name)?;
+    let admitted = fork_name_rule::admit::<Role::Entity, _>(
+        db,
+        NameKind::Role,
+        &data.name,
+        data.description.as_deref(),
+        None,
+    )
+    .await?;
     let mut model = Role::ActiveModel {
         id: Set(RoleId(Uuid::new_v4())),
         is_default: Set(false),
@@ -76,6 +85,7 @@ pub async fn create<C: ConnectionTrait>(
         ..Default::default()
     };
     set_data(&mut model, data);
+    admitted.apply(&mut model.name, &mut model.description);
     let role = model.insert(db).await.map_err(name_taken)?;
     Ok(Unaudited::created(role))
 }
@@ -92,9 +102,18 @@ pub async fn update<C: ConnectionTrait>(
         .await?
         .ok_or(ResourceError::NotFound)?;
     actor.may_write(before.provider)?;
+    let admitted = fork_name_rule::admit::<Role::Entity, _>(
+        db,
+        NameKind::Role,
+        &data.name,
+        data.description.as_deref(),
+        Some((id, &before.name, &before.description)),
+    )
+    .await?;
 
     let mut model: Role::ActiveModel = before.clone().into();
     set_data(&mut model, data);
+    admitted.apply(&mut model.name, &mut model.description);
     let after = model.update(db).await.map_err(name_taken)?;
     Ok(Unaudited::updated(before, after))
 }

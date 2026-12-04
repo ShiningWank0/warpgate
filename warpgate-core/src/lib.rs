@@ -14,6 +14,7 @@ mod credential_encryption;
 mod data;
 pub mod db;
 mod db_auth;
+pub mod fork_user_names;
 pub(crate) mod helpers;
 mod listener_status;
 pub mod logging;

@@ -190,6 +190,13 @@ async fn validate_agent_data(
             ),
         )));
     }
+    if let Some(Err(reason)) = body
+        .description
+        .as_deref()
+        .map(warpgate_common::fork_names::check_description)
+    {
+        return Err(WarpgateError::InvalidRequest(reason));
+    }
     let mut taken = User::Entity::find().filter(User::Entity::username_eq_ci(&body.username));
     if let Some(id) = excluding {
         taken = taken.filter(User::Column::Id.ne(id));
@@ -261,7 +268,11 @@ impl Api {
             username: Set(body.username.clone()),
             // No interactive login exists for an agent; the policy is unused.
             credential_policy: Set(serde_json::Value::Null),
-            description: Set(body.description.clone().unwrap_or_default()),
+            description: Set(body
+                .description
+                .as_deref()
+                .map(warpgate_common::fork_names::canonical)
+                .unwrap_or_default()),
             rate_limit_bytes_per_second: Set(None),
             ldap_server_id: Set(None),
             ldap_object_uuid: Set(None),
@@ -318,7 +329,11 @@ impl Api {
         };
         let mut model: User::ActiveModel = user.clone().into();
         model.username = Set(body.username.clone());
-        model.description = Set(body.description.clone().unwrap_or_default());
+        model.description = Set(body
+            .description
+            .as_deref()
+            .map(warpgate_common::fork_names::canonical)
+            .unwrap_or_default());
         model.allowed_ip_ranges = Set(allowed_ip_ranges);
         let updated = model.update(db).await?;
         warpgate_core::resources::audit::updated(db, admin.changed_by(), &user, &updated).await;

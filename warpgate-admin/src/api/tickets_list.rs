@@ -159,7 +159,10 @@ impl Api {
             Target::Entity::find_by_id(target_id).one(db).await?
         } else if let Some(target_name) = &body.target_name {
             Target::Entity::find()
-                .filter(Target::Column::Name.eq(target_name.clone()))
+                .filter(
+                    Target::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
+                )
                 .one(db)
                 .await?
         } else {

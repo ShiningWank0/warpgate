@@ -165,7 +165,15 @@ impl Entity {
     pub fn username_eq_ci(username: &str) -> impl IntoCondition {
         // Imported here because `ExprTrait::is_null` shadows `serde_json::Value::is_null`.
         use sea_orm::sea_query::ExprTrait;
-        Expr::expr(Func::lower(Expr::col(Column::Username))).eq(username.to_lowercase())
+        // A stored name may be in any normalisation form, and SQLite's lower()
+        // folds ASCII only: also match each form as it is (fork_names).
+        let mut any = sea_orm::Condition::any();
+        for form in warpgate_common::fork_names::lookup_forms(username) {
+            any = any
+                .add(Expr::expr(Func::lower(Expr::col(Column::Username))).eq(form.to_lowercase()))
+                .add(Expr::col(Column::Username).eq(form));
+        }
+        any
     }
 }
 

@@ -751,21 +751,32 @@ mod tests {
     #[tokio::test]
     async fn a_reference_binds_the_row_the_plan_showed() {
         let db = db().await;
-        // Both can exist on a database with case-sensitive names
-        for name in ["dba", "DBA"] {
-            roles::create(
-                &db,
-                Actor::Admin,
-                &RoleDataRequest {
-                    name: name.into(),
-                    description: None,
-                    is_default: None,
-                },
-            )
-            .await
-            .unwrap()
-            .skip_audit();
-        }
+        // Both can exist on a database with case-sensitive names. The name
+        // rule refuses the second one now, so it is written as older data.
+        roles::create(
+            &db,
+            Actor::Admin,
+            &RoleDataRequest {
+                name: "dba".into(),
+                description: None,
+                is_default: None,
+            },
+        )
+        .await
+        .unwrap()
+        .skip_audit();
+        sea_orm::ActiveModelTrait::insert(
+            warpgate_db_entities::Role::ActiveModel {
+                id: sea_orm::Set(warpgate_common::RoleId(uuid::Uuid::new_v4())),
+                name: sea_orm::Set("DBA".into()),
+                description: sea_orm::Set(String::new()),
+                is_default: sea_orm::Set(false),
+                provider: sea_orm::Set(None),
+            },
+            &db,
+        )
+        .await
+        .unwrap();
         let desired = resources(
             "apiVersion: warpgate/v1\nkind: Target\nmetadata: {name: web}\n\
              spec: {roles: [dba], options: {ssh: {host: h}}}\n",

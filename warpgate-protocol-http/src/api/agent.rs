@@ -598,7 +598,10 @@ impl Api {
                     .list_targets()
                     .await?
                     .into_iter()
-                    .find(|t| t.name == name && authorized.contains(&t.id));
+                    .find(|t| {
+                        warpgate_common::fork_names::lookup_forms(name).contains(&t.name)
+                            && authorized.contains(&t.id)
+                    });
                 let Some(found) = found else {
                     return Ok(SubmitReportResponse::NotFound(Json(format!(
                         "target {name:?} not found or not granted to this agent"
