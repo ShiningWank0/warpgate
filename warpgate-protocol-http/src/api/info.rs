@@ -16,6 +16,7 @@ use warpgate_common_http::{
 use warpgate_core::ConfigProvider;
 use warpgate_core::resources::sync::{REQUEST_SOURCE, latest_outcome};
 use warpgate_db_entities::ProviderSync::SyncStatus;
+use warpgate_db_entities::UserUiLanguage::UiLanguage;
 use warpgate_db_entities::{LdapServer, Parameters};
 
 use crate::api::common::local_logout_disabled;
@@ -158,6 +159,9 @@ pub struct Info {
     /// For admins, while a GitOps source is configured or files are pushed
     /// through the API
     gitops_sync: Option<GitopsSyncInfo>,
+    /// The web UI language the signed-in user chose, if they chose one.
+    /// Absent before sign-in and for ticket sessions.
+    ui_language: Option<UiLanguage>,
 }
 
 #[derive(ApiResponse)]
@@ -321,6 +325,15 @@ impl Api {
             None
         };
 
+        let ui_language = match auth_ctx.as_ref().and_then(|c| c.auth.as_full_user()) {
+            Some(user) => {
+                warpgate_core::ui_language::ui_language_for_user(&ctx.services().db, user.user_id())
+                    .await
+                    .context("loading the UI language")?
+            }
+            None => None,
+        };
+
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
 
         Ok(InstanceInfoResponse::Ok(Json(Info {
@@ -413,6 +426,7 @@ impl Api {
             show_session_menu: parameters.show_session_menu,
             config_warnings: can_edit_config.then(warnings),
             gitops_sync,
+            ui_language,
         })))
     }
 

@@ -120,6 +120,7 @@ mod mfork00002_agent_accounts;
 mod mfork00003_agent_reports;
 mod mfork00004_discord;
 mod mfork00005_appearance_marks;
+mod mfork00006_ui_languages;
 
 pub(crate) mod helpers;
 
@@ -240,6 +241,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00003_agent_reports::Migration),
             Box::new(mfork00004_discord::Migration),
             Box::new(mfork00005_appearance_marks::Migration),
+            Box::new(mfork00006_ui_languages::Migration),
         ]
     }
 }

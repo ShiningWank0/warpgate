@@ -16,7 +16,7 @@ export function resolveGroup(group: GroupInfo | undefined): ResolvedGroup {
     if (!group) {
         return {
             id: UNGROUPED_ID,
-            name: 'Ungrouped',
+            name: __t('Ungrouped'),
             color: BootstrapThemeColor.Secondary,
         }
     }

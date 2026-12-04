@@ -52,15 +52,14 @@ impl WebSshClientManager {
         authorization: TargetAuthorization,
         remote_address: Option<SocketAddr>,
     ) -> Result<UserSessionId, WarpgateError> {
-        if services
-            .config
-            .lock()
-            .await
-            .store
-            .ssh
-            .ticket_max_ttl
-            .is_some()
-        {
+        let (ticket_max_ttl, shell_command_detection) = {
+            let config = services.config.lock().await;
+            (
+                config.store.ssh.ticket_max_ttl,
+                config.store.ssh.shell_command_detection,
+            )
+        };
+        if ticket_max_ttl.is_some() {
             return Err(WarpgateError::InvalidTarget);
         }
         let authorization = authorization.narrow::<TargetSSHOptions>()?;
@@ -107,6 +106,7 @@ impl WebSshClientManager {
             cancel,
             command_tx,
             services.recordings.clone(),
+            shell_command_detection,
         ));
         session.forward_cancellation(abort_tx);
 

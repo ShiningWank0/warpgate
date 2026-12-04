@@ -192,6 +192,8 @@ pub struct ServerSession {
     cached_successful_ticket_auth: Option<CachedSuccessfulTicketAuth>,
     allowed_auth_methods: MethodSet,
     ticket_max_ttl: Option<Duration>,
+    /// `ssh.shell_command_detection`
+    shell_command_detection: bool,
     /// Track the state of a client snooping around pre-auth
     probe: ProbeState,
     /// Closes the client connection at teardown. Without it the connection
@@ -565,6 +567,7 @@ impl ServerSession {
             cached_successful_ticket_auth: None,
             allowed_auth_methods: settings.allowed_auth_methods,
             ticket_max_ttl: settings.ssh.ticket_max_ttl,
+            shell_command_detection: settings.ssh.shell_command_detection,
             probe: ProbeState::NoAttempt,
             client_closer: Some(client_closer),
             channel_policy: ChannelPolicyState::Unknown,
@@ -2501,6 +2504,7 @@ impl ServerSession {
     }
 
     fn maybe_start_command_detector(&mut self, channel_id: Uuid) {
+        let enabled = self.shell_command_detection;
         let Some(channel_state) = self.channels.get_mut(&channel_id) else {
             return;
         };
@@ -2511,7 +2515,9 @@ impl ServerSession {
             .pty_size
             .as_ref()
             .map_or((80, 24), PtyRequest::screen_size);
-        channel_state.audit.start_command_detection(cols, rows);
+        channel_state
+            .audit
+            .start_command_detection(enabled, cols, rows);
     }
 
     async fn _channel_x11_request(

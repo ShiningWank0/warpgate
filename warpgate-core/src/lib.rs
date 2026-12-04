@@ -28,6 +28,7 @@ mod services;
 mod state;
 pub mod ticket_notifications;
 pub mod ticket_requests;
+pub mod ui_language;
 pub mod user_sessions;
 pub use auth_state_store::*;
 pub use config_providers::*;
