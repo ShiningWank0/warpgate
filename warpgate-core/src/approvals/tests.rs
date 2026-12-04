@@ -1266,7 +1266,7 @@ async fn session_teardown_gives_held_uses_back() {
 /// as never-interested for the whole process, so a thread-local subscriber
 /// set afterwards sees nothing whenever another test thread got there
 /// first — which passes alone and fails in the suite.
-fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>>> {
+pub(crate) fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>>> {
     use tracing_subscriber::layer::SubscriberExt;
 
     use crate::logging::layer::ValuesLogLayer;

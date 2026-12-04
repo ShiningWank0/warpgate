@@ -1,10 +1,13 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
-use tracing::error;
+use tracing::{error, warn};
+use uuid::Uuid;
+use warpgate_common::TargetSessionId;
 use warpgate_db_entities::Recording::RecordingKind;
 
 use super::{Recorder, Result};
@@ -68,9 +71,42 @@ enum IndexEntry {
     End { time: f32 },
 }
 
+/// The recording's own terminal emulator. It runs over the session's output
+/// to make keyframe snapshots, so every call into it is isolated: a panic
+/// inside ends snapshots for this recording only, and the data stream is
+/// still written in full
+enum Screen {
+    Live(Box<TerminalScreen>),
+    /// The emulator failed. No more keyframes are written for this recording
+    Failed,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self::Live(Box::default())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScreenStage {
+    Output,
+    Resize,
+    Snapshot,
+}
+
+impl ScreenStage {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Output => "terminal emulator failed on session output",
+            Self::Resize => "terminal emulator failed on a terminal resize",
+            Self::Snapshot => "terminal emulator failed while taking a snapshot",
+        }
+    }
+}
+
 #[derive(Default)]
 struct RecorderState {
-    screen: TerminalScreen,
+    screen: Screen,
     /// Current data.ndjson writer position
     offset: usize,
     bytes_since_keyframe: usize,
@@ -81,6 +117,8 @@ struct RecorderState {
 }
 
 pub struct TerminalRecorder {
+    recording_id: Uuid,
+    target_session_id: TargetSessionId,
     data_writer: Arc<NDJsonRecordingWriter>,
     index_writer: Arc<NDJsonRecordingWriter>,
     started_at: Instant,
@@ -90,6 +128,35 @@ pub struct TerminalRecorder {
 impl TerminalRecorder {
     fn get_time(&self) -> f32 {
         self.started_at.elapsed().as_secs_f32()
+    }
+
+    /// Run `step` on the screen emulator. A panic inside it is caught here:
+    /// the emulator is dropped and one `TerminalRecordingSnapshotGap1` event
+    /// is logged
+    fn on_screen<T>(
+        &self,
+        st: &mut RecorderState,
+        stage: ScreenStage,
+        step: impl FnOnce(&mut TerminalScreen) -> T,
+    ) -> Option<T> {
+        let Screen::Live(screen) = &mut st.screen else {
+            return None;
+        };
+        // The emulator is never touched again after a panic, so its state
+        // being inconsistent does not matter
+        if let Ok(value) = catch_unwind(AssertUnwindSafe(|| step(screen))) {
+            return Some(value);
+        }
+        st.screen = Screen::Failed;
+        warn!(
+            target: "audit",
+            _type = "TerminalRecordingSnapshotGap1",
+            recording_id = %self.recording_id,
+            target_session_id = %self.target_session_id,
+            reason = stage.reason(),
+            "Stopped taking snapshots for this terminal recording"
+        );
+        None
     }
 
     async fn write_data_item(
@@ -109,16 +176,19 @@ impl TerminalRecorder {
         let time = self.get_time();
         st.duration = st.duration.max(time);
 
-        if stream != TerminalRecordingStreamId::Input {
-            st.screen.feed(data);
-        }
-
+        // The data is written first, so nothing the emulator does can keep
+        // it out of the recording
+        let feeds_screen = stream != TerminalRecordingStreamId::Input;
         let item = TerminalRecordingItem::Data {
             time,
             stream,
             data: Bytes::from(data.to_vec()),
         };
         self.write_data_item(&mut st, &item).await?;
+
+        if feeds_screen {
+            self.on_screen(&mut st, ScreenStage::Output, |screen| screen.feed(data));
+        }
         self.maybe_keyframe(&mut st, time).await?;
         Ok(())
     }
@@ -132,7 +202,9 @@ impl TerminalRecorder {
             u16::try_from(cols).unwrap_or(u16::MAX),
             u16::try_from(rows).unwrap_or(u16::MAX),
         );
-        st.screen.resize(cols, rows);
+        self.on_screen(&mut st, ScreenStage::Resize, |screen| {
+            screen.resize(cols, rows);
+        });
         let (cols, rows) = (u32::from(cols), u32::from(rows));
 
         let item = TerminalRecordingItem::PtyResize { time, rows, cols };
@@ -163,17 +235,38 @@ impl TerminalRecorder {
             return Ok(());
         }
 
+        let Some(snapshot) = self.on_screen(st, ScreenStage::Snapshot, |screen| screen.snapshot())
+        else {
+            return Ok(());
+        };
         // Index the checkpoint at the offset where this snapshot line will start
         let offset = st.offset;
         let item = TerminalRecordingItem::Snapshot {
             time,
-            snapshot: Bytes::from(st.screen.snapshot()),
+            snapshot: Bytes::from(snapshot),
         };
         self.write_data_item(st, &item).await?;
         st.bytes_since_keyframe = 0;
         st.last_keyframe_time = time;
         self.write_index_item(&IndexEntry::Keyframe { time, offset })
             .await
+    }
+}
+
+#[cfg(test)]
+impl TerminalRecorder {
+    pub(super) async fn fail_screen_next_call(&self) {
+        if let Screen::Live(screen) = &mut self.state.lock().await.screen {
+            screen.fail_next_call();
+        }
+    }
+
+    pub(super) async fn screen_failed(&self) -> bool {
+        matches!(self.state.lock().await.screen, Screen::Failed)
+    }
+
+    pub(super) const fn recording_id(&self) -> Uuid {
+        self.recording_id
     }
 }
 
@@ -207,6 +300,8 @@ impl Recorder for TerminalRecorder {
             })
             .await?;
         Ok(Self {
+            recording_id: opener.model.id,
+            target_session_id: opener.model.session_id,
             data_writer: Arc::new(opener.open_ndjson_data().await?),
             index_writer: Arc::new(index_writer),
             started_at: Instant::now(),
