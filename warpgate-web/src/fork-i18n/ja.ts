@@ -959,6 +959,8 @@ const ja: Record<string, string> = {
     Icon: 'アイコン',
     'Preview:': 'プレビュー：',
     Saved: '保存しました',
+    // fork-i18n/LanguageSwitcher.svelte (listed in dynamic-texts.txt)
+    'Could not save the language': '言語を保存できませんでした',
     // common/appearance-marks/marks.ts: colour and icon names in the picker
     // (User, Group, Key, Network: above)
     Red: '赤',

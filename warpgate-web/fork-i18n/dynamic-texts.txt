@@ -68,3 +68,6 @@ Tree
 # src/admin/status/Sessions.svelte: the name shown before a user is known
 <not logged in>
 <logging in>
+# src/fork-i18n/LanguageSwitcher.svelte: shown when saving the choice fails
+# (files in src/fork-i18n are not rewritten by the build)
+Could not save the language

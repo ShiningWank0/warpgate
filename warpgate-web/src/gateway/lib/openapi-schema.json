@@ -1969,6 +1969,44 @@
         ],
         "operationId": "get_appearance_marks"
       }
+    },
+    "/profile/ui-language": {
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/UiLanguageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiLanguageResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          },
+          {
+            "ClusterSecurityScheme": []
+          }
+        ],
+        "operationId": "set_my_ui_language"
+      }
     }
   },
   "components": {
@@ -2939,6 +2977,17 @@
                 "description": "For admins, while a GitOps source is configured or files are pushed\nthrough the API"
               }
             ]
+          },
+          "ui_language": {
+            "description": "The web UI language the signed-in user chose, if they chose one.\nAbsent before sign-in and for ticket sessions.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UiLanguage"
+              },
+              {
+                "description": "The web UI language the signed-in user chose, if they chose one.\nAbsent before sign-in and for ticket sessions."
+              }
+            ]
           }
         }
       },
@@ -3690,6 +3739,38 @@
           },
           "secret": {
             "type": "string"
+          }
+        }
+      },
+      "UiLanguage": {
+        "type": "string",
+        "description": "The languages of the web UI.",
+        "enum": [
+          "en",
+          "ja"
+        ]
+      },
+      "UiLanguageRequest": {
+        "type": "object",
+        "title": "UiLanguageRequest",
+        "required": [
+          "language"
+        ],
+        "properties": {
+          "language": {
+            "$ref": "#/components/schemas/UiLanguage"
+          }
+        }
+      },
+      "UiLanguageResponse": {
+        "type": "object",
+        "title": "UiLanguageResponse",
+        "required": [
+          "language"
+        ],
+        "properties": {
+          "language": {
+            "$ref": "#/components/schemas/UiLanguage"
           }
         }
       },
