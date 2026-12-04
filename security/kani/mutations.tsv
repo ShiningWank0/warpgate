@@ -43,3 +43,16 @@ chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	   
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {
+sftp_audit::frames_hand_on_exactly_the_length_prefixed_packets	warpgate-protocol-ssh/src/sftp_parser.rs	if !(1..=self.max_packet).contains(&size) {	if !(0..=self.max_packet).contains(&size) {
+sftp_audit::frames_hand_on_exactly_the_length_prefixed_packets	warpgate-protocol-ssh/src/sftp_parser.rs	if !(1..=self.max_packet).contains(&size) {	if !(1..self.max_packet).contains(&size) {
+sftp_audit::frames_hand_on_exactly_the_length_prefixed_packets	warpgate-protocol-ssh/src/sftp_parser.rs	                self.buffer.clear();	
+sftp_audit::frames_hand_on_exactly_the_length_prefixed_packets	warpgate-protocol-ssh/src/sftp_parser.rs	.split_at_checked(needed.min(data.len()))	.split_at_checked(data.len())
+sftp_audit::strings_stay_within_their_limit	warpgate-protocol-ssh/src/sftp_parser.rs	    if size > max {	    if false {
+sftp_audit::requests_keep_the_pending_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	        if self.pending.len() >= self.max_in_flight {	        if self.pending.len() > self.max_in_flight {
+sftp_audit::requests_keep_the_pending_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	            Ok(_) => Err(refused),	            Ok(_) => Ok(()),
+sftp_audit::requests_keep_the_pending_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	request.path = self.path_of(handle).map(<[u8]>::to_vec);	request.path = None;
+sftp_audit::responses_keep_the_handle_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	if self.handles.len() >= self.max_handles {	if self.handles.len() > self.max_handles {
+sftp_audit::responses_keep_the_handle_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	                        self.forget_handle(handle);	
+sftp_audit::responses_keep_the_handle_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	        if !self.v3 {	        if false {
+sftp_audit::responses_keep_the_handle_table_within_its_limit	warpgate-protocol-ssh/src/sftp_parser.rs	transferred = request.bytes_requested;	transferred = None;
+sftp_audit::any_short_stream_in_both_directions	warpgate-protocol-ssh/src/sftp_parser.rs	let id = take_u32(&mut packet).ok_or(Invalid("missing SFTP request id"))?;	let id = take_u32(&mut packet).unwrap();

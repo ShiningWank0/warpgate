@@ -25,6 +25,20 @@ jobs:
           persist-credentials: false
       - run: bash security/kani/check.sh
 
+  verify-sftp-audit:
+    name: Kani proofs of the SFTP audit parser
+    runs-on: ubuntu-24.04
+    # Above the 90 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=sftp.
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: sftp
+
   test-ticket-transactions:
     name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04
