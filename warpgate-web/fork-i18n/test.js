@@ -187,6 +187,44 @@ test('translate: lookup, fallback and placeholders', () => {
     assert.equal(translate(ja, 'Odd {1}', ['a']), 'Odd {1}')
 })
 
+test('data is never translated, even when it reads like a UI word', () => {
+    const ja = {
+        Settings: '設定',
+        Admin: '管理者',
+        'Delete {0}?': '{0} を削除しますか？',
+        Unknown: '不明',
+    }
+    const __t = (/** @type {string} */ m, /** @type {unknown[]} */ ...a) =>
+        translate(ja, m, a)
+    const target = { name: 'Settings', description: 'Admin' }
+
+    // A value on its own is left as it is
+    for (const source of [
+        '<td>{target.name}</td>',
+        '<span title={target.description}>{target.name}</span>',
+        '<GatewayName name={target.name} />',
+    ]) {
+        const { code, keys } = transform(source)
+        assert.equal(code, source)
+        assert.deepEqual([...keys], [])
+    }
+
+    // Next to a fallback text, only the text is looked up
+    const fallback = transform("<b>{target.name || 'Unknown'}</b>").code
+    assert.match(fallback, /\{target\.name \|\| __t\("Unknown"\)\}/)
+
+    // A value placed into a message goes in as it is, after the lookup
+    const { code } = transform('<p>Delete {target.name}?</p>')
+    const call = code.match(/__t\(.*\)(?=\}<\/p>)/)?.[0]
+    assert.equal(call, '__t("Delete {0}?", target.name)')
+    const run = (/** @type {unknown} */ value) =>
+        new Function('__t', 'target', `return ${call}`)(__t, { name: value })
+    assert.equal(run(target.name), 'Settings を削除しますか？')
+    assert.equal(run('Admin'), 'Admin を削除しますか？')
+    // ...and is not read as a placeholder either
+    assert.equal(run('{0}'), '{0} を削除しますか？')
+})
+
 test('pickLanguage: stored choice first, then the browser', () => {
     assert.equal(pickLanguage('en', ['ja-JP']), 'en')
     assert.equal(pickLanguage('ja', ['en-US']), 'ja')

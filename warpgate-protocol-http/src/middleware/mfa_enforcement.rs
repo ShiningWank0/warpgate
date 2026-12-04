@@ -207,6 +207,8 @@ mod tests {
             // Everything else
             (Method::GET, "/@warpgate/api/targets", false),
             (Method::GET, "/@warpgate/api/profile/credentials", false),
+            // Saving the UI language waits for the setup like other account changes
+            (Method::PUT, "/@warpgate/api/profile/ui-language", false),
             (
                 Method::POST,
                 "/@warpgate/api/auth/state/123e4567-e89b-12d3-a456-426614174000/approve",

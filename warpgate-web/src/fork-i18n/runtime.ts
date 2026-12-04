@@ -65,6 +65,27 @@ export function __t(message: string, ...args: unknown[]): string {
     return translate(dictionary, message, args)
 }
 
+/**
+ * Follow the language the signed-in account chose (from `GET /info`). The
+ * choice is remembered in this browser, where the next page load picks it
+ * up; returns whether this page must load again to show it. Returns false
+ * when the browser cannot remember it, so a page never loads again and
+ * again. Without a choice (`null`) nothing changes.
+ */
+export function rememberAccountLanguage(
+    account: string | null | undefined,
+): boolean {
+    if ((account !== 'en' && account !== 'ja') || account === language) {
+        return false
+    }
+    try {
+        localStorage.setItem(STORAGE_KEY, account)
+        return localStorage.getItem(STORAGE_KEY) === account
+    } catch {
+        return false
+    }
+}
+
 /** Remember the choice and load the page again in that language */
 export function setLanguage(next: Language): void {
     try {
