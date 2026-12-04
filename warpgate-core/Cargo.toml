@@ -61,6 +61,7 @@ zune-jpeg.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+vte = "0.15"
 
 [features]
 postgres = ["sea-orm/sqlx-postgres"]

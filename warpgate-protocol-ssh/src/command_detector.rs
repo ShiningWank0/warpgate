@@ -20,6 +20,7 @@
 //! - A command that wraps past the bottom of the screen may be skipped.
 //! - Text right of the cursor containing a wide run of spaces is cut there.
 
+use warpgate_common::terminal_input::TerminalInputBounds;
 use warpgate_core::sane_terminal_size as sane_size;
 
 const CR: u8 = 0x0d;
@@ -60,6 +61,7 @@ enum State {
 
 pub struct CommandDetector {
     parser: vt100::Parser,
+    bounds: TerminalInputBounds,
     state: State,
     /// Makes the next call panic, standing in for a failure inside the
     /// emulator, so tests can show what the caller does with one.
@@ -72,6 +74,7 @@ impl CommandDetector {
         let (cols, rows) = sane_size(cols, rows);
         Self {
             parser: vt100::Parser::new(rows, cols, 0),
+            bounds: TerminalInputBounds::new(),
             state: State::Idle,
             #[cfg(test)]
             fail_next: false,
@@ -135,7 +138,7 @@ impl CommandDetector {
         }
 
         if let State::Discarded { scanned } = self.state {
-            self.parser.process(data);
+            self.render(data);
             let scanned = scanned.saturating_add(data.len());
             if data.iter().any(|&b| b == LF || b == CR)
                 || self.parser.screen().alternate_screen()
@@ -149,7 +152,7 @@ impl CommandDetector {
         }
 
         let State::Submitted { row, col, scanned } = self.state else {
-            self.parser.process(data);
+            self.render(data);
             return None;
         };
 
@@ -160,14 +163,14 @@ impl CommandDetector {
         // is guaranteed rendered.
         if let Some(p) = data.iter().position(|&b| b == LF || b == CR) {
             let (before, after) = data.split_at(p);
-            self.parser.process(before);
+            self.render(before);
             let command = self.extract(row, col);
-            self.parser.process(after);
+            self.render(after);
             self.state = State::Output;
             return command;
         }
 
-        self.parser.process(data);
+        self.render(data);
         let scanned = scanned.saturating_add(data.len());
 
         // A full-screen app (vim/less/…) launched by the command switches to
@@ -186,6 +189,12 @@ impl CommandDetector {
 
         self.state = State::Submitted { row, col, scanned };
         None
+    }
+
+    /// Passes target output to the emulator, bounded.
+    fn render(&mut self, data: &[u8]) {
+        let parser = &mut self.parser;
+        self.bounds.filter(data, |piece| parser.process(piece));
     }
 
     const fn step_input(&mut self, b: u8) {
