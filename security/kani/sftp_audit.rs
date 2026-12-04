@@ -9,6 +9,11 @@
 // Every harness here is sized to fit the per-run limits by construction:
 // the decision proofs have no loops and no heap, the gate proof has a loop
 // of 5 calls over booleans, and the string harness reads a fixed array.
+//
+// The assertions compare errors, and comparing two `Invalid` values compares
+// their messages byte by byte. That comparison is the only loop the decision
+// and gate harnesses reach, so their unwind bound is 64: above the longest
+// message in `sftp_rules.rs` (54 bytes).
 // Harnesses over the framing and the request/response tables (heap-backed
 // vectors) did not fit the limits even at 6 bytes and are not included;
 // the Rust tests named in security/README.md cover them. On an error the
@@ -52,6 +57,7 @@ fn be32(bytes: &[u8]) -> usize {
 /// every declared length and every limit, and the frame length is the
 /// packet plus its length field, without overflow.
 #[kani::proof]
+#[kani::unwind(64)]
 fn packet_lengths_are_accepted_exactly_within_the_limit() {
     let declared: u32 = kani::any();
     let max_packet: usize = kani::any();
@@ -89,6 +95,7 @@ fn packet_lengths_are_accepted_exactly_within_the_limit() {
 /// than the frame still needs, and takes as many as it can. A buffer
 /// already past its target is refused.
 #[kani::proof]
+#[kani::unwind(64)]
 fn filling_takes_only_what_the_frame_still_needs() {
     let target: usize = kani::any();
     let buffered: usize = kani::any();
@@ -118,6 +125,7 @@ fn filling_takes_only_what_the_frame_still_needs() {
 /// An SFTP string's size is accepted exactly when it is within the limit
 /// and the bytes are there, for every declared size, remainder and limit.
 #[kani::proof]
+#[kani::unwind(64)]
 fn string_sizes_are_accepted_exactly_within_the_limit_and_the_data() {
     let declared: u32 = kani::any();
     let remaining: usize = kani::any();
@@ -156,6 +164,7 @@ fn string_sizes_are_accepted_exactly_within_the_limit_and_the_data() {
 /// A data length is reported as it is: never truncated, and every length a
 /// packet can hold fits.
 #[kani::proof]
+#[kani::unwind(64)]
 fn data_lengths_are_reported_without_truncation() {
     let len: usize = kani::any();
     let result = data_length(len);
@@ -181,6 +190,7 @@ fn data_lengths_are_reported_without_truncation() {
 /// A request joins the pending table only when the table has room and its
 /// id is not pending, so the table never passes its limit.
 #[kani::proof]
+#[kani::unwind(64)]
 fn the_pending_table_never_passes_its_limit() {
     let pending: usize = kani::any();
     let max_in_flight: usize = kani::any();
@@ -213,6 +223,7 @@ fn the_pending_table_never_passes_its_limit() {
 /// A handle is recorded only when the handle table has room, so it never
 /// passes its limit.
 #[kani::proof]
+#[kani::unwind(64)]
 fn the_handle_table_never_passes_its_limit() {
     let handles: usize = kani::any();
     let max_handles: usize = kani::any();
@@ -244,7 +255,7 @@ fn the_handle_table_never_passes_its_limit() {
 /// results on; from then on every call returns `STOPPED` and does not run
 /// its step, so the parser reads and changes nothing.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(64)]
 fn an_error_stops_the_parser_for_good() {
     let mut gate = Gate::default();
     let mut failed_at = None;
