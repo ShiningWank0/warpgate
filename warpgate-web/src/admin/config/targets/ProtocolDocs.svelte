@@ -1,5 +1,6 @@
 <script lang="ts">
     import CollapsibleBlock from 'common/CollapsibleBlock.svelte'
+    import { translateMarkdown } from 'fork-i18n/lookup'
     import type { TargetKind } from 'gateway/lib/api'
     import snarkdown from 'snarkdown'
     import { protocolInfo } from './protocolInfo'
@@ -10,7 +11,9 @@
 
     const { kind }: Props = $props()
 
-    const markdown = $derived(protocolInfo[kind])
+    const markdown = $derived(
+        protocolInfo[kind] && translateMarkdown(protocolInfo[kind], __t),
+    )
     const html = $derived(markdown ? snarkdown(markdown) : undefined)
 </script>
 

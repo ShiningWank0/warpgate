@@ -174,7 +174,7 @@
                 type="button"
                 onclick={() => (tab = candidate)}
             >
-                {candidate}
+                {__t(candidate)}
             </button>
         {/each}
     </nav>

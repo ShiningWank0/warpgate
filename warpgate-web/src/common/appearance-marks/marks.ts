@@ -152,16 +152,18 @@ export function colorClass(value: unknown): string | undefined {
     return isColor(value) ? `wg-mark-c-${value}` : undefined
 }
 
+/** The colour's name in the UI language */
 export function colorLabel(value: MarkColor): string {
-    return COLOR_LABELS[value]
+    return __t(COLOR_LABELS[value])
 }
 
 export function iconDefinition(value: unknown): IconDefinition | undefined {
     return isIcon(value) ? ICONS[value][1] : undefined
 }
 
+/** The icon's name in the UI language */
 export function iconLabel(value: MarkIcon): string {
-    return ICONS[value][0]
+    return __t(ICONS[value][0])
 }
 
 /** Keeps only known names; `undefined` when nothing is left */

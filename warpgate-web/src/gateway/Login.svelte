@@ -80,13 +80,20 @@
         }
     }
 
-    function success() {
+    function success(languageChanged = false) {
         const next = nextURL ? sanitizeRedirect(nextURL) : undefined
         const target = onControlPlane(
             get(serverInfo),
             new URL(next ?? '/@warpgate#/', location.origin),
         )
-        if (next || new URL(target).origin !== location.origin) {
+        if (new URL(target).origin !== location.origin) {
+            location.assign(target)
+        } else if (languageChanged) {
+            // The account's language shows after a new page load, which a
+            // change of the # part alone would not start
+            history.replaceState(null, '', target)
+            location.reload()
+        } else if (next) {
             location.assign(target)
         } else {
             replace('/')
@@ -138,8 +145,7 @@
                     },
                 })
             }
-            await reloadServerInfo()
-            success()
+            success(await reloadServerInfo({ deferLanguageReload: true }))
         } catch (err) {
             if (err instanceof ResponseError) {
                 if (err.response.status === 401) {

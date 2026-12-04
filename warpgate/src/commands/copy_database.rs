@@ -54,6 +54,7 @@ macro_rules! with_every_table_in_order {
             SessionApprovalRequest,
             AgentReport,
             AppearanceMark,
+            UserUiLanguage,
             DiscordUserLink,
             DiscordOutbox,
             DiscordPost,
