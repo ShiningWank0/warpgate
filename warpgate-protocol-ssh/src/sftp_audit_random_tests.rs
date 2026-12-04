@@ -17,7 +17,11 @@ use std::io;
 use super::parser::{
     LENGTH_FIELD_SIZE, MAX_HANDLE_SIZE, MAX_HANDLES, MAX_IN_FLIGHT, MAX_PACKET_SIZE, MAX_PATH_SIZE,
 };
-use super::{Frames, Protocol, Request};
+use super::{Frames, Protocol, Request, SftpAudit, parser};
+
+// The parser before it moved to `sftp_parser.rs`, for the differential check
+#[path = "sftp_audit_original.rs"]
+mod original;
 
 /// Each session has this many request/response pairs at least: more than
 /// `MAX_IN_FLIGHT + MAX_HANDLES`.
@@ -129,6 +133,14 @@ struct Observed {
     input: Frames,
     output: Frames,
     protocol: Protocol,
+    /// The same chunks through `SftpAudit`'s own parser and through the
+    /// parser as it was before it moved to `sftp_parser.rs`
+    audit: SftpAudit,
+    audit_events: Vec<Event>,
+    original: original::Original,
+    original_events: Vec<Event>,
+    /// Events compared so far
+    compared: usize,
     events: Vec<Event>,
     requests: usize,
     responses: usize,
@@ -164,6 +176,63 @@ impl Observed {
                 result
             })
         };
+
+        // The same events, in the same order, and the same error at the
+        // same chunk from all three
+        let audit_events = &mut self.audit_events;
+        let audit_result =
+            self.audit
+                .0
+                .observe(data, from_client, |request, status, transferred| {
+                    audit_events.push(Event::reported(request.into(), status, transferred));
+                });
+        let original_events = &mut self.original_events;
+        let original_result =
+            self.original.observe(data, from_client, |reported| {
+                let (
+                    operation,
+                    path,
+                    second_path,
+                    offset,
+                    bytes_requested,
+                    flags,
+                    status,
+                    transferred,
+                ) = reported;
+                original_events.push(Event {
+                    operation,
+                    path,
+                    second_path,
+                    offset,
+                    bytes_requested,
+                    flags,
+                    status,
+                    transferred,
+                });
+            });
+        let message = |result: &io::Result<()>| result.as_ref().err().map(ToString::to_string);
+        assert_eq!(
+            message(&result),
+            audit_result
+                .err()
+                .map(|parser::Invalid(why)| why.to_owned())
+        );
+        assert_eq!(message(&result), message(&original_result));
+        assert_eq!(self.events.len(), self.audit_events.len());
+        assert_eq!(self.events.len(), self.original_events.len());
+        let new = self.compared;
+        assert_events(
+            &self.audit_events[new..],
+            &self.events[new..],
+            "SftpAudit's parser",
+        );
+        assert_events(
+            &self.original_events[new..],
+            &self.events[new..],
+            "the original parser",
+        );
+        self.compared = self.events.len();
+
         let parser = &self.protocol.0;
         assert!(self.input.0.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);
         assert!(self.output.0.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);

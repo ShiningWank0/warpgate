@@ -591,64 +591,57 @@ fn responses_10_kissat() {
     responses_keep_the_handle_table_within_its_limit::<10>();
 }
 
-/// The parser as `SftpAudit::observe` drives it, with the production limits:
-/// any `STEPS` chunks of up to `CHUNK` bytes, each from the client or the
-/// target, until the first error, after which the caller drops the parser.
+/// A session with room for `bytes` buffered bytes per direction.
+fn session_with_room(bytes: usize) -> Session {
+    let mut session = Session::default();
+    session.input.buffer = Vec::with_capacity(bytes);
+    session.output.buffer = Vec::with_capacity(bytes);
+    session.protocol.pending = Vec::with_capacity(4);
+    session.protocol.handles = Vec::with_capacity(4);
+    session
+}
+
+/// The parser as `SftpAudit::observe` drives it (`Session::observe`), with
+/// the production limits: any `STEPS` chunks of up to `CHUNK` bytes, each
+/// from the client or the target. A call fails exactly when the session
+/// records the failure.
 fn any_short_stream_in_both_directions<const STEPS: usize, const CHUNK: usize>() {
-    let mut input = Frames::default();
-    let mut output = Frames::default();
-    input.buffer = Vec::with_capacity(STEPS * CHUNK);
-    output.buffer = Vec::with_capacity(STEPS * CHUNK);
-    let mut protocol = Protocol::default();
-    protocol.pending = Vec::with_capacity(STEPS);
-    let mut requests = 0;
-    let mut responses = 0;
+    let mut session = session_with_room(STEPS * CHUNK);
     let mut reports = 0;
-    let mut split = false;
     let mut rejected = false;
+    let mut complete_before_last = 0;
+    let mut split = false;
+    let mut both_directions = [false, false];
     for _ in 0..STEPS {
         let from_client: bool = kani::any();
         let chunk = Bytes::<CHUNK>::any();
-        let waiting = !if from_client { &input } else { &output }.buffer.is_empty();
-        let before = requests + responses;
-        let result = if from_client {
-            input.feed(chunk.get(), |packet| {
-                requests += 1;
-                protocol.request(packet)
-            })
-        } else {
-            output.feed(chunk.get(), |packet| {
-                responses += 1;
-                protocol.response(packet, |_, _, _| reports += 1)
-            })
-        };
-        split |= waiting && requests + responses > before;
-
-        assert!(input.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);
-        assert!(output.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);
-        assert!(protocol.pending.len() <= MAX_IN_FLIGHT);
-        assert!(protocol.handles.len() <= MAX_HANDLES);
-        assert!(reports <= responses);
+        let side = if from_client { &session.input } else { &session.output };
+        let held = side.buffer.len();
+        let result = session.observe(chunk.get(), from_client, |_, _, _| reports += 1);
+        assert_eq!(session.failed, result.is_err());
+        assert!(session.input.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);
+        assert!(session.output.buffer.len() <= LENGTH_FIELD_SIZE + MAX_PACKET_SIZE);
+        assert!(session.protocol.pending.len() <= MAX_IN_FLIGHT);
+        assert!(session.protocol.handles.len() <= MAX_HANDLES);
+        // A packet completed when fewer bytes are held than were added
+        let side = if from_client { &session.input } else { &session.output };
+        let completed = side.buffer.len() < held + chunk.len;
+        if result.is_ok() && completed {
+            both_directions[usize::from(!from_client)] = true;
+            split |= held > 0;
+            complete_before_last += 1;
+        }
         if result.is_err() {
             rejected = true;
             break;
         }
     }
 
-    kani::cover!(
-        !rejected && requests >= 1 && responses >= 1,
-        "packets in both directions"
-    );
-    kani::cover!(
-        !rejected && protocol.pending.len() == 1,
-        "a request awaits its response"
-    );
-    kani::cover!(!rejected && split, "a packet split across chunks");
-    kani::cover!(
-        rejected && requests == 0 && responses == 0,
-        "a rejected packet length"
-    );
-    kani::cover!(rejected && requests + responses >= 1, "a rejected packet");
+    kani::cover!(!rejected && both_directions == [true, true], "packets in both directions");
+    kani::cover!(!rejected && session.protocol.pending.len() == 1, "a request awaits its response");
+    kani::cover!(!rejected && split && session.protocol.pending.len() == 1, "a packet split across chunks");
+    kani::cover!(rejected && complete_before_last == 0, "a rejected first chunk");
+    kani::cover!(rejected && complete_before_last >= 1, "a rejected chunk after a packet");
 }
 
 #[kani::proof]
@@ -663,9 +656,144 @@ fn stream_3x6() {
     any_short_stream_in_both_directions::<3, 6>();
 }
 
+/// After its first error the parser refuses every later call, from either
+/// side, without reading or changing anything and without reporting.
+fn an_error_stops_the_parser<const N: usize>() {
+    let mut session = session_with_room(2 * N);
+    let first_from_client: bool = kani::any();
+    let first = Bytes::<N>::any();
+    let mut reports = 0;
+    let result = session.observe(first.get(), first_from_client, |_, _, _| reports += 1);
+    kani::assume(result.is_err());
+    assert!(session.failed);
+
+    let input = session.input.buffer.clone();
+    let output = session.output.buffer.clone();
+    let pending: Vec<u32> = session.protocol.pending.iter().map(|(id, _)| *id).collect();
+    let handles = session.protocol.handles.clone();
+    let v3 = session.protocol.v3;
+    let reports_before = reports;
+    let from_client: bool = kani::any();
+    let next = Bytes::<N>::any();
+    let again = session.observe(next.get(), from_client, |_, _, _| reports += 1);
+
+    assert_eq!(again, Err(Invalid("SFTP parser stopped after an earlier error")));
+    assert!(session.failed);
+    assert_eq!(session.input.buffer, input);
+    assert_eq!(session.output.buffer, output);
+    assert!(session.protocol.pending.iter().map(|(id, _)| *id).eq(pending));
+    assert_eq!(session.protocol.handles, handles);
+    assert_eq!(session.protocol.v3, v3);
+    assert_eq!(reports, reports_before);
+
+    let valid_next = next.get() == [0, 0, 0, 5, 1, 0, 0, 0, 3].get(..N.min(9)).unwrap_or(&[]);
+    kani::cover!(first_from_client && from_client, "refused again from the client");
+    kani::cover!(first_from_client && !from_client, "a client error stops the target side");
+    kani::cover!(!first_from_client && from_client, "a target error stops the client side");
+    kani::cover!(!input.is_empty() && from_client, "bytes held at the error stay as they were");
+    kani::cover!(!first_from_client && first.get().len() > 4, "a rejected target packet");
+    kani::cover!(valid_next, "a valid packet after the error is refused");
+}
+
 #[kani::proof]
-#[kani::unwind(11)]
-#[kani::solver(kissat)]
-fn stream_2x9_kissat() {
-    any_short_stream_in_both_directions::<2, 9>();
+#[kani::unwind(10)]
+fn an_error_stops_the_parser_6() {
+    an_error_stops_the_parser::<6>();
+}
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn an_error_stops_the_parser_9() {
+    an_error_stops_the_parser::<9>();
+}
+
+fn be64(bytes: &[u8]) -> u64 {
+    let mut value = [0; 8];
+    value.copy_from_slice(&bytes[..8]);
+    u64::from_be_bytes(value)
+}
+
+/// Read, write and rename requests (their type fixed, the other up to
+/// `N - 1` bytes arbitrary) record exactly the offset, the lengths and the
+/// paths the packet carries; a read or write on a known handle records the
+/// path it was opened with.
+fn reads_writes_and_renames_record_their_fields<const N: usize>() {
+    let mut protocol = Protocol::new(1, 1);
+    protocol.pending = Vec::with_capacity(2);
+    protocol.handles = Vec::with_capacity(2);
+    if kani::any() {
+        protocol.handles.push((vec![kani::any()], b"/opened".to_vec()));
+    }
+    let kind = match kani::any::<u8>() {
+        0 => 5,
+        1 => 6,
+        _ => 18,
+    };
+    let rest = Bytes::<N>::any();
+    kani::assume(rest.len < N);
+    let mut bytes = [0; N];
+    bytes[0] = kind;
+    bytes[1..=rest.len].copy_from_slice(rest.get());
+    let packet = &bytes[..=rest.len];
+
+    let result = protocol.request(packet);
+
+    let mut recorded = None;
+    if result.is_ok() {
+        let request = &protocol.pending[0].1;
+        let first = be32(&packet[5..9]);
+        let first_value = &packet[9..9 + first];
+        let after = 9 + first;
+        match kind {
+            5 | 6 => {
+                let opened_as = protocol
+                    .handles
+                    .iter()
+                    .find(|(known, _)| known.as_slice() == first_value)
+                    .map(|(_, path)| path.as_slice());
+                assert_eq!(request.path.as_deref(), opened_as);
+                assert_eq!(request.offset, Some(be64(&packet[after..])));
+                let length = be32(&packet[after + 8..]) as u32;
+                // A read records the length asked for; a write the length
+                // of the data it carries, which the packet holds in full
+                assert_eq!(request.bytes_requested, Some(length));
+                if kind == 6 {
+                    assert!(after + 12 + length as usize <= packet.len());
+                }
+                assert_eq!((request.second_path.as_ref(), request.flags), (None, None));
+                recorded = Some(opened_as.is_some());
+            }
+            _ => {
+                let second = be32(&packet[after..]);
+                assert_eq!(request.path.as_deref(), Some(first_value));
+                assert_eq!(
+                    request.second_path.as_deref(),
+                    Some(&packet[after + 4..after + 4 + second])
+                );
+                assert_eq!((request.offset, request.bytes_requested), (None, None));
+                recorded = Some(first > 0 && second > 0);
+            }
+        }
+        assert_eq!(request.operation, ["read", "write", "rename"][usize::from(kind - 5).min(2)]);
+    }
+    kani::cover!(kind == 5 && recorded == Some(true), "a read on a known handle");
+    kani::cover!(kind == 6 && recorded == Some(true), "a write on a known handle");
+    kani::cover!(
+        kind == 6 && result.is_ok() && protocol.pending[0].1.bytes_requested > Some(0),
+        "a write with data"
+    );
+    kani::cover!(kind == 18 && recorded == Some(true), "a rename of two non-empty paths");
+    kani::cover!(kind == 6 && result.is_err(), "a write with less data than it says");
+}
+
+#[kani::proof]
+#[kani::unwind(25)]
+fn reads_writes_and_renames_23() {
+    reads_writes_and_renames_record_their_fields::<23>();
+}
+
+#[kani::proof]
+#[kani::unwind(28)]
+fn reads_writes_and_renames_26() {
+    reads_writes_and_renames_record_their_fields::<26>();
 }

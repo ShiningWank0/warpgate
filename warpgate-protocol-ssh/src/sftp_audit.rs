@@ -20,23 +20,6 @@ impl From<Invalid> for io::Error {
     }
 }
 
-/// One direction of the SFTP stream, split into packets.
-#[derive(Default)]
-struct Frames(parser::Frames);
-
-impl Frames {
-    fn feed(
-        &mut self,
-        data: &[u8],
-        on_frame: impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.0.feed(data, on_frame)
-    }
-}
-
-#[derive(Default)]
-struct Protocol(parser::Protocol);
-
 /// A completed request, with its paths as shown in the audit event.
 struct Request {
     operation: &'static str,
@@ -68,6 +51,28 @@ impl From<parser::Request> for Request {
     }
 }
 
+/// One direction of the SFTP stream, split into packets (the parts of
+/// `parser::Session`, for the tests).
+#[cfg(test)]
+#[derive(Default)]
+struct Frames(parser::Frames);
+
+#[cfg(test)]
+impl Frames {
+    fn feed(
+        &mut self,
+        data: &[u8],
+        on_frame: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.0.feed(data, on_frame)
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct Protocol(parser::Protocol);
+
+#[cfg(test)]
 impl Protocol {
     fn request(&mut self, packet: &[u8]) -> io::Result<()> {
         Ok(self.0.request(packet)?)
@@ -85,11 +90,7 @@ impl Protocol {
 }
 
 #[derive(Default)]
-pub struct SftpAudit {
-    input: Frames,
-    output: Frames,
-    protocol: Protocol,
-}
+pub struct SftpAudit(parser::Session);
 
 impl SftpAudit {
     pub fn observe(
@@ -99,12 +100,10 @@ impl SftpAudit {
         data: &[u8],
         from_client: bool,
     ) -> io::Result<()> {
-        let protocol = &mut self.protocol;
-        if from_client {
-            return self.input.feed(data, |packet| protocol.request(packet));
-        }
-        self.output.feed(data, |packet| {
-            protocol.response(packet, |request, status, transferred| {
+        Ok(self
+            .0
+            .observe(data, from_client, |request, status, transferred| {
+                let request = Request::from(request);
                 info!(
                     target: "audit",
                     _type = "SshSftpOperation1",
@@ -120,12 +119,11 @@ impl SftpAudit {
                     status,
                     "Observed SFTP operation result"
                 );
-            })
-        })
+            })?)
     }
 
     pub fn report_unanswered(&self, session: UserSessionId, channel_id: Uuid) {
-        let pending = self.protocol.0.pending.len();
+        let pending = self.0.pending();
         if pending != 0 {
             warn!(
                 target: "audit",

@@ -333,3 +333,43 @@ impl Protocol {
         }
     }
 }
+
+/// Both directions of one SFTP channel. After the first error it refuses
+/// every later call without reading or changing anything, so a parser that
+/// lost track of the stream never reports from a stale state.
+#[derive(Default)]
+pub struct Session {
+    pub(crate) input: Frames,
+    pub(crate) output: Frames,
+    pub(crate) protocol: Protocol,
+    pub(crate) failed: bool,
+}
+
+impl Session {
+    /// Parses `data` from the client (`from_client`) or from the target,
+    /// calling `report` for each response with its request.
+    pub fn observe(
+        &mut self,
+        data: &[u8],
+        from_client: bool,
+        mut report: impl FnMut(Request, u32, Option<u32>),
+    ) -> Result<(), Invalid> {
+        if self.failed {
+            return Err(Invalid("SFTP parser stopped after an earlier error"));
+        }
+        let protocol = &mut self.protocol;
+        let result = if from_client {
+            self.input.feed(data, |packet| protocol.request(packet))
+        } else {
+            self.output
+                .feed(data, |packet| protocol.response(packet, &mut report))
+        };
+        self.failed = result.is_err();
+        result
+    }
+
+    /// Requests still awaiting a response.
+    pub fn pending(&self) -> usize {
+        self.protocol.pending.len()
+    }
+}

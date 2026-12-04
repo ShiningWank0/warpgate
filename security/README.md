@@ -12,6 +12,8 @@
 | Kani | 接続完了イベントが重複しても利用中の期限は延長せず、期限を計算できない場合はエラーにする |
 | Kani | SSH チャネルポリシーで許可していない種類（シェル、exec、SFTP、ポート転送など）は、どの入力でも許可されない。制限付きのポリシーは分類できない要求を拒否し、「exec のみ」は exec 以外をすべて拒否する |
 | Kani | ターゲット選択メニューで受け付けた要求は、選択したターゲットのポリシーで再確認し、許可されない種類があれば選択を拒否する |
+| Kani | SFTP 監査のパーサは、クライアントとターゲットから来る任意のバイト列（下の「SFTP 監査のパーサ」の上限まで、任意の区切り方）でパニック・算術オーバーフロー・範囲外アクセスを起こさず、保持するバイト数・応答待ちの要求の表・ハンドルの表がそれぞれの上限を超えない。最初のエラーの後は、どちらの向きからの呼び出しも何も読まず何も変えずに拒否する |
+| Rust | SFTP 監査のパーサは、2500〜5000 組の要求と応答からなるランダムなセッション（表を 1024 件まで埋め、パス・ハンドル・パケットを上限ちょうどにする）を変更前の実装と同じイベントで同じ順に報告し、上限を 1 つ超えた所でちょうど拒否する。壊したストリームでも、壊れる前までは同じに報告する |
 | Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
 | Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
 | Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで。有効化の時点で申請し直せない状態（ロールを外された、ロール保持者限定になった等）なら有効化しない |
@@ -69,6 +71,7 @@ flowchart LR
 | SSH チャネルポリシー（種類ごとの許可） | `warpgate-common/src/ssh_channel_policy.rs` | Kani、Rust |
 | 要求とチャネルの種類の対応、拒否応答 | `warpgate-protocol-ssh/src/server/russh_handler.rs`（`policy_kind`、`refuse`） | Rust、e2e。証明の範囲外 |
 | メニュー経由の要求の再確認 | `warpgate-protocol-ssh/src/server/channel_policy.rs` と `ssh_channel_policy.rs` の `first_refused` | Kani（`first_refused`）、Rust、e2e |
+| SFTP 監査のパーサ（パケットの区切り、要求と応答の対応、表の上限、エラー後の停止） | `warpgate-protocol-ssh/src/sftp_parser.rs`。`sftp_audit.rs` の `SftpAudit` が `Session::observe` を呼び、`channel_audit.rs` の `observe_sftp` はエラーでパーサを捨て、通信はそのまま転送する | Kani（`sftp_audit`）、Rust（ランダムテスト、変更前の実装との比較、`ChannelAudit` のテスト）。監査イベントの書き出し（`tracing`）と表示用の文字列への変換は証明の範囲外 |
 | チケットを申請できるか（`may_request_ticket_for`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請対象一覧で使う | Kani、Rust、SQLite、e2e |
 | `ticket_requests_disabled` | `warpgate-core/src/ticket_requests.rs`、`ticket_request_targets.rs` | e2e |
 | 自動承認の条件 | `ticket_request_policy.rs` の `auto_approves` | Kani、Rust、e2e |
@@ -116,6 +119,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
 | `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
+| `sftp_audit` | ハーネスごとの入力の上限と前提は下の「SFTP 監査のパーサ」の表のとおり。専用のジョブで、ハーネス 1 本ごとに実行する |
 
 上の 6 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
@@ -128,7 +132,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 GitHub Actions（Linux x86-64）でだけ実行し、開発用のマシンでは実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを
-確認します。DB エンジン、暗号実装、SSH の通信処理全体は証明の範囲外です。
+確認します。DB エンジン、暗号実装、SSH の通信処理全体は証明の範囲外です（SFTP 監査のパーサは例外。下の「SFTP 監査のパーサ」を参照）。
 分散構成の期限判定は、各 Warpgate ノードの UTC 時刻に依存します。
 
 ### 空の証明にしないための確認
