@@ -223,11 +223,19 @@ impl AuthStateStore {
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
     ) -> Result<(User, Box<dyn CredentialPolicy + Sync + Send>), WarpgateError> {
-        let Some(user) = config_provider
-            .list_users()
-            .await?
+        let users = config_provider.list_users().await?;
+        // The exact name first; otherwise the one name that matches ignoring
+        // case or normalisation. A spelling that matches more than one is
+        // treated as unknown, as it is not clear which user is meant.
+        let Some(user) = users
             .iter()
-            .find(|u| username_eq_ci(&u.username, username))
+            .find(|u| u.username == username)
+            .or_else(|| {
+                let mut matching = users
+                    .iter()
+                    .filter(|u| username_eq_ci(&u.username, username));
+                matching.next().filter(|_| matching.next().is_none())
+            })
             .cloned()
         else {
             record_unknown_user_attempt(
@@ -243,8 +251,10 @@ impl AuthStateStore {
 
         check_ip_allowed(user.allowed_ip_ranges.as_ref(), remote_ip, username)?;
 
+        // The policy of the row chosen above, by its stored name, so that the
+        // row, its policy and its credentials are the same user
         let policy = config_provider
-            .get_credential_policy(username, supported_credential_types)
+            .get_credential_policy(&user.username, supported_credential_types)
             .await?;
         let Some(policy) = policy else {
             record_unknown_user_attempt(

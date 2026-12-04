@@ -109,11 +109,16 @@ where
     I: IntoIterator<Item = SimpleExpr>,
 {
     let search_pattern = format!("%{}%", search.to_lowercase());
+    // SQLite's lower() folds ASCII letters only: a name with other capital
+    // letters (such as full-width ones) is also found as it is spelled
+    let exact_pattern = format!("%{search}%");
 
     expressions
         .into_iter()
         .fold(Condition::any(), |condition, expression| {
-            condition.add(Expr::expr(Func::lower(expression)).like(search_pattern.clone()))
+            condition
+                .add(Expr::expr(Func::lower(expression.clone())).like(search_pattern.clone()))
+                .add(Expr::expr(expression).like(exact_pattern.clone()))
         })
 }
 

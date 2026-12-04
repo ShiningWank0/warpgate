@@ -10709,6 +10709,8 @@ dependencies = [
  "totp-rs",
  "tracing",
  "tracing-core",
+ "unicode-normalization",
+ "unicode-properties",
  "url",
  "uuid",
  "warpgate-ca",

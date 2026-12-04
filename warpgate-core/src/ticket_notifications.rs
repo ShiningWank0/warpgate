@@ -227,8 +227,15 @@ async fn deliver_due(
             .as_ref()
             .map_or("deleted target", |target| target.name.as_str());
         // Reasons may contain sensitive content. Keep them in Warpgate.
-        let user: String = user.chars().take(100).collect();
-        let target: String = target.chars().take(100).collect();
+        // One line each, so that a name cannot add lines of its own
+        let user: String = warpgate_common::fork_names::one_line(user)
+            .chars()
+            .take(100)
+            .collect();
+        let target: String = warpgate_common::fork_names::one_line(target)
+            .chars()
+            .take(100)
+            .collect();
         let scope = if request.permanent {
             "permanent"
         } else {

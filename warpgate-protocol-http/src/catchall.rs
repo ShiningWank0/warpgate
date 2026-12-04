@@ -258,7 +258,9 @@ async fn get_target_for_request(
         .or_else(|| host_based_target.as_ref().map(|target| target.name.clone()));
 
     if let Some(target_name) = final_target_name {
-        let host_based_target = host_based_target.filter(|target| target.name == target_name);
+        let host_based_target = host_based_target.filter(|target| {
+            warpgate_common::fork_names::lookup_forms(&target_name).contains(&target.name)
+        });
         let remember = host_based_target.is_none();
         let target = match host_based_target {
             Some(target) => Some(target),

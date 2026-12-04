@@ -150,7 +150,6 @@ pub struct Info {
     setup_state: Option<SetupState>,
     admin_permissions: Option<AdminPermissions>,
     running_on_ec2: Option<bool>,
-    should_prompt_analytics: bool,
     /// Login banner, shown to unauthenticated visitors too. Empty when unset.
     banner: String,
     show_session_menu: bool,
@@ -324,17 +323,6 @@ impl Api {
 
         let can_edit_config = admin_permissions.as_ref().is_some_and(|p| p.config_edit);
 
-        let should_prompt_analytics = {
-            let instance_older_than_a_week = time::OffsetDateTime::now_utc()
-                - parameters.instance_created_at
-                >= time::Duration::weeks(1);
-
-            can_edit_config
-                && parameters.analytics_consent == Parameters::AnalyticsConsent::Undecided
-                && setup_state.is_none()
-                && instance_older_than_a_week
-        };
-
         Ok(InstanceInfoResponse::Ok(Json(Info {
             version: auth_ctx.is_some().then(|| warpgate_version().to_string()),
             username: auth_ctx
@@ -420,7 +408,6 @@ impl Api {
             } else {
                 None
             },
-            should_prompt_analytics,
             banner: parameters.banner.clone(),
             logo_etag: parameters.logo_etag(),
             show_session_menu: parameters.show_session_menu,

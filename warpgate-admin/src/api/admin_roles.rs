@@ -9,6 +9,7 @@ use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, User};
 
 use super::AdminContext;
+use super::fork_name_checks::admit_admin_role;
 use crate::api::common::{case_insensitive_search, is_unique_violation};
 
 #[derive(Object)]
@@ -145,10 +146,15 @@ impl ListApi {
         }
 
         let db = &admin.services().db;
+        let Some(admitted) =
+            admit_admin_role(db, &body.name, body.description.as_deref(), None).await?
+        else {
+            return Err(WarpgateError::NameTaken);
+        };
         let values = AdminRole::ActiveModel {
             id: Set(Uuid::new_v4()),
-            name: Set(body.name.clone()),
-            description: Set(body.description.clone().unwrap_or_default()),
+            name: Set(admitted.name),
+            description: Set(admitted.description.unwrap_or_default()),
             builtin: Set(false),
             targets_create: Set(body.targets_create),
             targets_edit: Set(body.targets_edit),
@@ -234,9 +240,17 @@ impl DetailApi {
             return Ok(UpdateAdminRoleResponse::Forbidden);
         }
 
+        let Some(admitted) =
+            admit_admin_role(db, &body.name, body.description.as_deref(), Some(&role)).await?
+        else {
+            return Err(WarpgateError::NameTaken);
+        };
+
         let mut model: AdminRole::ActiveModel = role.clone().into();
-        model.name = Set(body.name.clone());
-        model.description = Set(body.description.clone().unwrap_or_default());
+        model.name = Set(admitted.name);
+        model.description = Set(admitted
+            .description
+            .unwrap_or_else(|| body.description.clone().unwrap_or_default()));
         model.targets_create = Set(body.targets_create);
         model.targets_edit = Set(body.targets_edit);
         model.targets_delete = Set(body.targets_delete);

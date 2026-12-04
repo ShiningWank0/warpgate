@@ -54,6 +54,37 @@ mod tests {
         assert_eq!(redacted_selector("ticket-s3cret"), "ticket-<redacted>");
         assert_eq!(redacted_selector("alice:db"), "alice:db");
     }
+
+    fn user_and_target(selector: &str) -> (String, String) {
+        match AuthSelector::from(selector) {
+            AuthSelector::User {
+                username,
+                target_name,
+            } => (username, target_name),
+            AuthSelector::Ticket { .. } => panic!("not a user selector"),
+        }
+    }
+
+    #[test]
+    fn japanese_names_split_at_the_ascii_separators_only() {
+        assert_eq!(
+            user_and_target("田中太郎:本番サーバー"),
+            ("田中太郎".into(), "本番サーバー".into())
+        );
+        assert_eq!(
+            user_and_target("田中太郎#本番データベース"),
+            ("田中太郎".into(), "本番データベース".into())
+        );
+        // Full-width ： and ＃ are part of the name
+        assert_eq!(
+            user_and_target("田中太郎：本番サーバー"),
+            ("田中太郎：本番サーバー".into(), String::new())
+        );
+        assert_eq!(
+            user_and_target("田中＃本番"),
+            ("田中＃本番".into(), String::new())
+        );
+    }
 }
 
 impl Debug for AuthSelector {

@@ -82,7 +82,11 @@ pub async fn create_ticket_request(
     }
 
     let target = Target::Entity::find()
-        .filter(Target::Column::Name.eq(&params.target_name))
+        .filter(
+            Target::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(
+                &params.target_name,
+            )),
+        )
         .one(db_conn)
         .await?;
 

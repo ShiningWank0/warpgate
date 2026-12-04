@@ -3,7 +3,6 @@
 pub mod admin_permissions;
 pub mod agent_reports;
 pub mod agents;
-pub mod analytics;
 pub mod appearance_marks;
 pub mod approvals;
 pub mod auth;
@@ -15,6 +14,7 @@ mod credential_encryption;
 mod data;
 pub mod db;
 mod db_auth;
+pub mod fork_user_names;
 pub(crate) mod helpers;
 mod listener_status;
 pub mod logging;

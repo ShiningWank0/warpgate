@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use data_encoding::BASE64;
-use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, IntoIden, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
@@ -306,6 +306,25 @@ impl DatabaseConfigProvider {
             return Ok(None);
         }
 
+        let preferred_username = match crate::fork_user_names::admit_new_username(
+            db,
+            &preferred_username,
+        )
+        .await?
+        {
+            crate::fork_user_names::NewUsername::Accepted(name) => name,
+            crate::fork_user_names::NewUsername::Refused(reason) => {
+                error!("Cannot auto-create SSO user {preferred_username:?}: {reason}");
+                return Ok(None);
+            }
+            crate::fork_user_names::NewUsername::Taken => {
+                error!(
+                    "Cannot auto-create SSO user {preferred_username:?}: another user has a name that reads the same"
+                );
+                return Err(WarpgateError::NameTaken);
+            }
+        };
+
         let default_credential_policy = match default_credential_policy {
             Some(x) => x,
             None => {
@@ -396,7 +415,10 @@ impl ConfigProvider for DatabaseConfigProvider {
         let db = &self.db;
 
         let target = entities::Target::Entity::find()
-            .filter(entities::Target::Column::Name.eq(name))
+            .filter(
+                entities::Target::Column::Name
+                    .is_in(warpgate_common::fork_names::lookup_forms(name)),
+            )
             .one(db)
             .await?;
 
@@ -453,10 +475,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<Box<dyn CredentialPolicy + Sync + Send>>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
+        let user_model = crate::fork_user_names::find_user(db, username).await?;
 
         let Some(user_model) = user_model else {
             error!("Selected user not found: {}", username);
@@ -638,10 +657,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<StoredCredential>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
+        let user_model = crate::fork_user_names::find_user(db, username).await?;
 
         let Some(user_model) = user_model else {
             error!("Selected user not found: {}", username);
@@ -793,16 +809,18 @@ impl ConfigProvider for DatabaseConfigProvider {
                 ))
                 .equals((entities::Target::Entity, entities::Target::Column::Id)),
             )
+            // The user found as at login (exact name first), and the target
+            // in either normalisation form (fork_names)
             .and_where(
-                Expr::expr(Func::lower(Expr::col((
-                    entities::User::Entity,
-                    entities::User::Column::Username,
-                ))))
-                .eq(username.to_lowercase()),
+                Expr::col((entities::User::Entity, entities::User::Column::Id)).eq(
+                    crate::fork_user_names::find_user(&self.db, username)
+                        .await?
+                        .map(|user| user.id.0),
+                ),
             )
             .and_where(
                 Expr::col((entities::Target::Entity, entities::Target::Column::Name))
-                    .eq(target_name),
+                    .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
             )
             .exists(&self.db)
             .await?;
@@ -810,15 +828,16 @@ impl ConfigProvider for DatabaseConfigProvider {
         if !authorized {
             // Cold path: distinguish a missing user/target from missing role
             // grants for diagnosability.
-            if entities::User::Entity::find()
-                .filter(entities::User::Entity::username_eq_ci(username))
-                .one(&self.db)
+            if crate::fork_user_names::find_user(&self.db, username)
                 .await?
                 .is_none()
             {
                 error!("Selected user not found: {username}");
             } else if entities::Target::Entity::find()
-                .filter(entities::Target::Column::Name.eq(target_name))
+                .filter(
+                    entities::Target::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
+                )
                 .one(&self.db)
                 .await?
                 .is_none()
@@ -890,9 +909,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
 
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
+        let user = crate::fork_user_names::find_user(db, username)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
 
@@ -908,7 +925,10 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         for role_name in managed_role_names {
             let Some(role) = entities::Role::Entity::find()
-                .filter(entities::Role::Column::Name.eq(role_name.clone()))
+                .filter(
+                    entities::Role::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(&role_name)),
+                )
                 .one(db)
                 .await?
             else {
@@ -951,9 +971,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
 
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
+        let user = crate::fork_user_names::find_user(db, username)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
 
@@ -974,7 +992,10 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         for role_name in managed_admin_role_names {
             let Some(role) = entities::AdminRole::Entity::find()
-                .filter(entities::AdminRole::Column::Name.eq(role_name.clone()))
+                .filter(
+                    entities::AdminRole::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(&role_name)),
+                )
                 .one(db)
                 .await?
             else {

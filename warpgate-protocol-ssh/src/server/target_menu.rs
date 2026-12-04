@@ -340,7 +340,10 @@ impl<T: Clone> TargetMenu<T> {
             let [title_col_0, title_col_1]: [Rect; 2] = {
                 let title_cols = Layout::horizontal([
                     Constraint::Min(0),
-                    Constraint::Length(draw_state.username_display.chars().count() as u16),
+                    // Display width: a CJK character takes two columns
+                    Constraint::Length(
+                        Line::from(draw_state.username_display.as_str()).width() as u16
+                    ),
                 ])
                 .split(header_block_area_subdiv_0);
 
