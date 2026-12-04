@@ -17,8 +17,10 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    # Above the 315 min worst case of the per-run limits in security/kani/check.sh.
-    timeout-minutes: 330
+    # Above the 350 min worst case of the per-run limits in security/kani/check.sh.
+    # GitHub stops a hosted job at 360 min, so nothing more fits in this job:
+    # new proofs go into a suite job of their own (see KANI_SUITE in check.sh).
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --locked -p warpgate-core --features sqlite --lib security_invariant
+      - run: cargo test --locked -p warpgate-common -p warpgate-core --features warpgate-core/sqlite --lib security_invariant
 
   test-session-content:
     name: Session content isolation tests

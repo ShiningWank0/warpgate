@@ -12,6 +12,10 @@
 | Kani | 接続完了イベントが重複しても利用中の期限は延長せず、期限を計算できない場合はエラーにする |
 | Kani | SSH チャネルポリシーで許可していない種類（シェル、exec、SFTP、ポート転送など）は、どの入力でも許可されない。制限付きのポリシーは分類できない要求を拒否し、「exec のみ」は exec 以外をすべて拒否する |
 | Kani | ターゲット選択メニューで受け付けた要求は、選択したターゲットのポリシーで再確認し、許可されない種類があれば選択を拒否する |
+| Kani | MFA ポリシーが TOTP を要求するときは、TOTP と別の有効な認証情報を両方必要とする |
+| Kani | ブラウザー承認による MFA には、その承認の検証を必要とする |
+| Kani | MFA で足りない要素があるときは、求める要素が必ず 1 つ以上あり、TOTP とは別の要素が必要なのにそのユーザーとプロトコルで出せるものがなければログインを拒否する（受け入れも、何も求めない要求もしない） |
+| Rust | アカウントの認証ポリシーと MFA を組み合わせ、TOTP 単独を拒否し、検証済みのブラウザー承認を扱える。TOTP しか持たないユーザーは、Web では拒否され、SSH・RDP・VNC ではブラウザー承認を求められ、TOTP だけでは受け入れられない |
 | Kani | SFTP 監査のパーサの、長さ・上限・表の大きさについての判定（`sftp_rules.rs` の関数）は、引数のすべての値で、オーバーフローせず、取り出す範囲がデータの中にあり、表が上限を超えず、規則どおりのときだけ拒否する。最初のエラーの後は、どの呼び出しも中の処理を実行せずに拒否する。長さ付きの文字列の読み取りは 8 バイトまでの任意の入力でバイトの扱いまで確認する（詳しくは下の「SFTP 監査のパーサ」） |
 | Rust | SFTP 監査のパーサは、2500〜5000 組の要求と応答からなるランダムなセッション（表を 1024 件まで埋め、パス・ハンドル・パケットを上限ちょうどにする）を変更前の実装と同じイベントで同じ順に報告し、同じ区切りで止まり、上限を 1 つ超えた所でちょうど拒否する。壊したストリームでも、壊れる前までは同じに報告する。各上限ちょうどと 1 つ超え、読み書きと名前の変更で記録する項目、エラー後の停止は名前付きのテストでも確認する |
 | Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
@@ -103,13 +107,14 @@ flowchart LR
 | シェルコマンドの検出の隔離と停止、`ssh.shell_command_detection` | `warpgate-protocol-ssh/src/channel_audit.rs`（`detect`）、`command_detector.rs` | Rust（失敗の注入）。下の「セッションの中身を読む端末エミュレータ」を参照 |
 | 録画のスナップショット用エミュレータの隔離 | `warpgate-core/src/recordings/terminal.rs`（`on_screen`）、`protocols/terminal_screen.rs` | SQLite（失敗の注入） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
-| MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
+| MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
 
 ## Kani の前提と範囲
 
 Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket_policy.rs)、
 [SSH の期限遷移](../warpgate-protocol-ssh/src/server/session_deadline.rs)、
 [SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs)、
+[MFA の追加要件](../warpgate-common/src/auth/mfa_policy.rs)、
 [チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs)、
 [エージェントの判定](../warpgate-common/src/agent_policy.rs)、
 [Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs) を、
@@ -120,20 +125,21 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ticket_redemption` | 時刻は UTC のナノ秒を `i128`、残回数は `i16`、寿命の上限は `u128` の全値。時計の正しさとロックは範囲外 |
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
+| `mfa_policy` | 検証済みかどうかと、出せる要素があるかどうかの真偽値の全組み合わせ。認証要素の集合から真偽値への変換（`MfaEnforcementPolicy`）は範囲外で、Rust のテストで 5 種類の要素の全部分集合を確かめる |
 | `named_operations` | 区分は 2 値、許可は真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv の引数番号は 0〜2（2 以上はどれも範囲外として同じに振る舞う）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。文字列の解析と型の検査は範囲外（Rust のテストで確認） |
 | `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
 | `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 | `sftp_audit` | 判定の関数は引数（`u32`・`usize`・真偽値）のすべての値。文字列の読み取りは 8 バイトまでの入力。詳しくは下の「SFTP 監査のパーサ」の表のとおり。専用のジョブ（`KANI_SUITE=sftp`）で、ハーネス 1 本ごとに実行する |
 
-上の 6 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
+上の `sftp_audit` 以外の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
-`check.sh` は、上の 6 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
+`check.sh` は、その 8 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
-最悪の場合の合計（6 ファイル + 変異 36 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 275 分）より、
-ジョブの上限（290 分）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。Kani は大量のメモリを使うことがあるため、
+最悪の場合の合計（8 ファイル + 変異 49 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 350 分）より、
+ジョブの上限（360 分。GitHub のジョブの上限）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。Kani は大量のメモリを使うことがあるため、
 GitHub Actions（Linux x86-64）でだけ実行し、開発用のマシンでは実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを
@@ -157,7 +163,7 @@ CI と同じチェックは次のコマンドです（Linux x86-64 の CI 用。
 
 ```sh
 bash security/kani/check.sh
-cargo test --locked -p warpgate-core --features sqlite --lib security_invariant
+cargo test --locked -p warpgate-common -p warpgate-core --features warpgate-core/sqlite --lib security_invariant
 ```
 
 ## SFTP 監査のパーサ

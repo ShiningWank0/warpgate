@@ -586,6 +586,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             Ok(Some(Box::new(MfaEnforcementPolicy {
                 inner: policy,
                 required: mfa_factors,
+                supported_credential_types,
             })))
         }
     }
@@ -1506,6 +1507,118 @@ mod tests {
                 panic!("expected Need for {username}");
             };
             assert_eq!(needed, [expected].into_iter().collect(), "user: {username}");
+        }
+    }
+
+    /// A user whose only credential is TOTP, with MFA required everywhere:
+    /// TOTP alone is never accepted. The web login, which has no other factor
+    /// for this user, is refused; SSH and the desktop protocols ask for the
+    /// browser approval, the only other factor the user has; SSH without
+    /// keyboard-interactive is refused.
+    #[tokio::test]
+    async fn security_invariant_totp_only_user_under_required_mfa() {
+        use sea_orm::IntoActiveModel;
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let mut parameters = entities::Parameters::Entity::get(&db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.mfa_enforcement = Set(entities::Parameters::MfaEnforcement::Require);
+        parameters.update(&db).await.unwrap();
+
+        let user_id = user_named(&db, "totp-only").await;
+        entities::OtpCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(user_id),
+            secret_key: Set(vec![1; 20]),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let provider = DatabaseConfigProvider::new(&db);
+        let policy_for = |supported: &'static [CredentialKind]| {
+            let provider = &provider;
+            async move {
+                provider
+                    .get_credential_policy("totp-only", supported)
+                    .await
+                    .unwrap()
+                    .expect("the user must have a credential policy")
+            }
+        };
+        let totp: HashSet<_> = [CredentialKind::Totp].into_iter().collect();
+        let approval: HashSet<_> = [CredentialKind::WebUserApproval].into_iter().collect();
+
+        // The web login (the kinds `get_or_create_auth_state_for_request` passes)
+        let web = policy_for(&[
+            CredentialKind::Password,
+            CredentialKind::Sso,
+            CredentialKind::Totp,
+        ])
+        .await;
+        for valid in [HashSet::new(), totp.clone()] {
+            assert!(matches!(
+                web.is_sufficient(Protocol::Http, &valid),
+                CredentialPolicyResponse::Refused
+            ));
+        }
+
+        // SSH with keyboard-interactive, and the desktop protocols
+        let interactive = [
+            (
+                Protocol::Ssh,
+                &[
+                    CredentialKind::Password,
+                    CredentialKind::PublicKey,
+                    CredentialKind::Totp,
+                    CredentialKind::WebUserApproval,
+                ][..],
+            ),
+            (
+                Protocol::Rdp,
+                &[
+                    CredentialKind::Password,
+                    CredentialKind::Totp,
+                    CredentialKind::WebUserApproval,
+                ][..],
+            ),
+            (
+                Protocol::Vnc,
+                &[
+                    CredentialKind::Password,
+                    CredentialKind::Totp,
+                    CredentialKind::WebUserApproval,
+                ][..],
+            ),
+        ];
+        for (protocol, supported) in interactive {
+            let policy = policy_for(supported).await;
+            let CredentialPolicyResponse::Need(needed) = policy.is_sufficient(protocol, &totp)
+            else {
+                panic!("{protocol:?}: TOTP alone must not be enough");
+            };
+            assert_eq!(needed, approval, "{protocol:?}");
+            let both = totp.union(&approval).copied().collect();
+            assert!(
+                matches!(
+                    policy.is_sufficient(protocol, &both),
+                    CredentialPolicyResponse::Ok
+                ),
+                "{protocol:?}"
+            );
+        }
+
+        // SSH that allows only passwords and keys
+        let ssh = policy_for(&[CredentialKind::Password, CredentialKind::PublicKey]).await;
+        for valid in [HashSet::new(), totp.clone()] {
+            assert!(matches!(
+                ssh.is_sufficient(Protocol::Ssh, &valid),
+                CredentialPolicyResponse::Refused
+            ));
         }
     }
 }
