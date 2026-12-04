@@ -1,0 +1,25 @@
+[package]
+name = "warpgate-redact"
+version = "0.31.0"
+description = "Publishes allow-list redacted copies of configuration files for read-only agents"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "warpgate-redact"
+path = "src/main.rs"
+
+[dependencies]
+hmac = { version = "0.13", default-features = false }
+rustix = { version = "1.1", default-features = false, features = [
+    "std",
+    "fs",
+    "process",
+    "thread",
+] }
+saphyr-parser = { version = "0.2.2", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+sha2.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }

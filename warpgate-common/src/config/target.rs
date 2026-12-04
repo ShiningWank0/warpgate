@@ -11,6 +11,7 @@ use super::defaults::{
     _default_ssh_ca_mount, _default_ssh_port, _default_username, _default_vnc_port,
 };
 use crate::secrets::{MaybeSecretRef, SecretRef, StoredSecrets};
+use crate::ssh_channel_policy::SshChannelGrants;
 use crate::{Protocol, ProviderId, Secret, SshClientKeyId, StoredSecret, TargetGroupId, TargetId};
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
@@ -45,6 +46,157 @@ pub struct TargetSSHOptions {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub jump_host: Option<TargetId>,
+    /// Which SSH channels and requests users may open through this target.
+    /// Absent means unrestricted, as before the policy existed
+    #[serde(default = "SshChannelPolicy::unrestricted")]
+    #[oai(default = "SshChannelPolicy::unrestricted")]
+    #[schemars(default = "SshChannelPolicy::unrestricted")]
+    pub channel_policy: SshChannelPolicy,
+    /// When set, every exec request must be an operation from this catalog
+    /// (docs/named-operations.md). Requires an exec-only channel policy;
+    /// otherwise every exec request is refused
+    #[serde(default)]
+    pub named_operations: Option<SshNamedOperations>,
+}
+
+/// Named operations for a target: the catalog text and the change operations
+/// that may run. Read operations in the catalog may always run.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
+pub struct SshNamedOperations {
+    /// The catalog, in the format of docs/named-operations.md
+    pub catalog: String,
+    /// Names of change operations that may run. Empty by default
+    #[serde(default)]
+    #[oai(default)]
+    pub allow_change: Vec<String>,
+}
+
+/// An allow-list of SSH channel and request kinds. A field left out of a
+/// policy that is present counts as `false`, so writing `{exec: true}` means
+/// "exec only". Leaving the whole policy out allows everything.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Object, JsonSchema)]
+pub struct SshChannelPolicy {
+    /// Interactive shell (`shell` request)
+    #[serde(default)]
+    #[oai(default)]
+    pub shell: bool,
+    /// Command execution (`exec` request)
+    #[serde(default)]
+    #[oai(default)]
+    pub exec: bool,
+    /// The `sftp` subsystem
+    #[serde(default)]
+    #[oai(default)]
+    pub sftp: bool,
+    /// Any subsystem other than `sftp`
+    #[serde(default)]
+    #[oai(default)]
+    pub other_subsystems: bool,
+    /// Terminal allocation (`pty-req`)
+    #[serde(default)]
+    #[oai(default)]
+    pub pty: bool,
+    /// `direct-tcpip` channels (`ssh -L`, `ssh -W`, `ssh -D`)
+    #[serde(default)]
+    #[oai(default)]
+    pub local_port_forwarding: bool,
+    /// `tcpip-forward` requests and the `forwarded-tcpip` channels they
+    /// produce (`ssh -R`)
+    #[serde(default)]
+    #[oai(default)]
+    pub remote_port_forwarding: bool,
+    /// `direct-streamlocal@openssh.com` channels (local UNIX socket forwarding)
+    #[serde(default)]
+    #[oai(default)]
+    pub local_socket_forwarding: bool,
+    /// `streamlocal-forward@openssh.com` requests and the channels they
+    /// produce (remote UNIX socket forwarding)
+    #[serde(default)]
+    #[oai(default)]
+    pub remote_socket_forwarding: bool,
+    /// X11 forwarding (`x11-req` and `x11` channels)
+    #[serde(default)]
+    #[oai(default)]
+    pub x11_forwarding: bool,
+    /// Agent forwarding (`auth-agent-req@openssh.com`)
+    #[serde(default)]
+    #[oai(default)]
+    pub agent_forwarding: bool,
+}
+
+impl SshChannelPolicy {
+    pub const fn unrestricted() -> Self {
+        Self::from_grants(SshChannelGrants::UNRESTRICTED)
+    }
+
+    pub const fn exec_only() -> Self {
+        Self::from_grants(SshChannelGrants::EXEC_ONLY)
+    }
+
+    pub const fn from_grants(grants: SshChannelGrants) -> Self {
+        let SshChannelGrants {
+            shell,
+            exec,
+            sftp,
+            other_subsystems,
+            pty,
+            local_port_forwarding,
+            remote_port_forwarding,
+            local_socket_forwarding,
+            remote_socket_forwarding,
+            x11_forwarding,
+            agent_forwarding,
+        } = grants;
+        Self {
+            shell,
+            exec,
+            sftp,
+            other_subsystems,
+            pty,
+            local_port_forwarding,
+            remote_port_forwarding,
+            local_socket_forwarding,
+            remote_socket_forwarding,
+            x11_forwarding,
+            agent_forwarding,
+        }
+    }
+
+    pub const fn grants(&self) -> SshChannelGrants {
+        let Self {
+            shell,
+            exec,
+            sftp,
+            other_subsystems,
+            pty,
+            local_port_forwarding,
+            remote_port_forwarding,
+            local_socket_forwarding,
+            remote_socket_forwarding,
+            x11_forwarding,
+            agent_forwarding,
+        } = *self;
+        SshChannelGrants {
+            shell,
+            exec,
+            sftp,
+            other_subsystems,
+            pty,
+            local_port_forwarding,
+            remote_port_forwarding,
+            local_socket_forwarding,
+            remote_socket_forwarding,
+            x11_forwarding,
+            agent_forwarding,
+        }
+    }
+}
+
+impl Default for SshChannelPolicy {
+    fn default() -> Self {
+        Self::unrestricted()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]
@@ -387,6 +539,27 @@ pub struct TargetKubernetesOptions {
 
     #[serde(default)]
     pub auth: KubernetesTargetAuth,
+
+    // What reaches the cluster as `Impersonate-*` headers. Plain comment: a
+    // field description wraps the enum in allOf, which typescript-fetch
+    // misgenerates.
+    #[serde(default)]
+    pub impersonation: KubernetesImpersonation,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Enum, JsonSchema)]
+pub enum KubernetesImpersonation {
+    /// Client-supplied impersonation headers are dropped
+    #[serde(rename = "off")]
+    #[default]
+    Off,
+    /// Client-supplied impersonation headers are forwarded as-is
+    #[serde(rename = "allow_all")]
+    AllowAll,
+    /// `Impersonate-User` is set to the Warpgate username; client-supplied
+    /// impersonation headers are dropped
+    #[serde(rename = "warpgate_username")]
+    WarpgateUsername,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Union, JsonSchema)]
@@ -429,6 +602,10 @@ pub struct Target {
     pub group_id: Option<TargetGroupId>,
     pub ticket_max_duration_seconds: Option<i64>,
     pub ticket_requests_disabled: bool,
+    /// Ticket requests are open only to users who hold a role for the target;
+    /// everyone else neither sees the target as requestable nor can request it
+    #[serde(default)]
+    pub ticket_requests_role_holders_only: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
     pub ticket_max_uses: Option<i16>,
@@ -449,6 +626,8 @@ pub struct TargetDataRequest {
     #[oai(validator(minimum(value = "1")))]
     pub ticket_max_duration_seconds: Option<i64>,
     pub ticket_requests_disabled: bool,
+    #[oai(default)]
+    pub ticket_requests_role_holders_only: bool,
     pub ticket_require_approval: bool,
     pub require_approval: bool,
     #[oai(validator(minimum(value = "1")))]
@@ -658,7 +837,7 @@ mod tests {
     use super::{
         DatabaseTargetAuth, DatabaseTargetIamRoleAuth, DatabaseTargetPasswordAuth, MaybeSecretRef,
         PostgresProtocolVersion, RdpTargetCompression, RdpTlsSecurity, SSHTargetAuth, SecretRef,
-        SshTargetCertificateAuth, SshTargetIamRoleAuth, SshTargetPasswordAuth,
+        SshChannelPolicy, SshTargetCertificateAuth, SshTargetIamRoleAuth, SshTargetPasswordAuth,
         SshTargetPublicKeyAuth, Target, TargetHTTPOptions, TargetKubernetesOptions,
         TargetMySqlOptions, TargetOptions, TargetPostgresOptions, TargetRdpOptions,
         TargetSSHOptions, Tls,
@@ -946,6 +1125,46 @@ mod tests {
                 unreachable!()
             };
             assert_eq!(options.url, redacted, "{url}");
+        }
+    }
+
+    #[test]
+    fn ssh_channel_policy_defaults_to_unrestricted_when_absent() {
+        let options: TargetSSHOptions =
+            serde_json::from_value(serde_json::json!({"host": "h"})).unwrap();
+        assert_eq!(options.channel_policy, SshChannelPolicy::unrestricted());
+        assert!(options.channel_policy.grants().is_unrestricted());
+    }
+
+    #[test]
+    fn present_ssh_channel_policy_is_an_allow_list() {
+        let options: TargetSSHOptions = serde_json::from_value(serde_json::json!({
+            "host": "h", "channel_policy": {"exec": true}
+        }))
+        .unwrap();
+        assert_eq!(options.channel_policy, SshChannelPolicy::exec_only());
+
+        let options: TargetSSHOptions = serde_json::from_value(serde_json::json!({
+            "host": "h", "channel_policy": {}
+        }))
+        .unwrap();
+        for kind in crate::ssh_channel_policy::SshChannelKind::ALL {
+            assert!(!options.channel_policy.grants().permits(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn ssh_channel_policy_round_trips() {
+        for policy in [
+            SshChannelPolicy::unrestricted(),
+            SshChannelPolicy::exec_only(),
+        ] {
+            assert_eq!(SshChannelPolicy::from_grants(policy.grants()), policy);
+            let json = serde_json::to_value(policy).unwrap();
+            assert_eq!(
+                serde_json::from_value::<SshChannelPolicy>(json).unwrap(),
+                policy
+            );
         }
     }
 

@@ -42,6 +42,8 @@ def setup_user_and_target(
     username="root",
     auth=None,
     jump_host=None,
+    channel_policy=None,
+    named_operations=None,
 ):
     if ssh_port is None:
         ssh_port = processes.start_ssh_server(
@@ -85,6 +87,8 @@ def setup_user_and_target(
                             sdk.SSHTargetAuthSshTargetPublicKeyAuth(kind="PublicKey")
                         ),
                         jump_host=jump_host,
+                        channel_policy=channel_policy,
+                        named_operations=named_operations,
                     )
                 ),
             )
@@ -1179,6 +1183,34 @@ class Test:
                 ticket_require_approval=False,
                 options=ssh_target.options,
             ))
+
+        ssh_client = processes.start_ssh_client(
+            f"{user.username}:{ssh_target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            *common_args,
+            "echo", "123",
+            password="123",
+        )
+
+        stdout, _ = ssh_client.communicate(timeout=timeout)
+        assert b"123\n" == stdout
+
+    # https://github.com/warp-tech/warpgate/issues/2955
+    def test_target_offering_only_nist_ecdh_kex(
+        self,
+        processes: ProcessManager,
+        timeout,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        user, ssh_target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey,
+            extra_config=(
+                "KexAlgorithms "
+                "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521"
+            ),
+        )
 
         ssh_client = processes.start_ssh_client(
             f"{user.username}:{ssh_target.name}@localhost",

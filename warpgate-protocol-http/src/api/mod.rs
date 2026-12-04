@@ -1,6 +1,8 @@
 use poem_openapi::OpenApi;
 
+pub mod agent;
 mod api_tokens;
+mod appearance_marks;
 pub mod auth;
 mod auth_scheme;
 pub(crate) mod common;
@@ -14,6 +16,7 @@ pub mod sso_provider_list;
 pub mod targets_list;
 pub mod ticket_request_targets;
 pub mod ticket_requests;
+mod ui_language;
 mod web_clients;
 mod web_desktop;
 mod web_ssh;
@@ -32,5 +35,8 @@ pub fn get() -> impl OpenApi {
         ticket_request_targets::Api,
         web_ssh::Api,
         web_desktop::Api,
+        agent::Api,
+        appearance_marks::Api,
+        ui_language::Api,
     )
 }

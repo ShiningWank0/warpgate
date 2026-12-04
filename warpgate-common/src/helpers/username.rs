@@ -1,5 +1,6 @@
 pub fn username_eq_ci(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    // Case- and normalisation-insensitive (NFC vs NFD)
+    crate::fork_names::same_login_name(a, b)
 }
 
 #[cfg(test)]

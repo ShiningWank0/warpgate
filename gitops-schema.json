@@ -63,6 +63,25 @@
       },
       "type": "object"
     },
+    "KubernetesImpersonation": {
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Client-supplied impersonation headers are dropped",
+          "type": "string"
+        },
+        {
+          "const": "allow_all",
+          "description": "Client-supplied impersonation headers are forwarded as-is",
+          "type": "string"
+        },
+        {
+          "const": "warpgate_username",
+          "description": "`Impersonate-User` is set to the Warpgate username; client-supplied\nimpersonation headers are dropped",
+          "type": "string"
+        }
+      ]
+    },
     "KubernetesTargetAuth": {
       "oneOf": [
         {
@@ -325,6 +344,68 @@
         }
       ]
     },
+    "SshChannelPolicy": {
+      "description": "An allow-list of SSH channel and request kinds. A field left out of a\npolicy that is present counts as `false`, so writing `{exec: true}` means\n\"exec only\". Leaving the whole policy out allows everything.",
+      "properties": {
+        "agent_forwarding": {
+          "default": false,
+          "description": "Agent forwarding (`auth-agent-req@openssh.com`)",
+          "type": "boolean"
+        },
+        "exec": {
+          "default": false,
+          "description": "Command execution (`exec` request)",
+          "type": "boolean"
+        },
+        "local_port_forwarding": {
+          "default": false,
+          "description": "`direct-tcpip` channels (`ssh -L`, `ssh -W`, `ssh -D`)",
+          "type": "boolean"
+        },
+        "local_socket_forwarding": {
+          "default": false,
+          "description": "`direct-streamlocal@openssh.com` channels (local UNIX socket forwarding)",
+          "type": "boolean"
+        },
+        "other_subsystems": {
+          "default": false,
+          "description": "Any subsystem other than `sftp`",
+          "type": "boolean"
+        },
+        "pty": {
+          "default": false,
+          "description": "Terminal allocation (`pty-req`)",
+          "type": "boolean"
+        },
+        "remote_port_forwarding": {
+          "default": false,
+          "description": "`tcpip-forward` requests and the `forwarded-tcpip` channels they\nproduce (`ssh -R`)",
+          "type": "boolean"
+        },
+        "remote_socket_forwarding": {
+          "default": false,
+          "description": "`streamlocal-forward@openssh.com` requests and the channels they\nproduce (remote UNIX socket forwarding)",
+          "type": "boolean"
+        },
+        "sftp": {
+          "default": false,
+          "description": "The `sftp` subsystem",
+          "type": "boolean"
+        },
+        "shell": {
+          "default": false,
+          "description": "Interactive shell (`shell` request)",
+          "type": "boolean"
+        },
+        "x11_forwarding": {
+          "default": false,
+          "description": "X11 forwarding (`x11-req` and `x11` channels)",
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false
+    },
     "SshClientKeySpec": {
       "description": "A key Warpgate authenticates to SSH targets with. `metadata.name` is its label.",
       "properties": {
@@ -362,6 +443,28 @@
         "spec"
       ],
       "type": "object"
+    },
+    "SshNamedOperations": {
+      "description": "Named operations for a target: the catalog text and the change operations\nthat may run. Read operations in the catalog may always run.",
+      "properties": {
+        "allow_change": {
+          "default": [],
+          "description": "Names of change operations that may run. Empty by default",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "catalog": {
+          "description": "The catalog, in the format of docs/named-operations.md",
+          "type": "string"
+        }
+      },
+      "required": [
+        "catalog"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
     },
     "SshTargetCertificateAuth": {
       "properties": {
@@ -503,6 +606,10 @@
         "cluster_url": {
           "default": "",
           "type": "string"
+        },
+        "impersonation": {
+          "$ref": "#/$defs/KubernetesImpersonation",
+          "default": "off"
         },
         "tls": {
           "$ref": "#/$defs/Tls",
@@ -774,6 +881,23 @@
             "kind": "publickey"
           }
         },
+        "channel_policy": {
+          "$ref": "#/$defs/SshChannelPolicy",
+          "default": {
+            "agent_forwarding": true,
+            "exec": true,
+            "local_port_forwarding": true,
+            "local_socket_forwarding": true,
+            "other_subsystems": true,
+            "pty": true,
+            "remote_port_forwarding": true,
+            "remote_socket_forwarding": true,
+            "sftp": true,
+            "shell": true,
+            "x11_forwarding": true
+          },
+          "description": "Which SSH channels and requests users may open through this target.\nAbsent means unrestricted, as before the policy existed"
+        },
         "host": {
           "type": "string"
         },
@@ -783,6 +907,18 @@
             "string",
             "null"
           ]
+        },
+        "named_operations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshNamedOperations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When set, every exec request must be an operation from this catalog\n(docs/named-operations.md). Requires an exec-only channel policy;\notherwise every exec request is refused"
         },
         "port": {
           "default": 22,
@@ -857,6 +993,11 @@
         },
         "ticket_requests_disabled": {
           "default": false,
+          "type": "boolean"
+        },
+        "ticket_requests_role_holders_only": {
+          "default": false,
+          "description": "Only users holding one of `roles` may see or request the target",
           "type": "boolean"
         },
         "ticket_require_approval": {

@@ -7,9 +7,17 @@ macro_rules! with_every_entity {
     ($callback:ident) => {
         $callback![
             AdminRole,
+            AgentCredential,
+            AgentReport,
+            AppearanceMark,
             ApiToken,
             CertificateCredential,
             CertificateRevocation,
+            DiscordComment,
+            DiscordCursor,
+            DiscordOutbox,
+            DiscordPost,
+            DiscordUserLink,
             FailedLoginAttempt,
             HttpSession,
             IpBlock,
@@ -41,6 +49,7 @@ macro_rules! with_every_entity {
             UserLockout,
             UserRoleAssignment,
             UserSession,
+            UserUiLanguage,
         ];
     };
 }

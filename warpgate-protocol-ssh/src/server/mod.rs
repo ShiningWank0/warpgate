@@ -1,7 +1,9 @@
+mod channel_policy;
 mod channel_registry;
 mod channel_writer;
 pub(crate) mod client_closer;
 mod event_intake;
+mod named_running;
 mod russh_handler;
 mod service_output;
 mod session;

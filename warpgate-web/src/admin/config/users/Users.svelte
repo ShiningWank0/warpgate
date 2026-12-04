@@ -5,7 +5,9 @@
         DropdownMenu,
         DropdownToggle,
     } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
     import { api, type LdapServerResponse, type User } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import { adminPermissions } from 'admin/lib/store'
     import ItemList, {
         type LoadOptions,
@@ -84,12 +86,19 @@
         {#snippet item(user)}
             <a
                 class="list-group-item list-group-item-action"
-                href="/manage/users/{user.id}"
+                href={user.isAgent
+                    ? `/manage/agents/${user.id}`
+                    : `/manage/users/${user.id}`}
                 use:link
+                use:adminRegion={['user', user.id]}
             >
                 <div>
                     <strong class="me-auto">
-                        {user.username}
+                        <AdminName
+                            kind="user"
+                            id={user.id}
+                            name={user.username}
+                        />
                     </strong>
                     {#if user.description}
                         <small class="d-block text-muted"
@@ -97,6 +106,11 @@
                         >
                     {/if}
                 </div>
+                {#if user.isAgent}
+                    <span class="badge bg-warning text-dark ms-auto">
+                        Agent
+                    </span>
+                {/if}
                 {#if user.ldapServerId}
                     <span class="badge bg-info ms-auto"> LDAP </span>
                 {/if}

@@ -1,6 +1,9 @@
 #![feature(gethostname)]
 
-pub mod analytics;
+pub mod admin_permissions;
+pub mod agent_reports;
+pub mod agents;
+pub mod appearance_marks;
 pub mod approvals;
 pub mod auth;
 mod auth_state_store;
@@ -11,6 +14,7 @@ mod credential_encryption;
 mod data;
 pub mod db;
 mod db_auth;
+pub mod fork_user_names;
 pub(crate) mod helpers;
 mod listener_status;
 pub mod logging;
@@ -24,6 +28,7 @@ mod services;
 mod state;
 pub mod ticket_notifications;
 pub mod ticket_requests;
+pub mod ui_language;
 pub mod user_sessions;
 pub use auth_state_store::*;
 pub use config_providers::*;

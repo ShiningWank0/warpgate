@@ -1,6 +1,6 @@
 <script lang="ts">
     import { faGithub } from '@fortawesome/free-brands-svg-icons'
-    import { faBriefcase, faNavicon } from '@fortawesome/free-solid-svg-icons'
+    import { faNavicon } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Button } from '@sveltestrap/sveltestrap'
     import AuthBar from 'common/AuthBar.svelte'
     import Brand from 'common/Brand.svelte'
@@ -10,6 +10,7 @@
     import Sidebar from 'common/Sidebar.svelte'
     import { sidebar } from 'common/sidebarState.svelte'
     import ThemeSwitcher from 'common/ThemeSwitcher.svelte'
+    import LanguageSwitcher from 'fork-i18n/LanguageSwitcher.svelte'
     import { SyncStatus } from 'gateway/lib/api'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { get } from 'svelte/store'
@@ -21,20 +22,7 @@
     } from 'svelte-spa-router'
     import active from 'svelte-spa-router/active'
     import { wrap } from 'svelte-spa-router/wrap'
-    import AnalyticsConsentModal from './AnalyticsConsentModal.svelte'
     import { ADMIN_PERMISSIONS } from './lib/store'
-
-    let showAnalyticsModal = $state(false)
-    $effect(() => {
-        if (
-            ($serverInfo?.shouldPromptAnalytics ?? false) &&
-            $serverInfo?.adminPermissions?.configEdit
-        ) {
-            setTimeout(() => {
-                showAnalyticsModal = true
-            }, 1000)
-        }
-    })
 
     async function init() {
         await reloadServerInfo()
@@ -198,36 +186,26 @@
             </div>
         </main>
 
-        <footer class="d-flex mt-5 gap-3">
+        <footer class="d-flex flex-wrap mt-5 gap-3">
             <div>
                 {$serverInfo?.version}
             </div>
             &middot;
             <div class="d-flex align-items-center gap-2">
                 <Fa icon={faGithub} class="text-muted" />
-                <a target="_blank" href="https://github.com/warp-tech/warpgate">
-                    GitHub
-                </a>
-            </div>
-            &middot;
-            <div class="d-flex align-items-center gap-2">
-                <Fa icon={faBriefcase} class="text-muted" />
                 <a
                     target="_blank"
-                    href="https://warpgate.null.page/for-business/?utm_source=app&utm_content=footer"
+                    href="https://github.com/ShiningWank0/warpgate"
                 >
-                    Professional support
+                    GitHub
                 </a>
             </div>
             <div class="me-auto"></div>
             <ThemeSwitcher />
+            <LanguageSwitcher />
         </footer>
     </div>
 </Loadable>
-
-{#if showAnalyticsModal}
-    <AnalyticsConsentModal bind:isOpen={showAnalyticsModal} />
-{/if}
 
 <style lang="scss">
     @media (max-width: 767px) {

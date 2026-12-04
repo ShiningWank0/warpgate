@@ -3,11 +3,12 @@ use std::fmt::Debug;
 use bytes::Bytes;
 use russh::keys::PublicKey;
 use russh::server::{Auth, ChannelOpenHandle, Handle, Msg, Session};
-use russh::{Channel, ChannelId, Pty, Sig};
+use russh::{Channel, ChannelId, ChannelOpenFailure, Pty, Sig};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tracing::*;
 use warpgate_common::Secret;
+use warpgate_common::ssh_channel_policy::{SshChannelKind, classify_subsystem};
 
 use crate::common::{PtyRequest, ServerChannelId};
 use crate::{DirectTCPIPParams, X11Request};
@@ -36,7 +37,7 @@ pub enum ServerHandlerEvent {
     Authenticated(HandleWrapper),
     ChannelOpenSession(ServerChannelId, ChannelOpenHandleWrapper),
     SubsystemRequest(ServerChannelId, String, oneshot::Sender<bool>),
-    PtyRequest(ServerChannelId, PtyRequest, oneshot::Sender<()>),
+    PtyRequest(ServerChannelId, PtyRequest, oneshot::Sender<bool>),
     ShellRequest(ServerChannelId, oneshot::Sender<bool>),
     AuthPublicKey(Secret<String>, PublicKey, oneshot::Sender<Auth>),
     AuthPublicKeyOffer(Secret<String>, PublicKey, oneshot::Sender<Auth>),
@@ -52,7 +53,7 @@ pub enum ServerHandlerEvent {
     ChannelOpenDirectTcpIp(ServerChannelId, DirectTCPIPParams, ChannelOpenHandleWrapper),
     ChannelOpenDirectStreamlocal(ServerChannelId, String, ChannelOpenHandleWrapper),
     EnvRequest(ServerChannelId, String, String, oneshot::Sender<()>),
-    X11Request(ServerChannelId, X11Request, oneshot::Sender<()>),
+    X11Request(ServerChannelId, X11Request, oneshot::Sender<bool>),
     TcpIpForward(String, u32, oneshot::Sender<bool>),
     CancelTcpIpForward(String, u32, oneshot::Sender<bool>),
     StreamlocalForward(String, oneshot::Sender<bool>),
@@ -96,6 +97,100 @@ impl ServerHandlerEvent {
             | Self::StreamlocalForward(..)
             | Self::CancelStreamlocalForward(..)
             | Self::Disconnect => None,
+        }
+    }
+}
+
+impl ServerHandlerEvent {
+    /// The channel policy kind this event asks the target for, if the policy
+    /// governs it.
+    ///
+    /// A total match for the same reason as [`Self::existing_channel`]: a new
+    /// variant must decide whether the policy governs it. Requests russh
+    /// does not hand to the handler (unknown channel types and requests) are
+    /// refused by russh itself and never reach the target.
+    pub(crate) fn policy_kind(&self) -> Option<SshChannelKind> {
+        match self {
+            Self::SubsystemRequest(_, name, _) => Some(classify_subsystem(name)),
+            Self::PtyRequest(..) => Some(SshChannelKind::Pty),
+            Self::ShellRequest(..) => Some(SshChannelKind::Shell),
+            Self::ExecRequest(..) => Some(SshChannelKind::Exec),
+            Self::ChannelOpenDirectTcpIp(..) => Some(SshChannelKind::LocalPortForward),
+            Self::ChannelOpenDirectStreamlocal(..) => Some(SshChannelKind::LocalSocketForward),
+            Self::X11Request(..) => Some(SshChannelKind::X11Forward),
+            Self::TcpIpForward(..) | Self::CancelTcpIpForward(..) => {
+                Some(SshChannelKind::RemotePortForward)
+            }
+            Self::StreamlocalForward(..) | Self::CancelStreamlocalForward(..) => {
+                Some(SshChannelKind::RemoteSocketForward)
+            }
+            Self::AgentForward(..) => Some(SshChannelKind::AgentForward),
+            // A session channel is only a container; what runs in it is
+            // decided by the requests above
+            Self::ChannelOpenSession(..)
+            | Self::Authenticated(_)
+            | Self::AuthPublicKey(..)
+            | Self::AuthPublicKeyOffer(..)
+            | Self::AuthPassword(..)
+            | Self::AuthKeyboardInteractive(..)
+            | Self::Data(..)
+            | Self::ExtendedData(..)
+            | Self::ChannelClose(..)
+            | Self::ChannelEof(..)
+            | Self::WindowChangeRequest(..)
+            | Self::Signal(..)
+            | Self::EnvRequest(..)
+            | Self::Disconnect => None,
+        }
+    }
+
+    /// The command of an exec request, for the audit trail of a refusal
+    pub(crate) fn exec_command(&self) -> Option<String> {
+        match self {
+            Self::ExecRequest(_, data, _) => Some(String::from_utf8_lossy(data).into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Answer the client with a normal SSH failure: a channel failure,
+    /// a request failure or a refused channel open
+    pub(crate) async fn refuse(self) {
+        match self {
+            Self::SubsystemRequest(_, _, reply)
+            | Self::PtyRequest(_, _, reply)
+            | Self::ShellRequest(_, reply)
+            | Self::ExecRequest(_, _, reply)
+            | Self::X11Request(_, _, reply)
+            | Self::TcpIpForward(_, _, reply)
+            | Self::CancelTcpIpForward(_, _, reply)
+            | Self::StreamlocalForward(_, reply)
+            | Self::CancelStreamlocalForward(_, reply)
+            | Self::AgentForward(_, reply) => {
+                let _ = reply.send(false);
+            }
+            Self::ChannelOpenDirectTcpIp(_, _, open)
+            | Self::ChannelOpenDirectStreamlocal(_, _, open)
+            | Self::ChannelOpenSession(_, open) => {
+                open.0
+                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+            }
+            Self::AuthPublicKey(_, _, reply)
+            | Self::AuthPublicKeyOffer(_, _, reply)
+            | Self::AuthPassword(_, _, reply)
+            | Self::AuthKeyboardInteractive(_, _, reply) => {
+                let _ = reply.send(Auth::reject());
+            }
+            // Nothing to refuse; dropping the reply only releases the handler
+            Self::Authenticated(_)
+            | Self::Data(..)
+            | Self::ExtendedData(..)
+            | Self::ChannelClose(..)
+            | Self::ChannelEof(..)
+            | Self::WindowChangeRequest(..)
+            | Self::Signal(..)
+            | Self::EnvRequest(..)
+            | Self::Disconnect => {}
         }
     }
 }
@@ -203,8 +298,13 @@ impl russh::server::Handler for ServerHandler {
             tx,
         ))?;
 
-        let _ = rx.await;
-        session.channel_success(channel)?;
+        // A dropped reply is a session that ended mid-request, not a refusal;
+        // only an explicit `false` from the channel policy fails the request
+        if rx.await.unwrap_or(true) {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 
@@ -496,7 +596,7 @@ impl russh::server::Handler for ServerHandler {
         x11_auth_protocol: &str,
         x11_auth_cookie: &str,
         x11_screen_number: u32,
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
         let x11_auth_protocol = x11_auth_protocol.to_string();
         let x11_auth_cookie = x11_auth_cookie.to_string();
@@ -511,7 +611,10 @@ impl russh::server::Handler for ServerHandler {
             },
             tx,
         ))?;
-        let _ = rx.await;
+        // Allowed requests keep their previous behaviour of no reply here
+        if rx.await == Ok(false) {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 
@@ -619,5 +722,143 @@ impl Drop for ServerHandler {
 impl Debug for ServerHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ServerHandler")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use russh::ChannelId;
+    use russh::keys::ssh_encoding::Decode;
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    #[allow(clippy::unwrap_used)]
+    fn channel() -> ServerChannelId {
+        // russh's ChannelId has no public constructor
+        ServerChannelId(ChannelId::decode(&mut &[0, 0, 0, 7][..]).unwrap())
+    }
+
+    fn pty() -> PtyRequest {
+        PtyRequest {
+            term: "xterm".into(),
+            col_width: 80,
+            row_height: 24,
+            pix_width: 0,
+            pix_height: 0,
+            modes: vec![],
+        }
+    }
+
+    fn x11() -> X11Request {
+        X11Request {
+            single_conection: false,
+            x11_auth_protocol: "MIT-MAGIC-COOKIE-1".into(),
+            x11_auth_cookie: "00".into(),
+            x11_screen_number: 0,
+        }
+    }
+
+    /// Every request event the policy governs, with the kind it needs and
+    /// the receiver of its reply
+    fn governed() -> Vec<(ServerHandlerEvent, SshChannelKind, oneshot::Receiver<bool>)> {
+        let mut events = vec![];
+        let mut add = |make: &dyn Fn(oneshot::Sender<bool>) -> ServerHandlerEvent,
+                       kind: SshChannelKind| {
+            let (tx, rx) = oneshot::channel();
+            events.push((make(tx), kind, rx));
+        };
+        add(
+            &|tx| ServerHandlerEvent::ShellRequest(channel(), tx),
+            SshChannelKind::Shell,
+        );
+        add(
+            &|tx| ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"id"), tx),
+            SshChannelKind::Exec,
+        );
+        add(
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "sftp".into(), tx),
+            SshChannelKind::Sftp,
+        );
+        add(
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "netconf".into(), tx),
+            SshChannelKind::OtherSubsystem,
+        );
+        add(
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "SFTP".into(), tx),
+            SshChannelKind::Unclassified,
+        );
+        add(
+            &|tx| ServerHandlerEvent::PtyRequest(channel(), pty(), tx),
+            SshChannelKind::Pty,
+        );
+        add(
+            &|tx| ServerHandlerEvent::X11Request(channel(), x11(), tx),
+            SshChannelKind::X11Forward,
+        );
+        add(
+            &|tx| ServerHandlerEvent::TcpIpForward("0.0.0.0".into(), 8080, tx),
+            SshChannelKind::RemotePortForward,
+        );
+        add(
+            &|tx| ServerHandlerEvent::CancelTcpIpForward("0.0.0.0".into(), 8080, tx),
+            SshChannelKind::RemotePortForward,
+        );
+        add(
+            &|tx| ServerHandlerEvent::StreamlocalForward("/tmp/s".into(), tx),
+            SshChannelKind::RemoteSocketForward,
+        );
+        add(
+            &|tx| ServerHandlerEvent::CancelStreamlocalForward("/tmp/s".into(), tx),
+            SshChannelKind::RemoteSocketForward,
+        );
+        add(
+            &|tx| ServerHandlerEvent::AgentForward(channel(), tx),
+            SshChannelKind::AgentForward,
+        );
+        events
+    }
+
+    #[test]
+    fn each_request_maps_to_its_policy_kind() {
+        for (event, kind, _) in governed() {
+            assert_eq!(event.policy_kind(), Some(kind), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_gets_a_failure_reply() {
+        for (event, _, rx) in governed() {
+            let name = format!("{event:?}");
+            event.refuse().await;
+            assert_eq!(rx.await, Ok(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn channel_data_and_housekeeping_are_not_governed() {
+        let (tx, _rx) = oneshot::channel();
+        assert_eq!(
+            ServerHandlerEvent::Data(channel(), Bytes::new(), tx).policy_kind(),
+            None
+        );
+        let (tx, _rx) = oneshot::channel();
+        assert_eq!(
+            ServerHandlerEvent::EnvRequest(channel(), "LANG".into(), "C".into(), tx).policy_kind(),
+            None
+        );
+        let (tx, _rx) = oneshot::channel();
+        assert_eq!(
+            ServerHandlerEvent::WindowChangeRequest(channel(), pty(), tx).policy_kind(),
+            None
+        );
+        assert_eq!(ServerHandlerEvent::Disconnect.policy_kind(), None);
+    }
+
+    #[test]
+    fn exec_command_is_kept_for_the_audit_trail() {
+        let (tx, _rx) = oneshot::channel();
+        let event = ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"uptime"), tx);
+        assert_eq!(event.exec_command().as_deref(), Some("uptime"));
     }
 }

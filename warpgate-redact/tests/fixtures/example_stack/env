@@ -1,0 +1,6 @@
+# Example application settings
+DOMAIN=example.invalid
+ACME_EMAIL=admin@example.invalid
+TZ=UTC
+SERVER_SECRET='s3cr3t-value-0123456789'
+PUID=1000

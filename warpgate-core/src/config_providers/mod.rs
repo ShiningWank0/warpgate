@@ -7,7 +7,7 @@ use warpgate_common::{TargetId, UserId};
 mod db;
 mod sso_user;
 
-pub use db::DatabaseConfigProvider;
+pub use db::{DatabaseConfigProvider, holds_role_for_target};
 use enum_dispatch::enum_dispatch;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 pub use sso_user::resolve_and_map_sso_user;
@@ -491,6 +491,7 @@ mod tests {
             group_id: None,
             ticket_max_duration_seconds: None,
             ticket_requests_disabled: false,
+            ticket_requests_role_holders_only: false,
             ticket_require_approval: false,
             require_approval: false,
             ticket_max_uses: None,
@@ -568,6 +569,7 @@ mod tests {
             group_id: Set(None),
             ticket_max_duration_seconds: Set(None),
             ticket_requests_disabled: Set(false),
+            ticket_requests_role_holders_only: Set(false),
             ticket_require_approval: Set(false),
             ticket_max_uses: Set(None),
             require_approval: Set(require_approval),

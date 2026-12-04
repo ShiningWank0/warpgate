@@ -1,0 +1,48 @@
+name: UI translation
+
+# The web UI's Japanese texts (warpgate-web/src/fork-i18n): tests of the
+# build-time translation pass, and a report of texts without a translation.
+# A missing translation is a warning (the page shows English); a translation
+# whose {0}, {1}... do not fit its English text fails.
+
+on:
+  pull_request:
+    paths:
+      - "warpgate-web/**"
+      - ".github/workflows/fork-i18n.yml"
+  push:
+    branches: [main]
+    paths:
+      - "warpgate-web/**"
+      - ".github/workflows/fork-i18n.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Tests and translation report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: warpgate-web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # The API clients are not needed here, so skip the generator (it needs Java)
+      - run: npm ci --ignore-scripts
+
+      - run: node --test fork-i18n/test.js
+
+      - run: node fork-i18n/check.js

@@ -986,6 +986,7 @@ pub(crate) async fn seed_ticket(
         group_id: Set(None),
         ticket_max_duration_seconds: Set(None),
         ticket_requests_disabled: Set(false),
+        ticket_requests_role_holders_only: Set(false),
         ticket_require_approval: Set(false),
         ticket_max_uses: Set(None),
         require_approval: Set(true),
@@ -1265,7 +1266,7 @@ async fn session_teardown_gives_held_uses_back() {
 /// as never-interested for the whole process, so a thread-local subscriber
 /// set afterwards sees nothing whenever another test thread got there
 /// first — which passes alone and fails in the suite.
-fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>>> {
+pub(crate) fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>>> {
     use tracing_subscriber::layer::SubscriberExt;
 
     use crate::logging::layer::ValuesLogLayer;
@@ -1406,7 +1407,7 @@ mod delivery {
         let secret_backends = Arc::new(crate::SecretBackendRegistry::new(db.clone()));
         Services {
             db: db.clone(),
-            recordings: Arc::new(SessionRecordings::new(db.clone(), &params)),
+            recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
             config: Arc::new(Mutex::new(WarpgateConfig {
                 store: WarpgateConfigStore::default(),
             })),
@@ -1443,6 +1444,7 @@ mod delivery {
             rate_limit_bytes_per_second: None,
             ldap_server_id: None,
             allowed_ip_ranges: None,
+            is_agent: false,
         }
     }
 
@@ -1756,6 +1758,7 @@ mod polled_gate {
             group_id: None,
             ticket_max_duration_seconds: None,
             ticket_requests_disabled: false,
+            ticket_requests_role_holders_only: false,
             ticket_require_approval: false,
             require_approval: true,
             ticket_max_uses: None,

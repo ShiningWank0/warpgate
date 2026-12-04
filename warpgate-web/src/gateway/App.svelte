@@ -9,6 +9,7 @@
     import Loadable from 'common/Loadable.svelte'
     import RequestsButton from 'common/RequestsButton.svelte'
     import ThemeSwitcher from 'common/ThemeSwitcher.svelte'
+    import LanguageSwitcher from 'fork-i18n/LanguageSwitcher.svelte'
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
@@ -83,6 +84,13 @@
         '/profile/credentials': wrap({
             asyncComponent: () => import('./ProfileCredentials.svelte'),
             conditions: [requireLogin],
+        }),
+        '/authorize-terminal': wrap({
+            asyncComponent: () => import('./AuthorizeTerminal.svelte'),
+            conditions: [requireLogin],
+            userData: {
+                doNotShowAuthRequests: true,
+            },
         }),
         '/ticket-requests': wrap({
             asyncComponent: () => import('./TicketRequests.svelte'),
@@ -200,6 +208,7 @@
                     <div class="me-auto"></div>
                 {/if}
                 <ThemeSwitcher />
+                <LanguageSwitcher />
             </footer>
         {/if}
     </Loadable>

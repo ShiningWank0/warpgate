@@ -1,9 +1,14 @@
 use poem_openapi::OpenApi;
 
 mod admin_roles;
+mod agent_reports;
+mod agents;
+mod appearance_marks;
 mod certificate_credentials;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
+mod discord;
+mod fork_name_checks;
 mod gitops;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
@@ -64,6 +69,7 @@ pub fn get() -> impl OpenApi {
             (targets::ListApi, targets::DetailApi, targets::RolesApi),
             (target_groups::ListApi, target_groups::DetailApi),
             (users::ListApi, users::DetailApi, users::RolesApi),
+            (agents::Api, agent_reports::Api),
             (
                 password_credentials::ListApi,
                 password_credentials::DetailApi,
@@ -94,6 +100,7 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        (secret_backends::Api, gitops::Api),
+        (secret_backends::Api, gitops::Api, discord::Api),
+        appearance_marks::Api,
     )
 }

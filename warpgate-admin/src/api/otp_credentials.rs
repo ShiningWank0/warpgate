@@ -89,6 +89,12 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreateOtpCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
+        warpgate_core::agents::refuse_for_agent(
+            &admin.services().db,
+            *user_id,
+            "An OTP credential",
+        )
+        .await?;
 
         let db = &admin.services().db;
 

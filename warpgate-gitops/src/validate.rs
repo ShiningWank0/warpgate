@@ -71,7 +71,8 @@ pub fn check_files(
     Err(diagnostics)
 }
 
-/// Names are compared ignoring case, like MySQL's unique index on them
+/// Names are compared ignoring case, like MySQL's unique index on them, and
+/// also ignoring width and normalisation form
 fn check_names_and_references<'a>(
     documents: &[(&'a FilePath, Document, Resource)],
     diagnostics: &mut Vec<(&'a FilePath, Diagnostic)>,
@@ -82,7 +83,8 @@ fn check_names_and_references<'a>(
         let kind = ResourceKind::from(resource);
         let name = &resource.metadata().name;
         let location = doc.value_location(&name_path);
-        match names.entry((kind, name.to_lowercase())) {
+        // Names that read the same (`fork_names::fold_key`) count as duplicates
+        match names.entry((kind, warpgate_common::fork_names::fold_key(name))) {
             Entry::Vacant(entry) => {
                 entry.insert((file, location));
             }

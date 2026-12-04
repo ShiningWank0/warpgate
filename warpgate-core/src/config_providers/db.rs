@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use data_encoding::BASE64;
-use sea_orm::sea_query::{Expr, ExprTrait, Func, IntoIden, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, IntoIden, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set,
@@ -49,6 +49,41 @@ fn active_role_assignment_query() -> sea_orm::sea_query::SelectStatement {
             entities::UserRoleAssignment::Entity.into_iden(),
         ))
         .to_owned()
+}
+
+/// Whether the user holds an active role that grants the target, read through
+/// `conn` (a transaction, for example). With `lock`, the matching user and
+/// target role assignment rows are locked `FOR UPDATE` on PostgreSQL and
+/// MySQL until the transaction ends, so a concurrent revocation or removal
+/// waits for it; SQLite has no row locks, and its write transaction already
+/// excludes other writers.
+pub async fn holds_role_for_target(
+    conn: &impl sea_orm::ConnectionTrait,
+    user_id: UserId,
+    target_id: TargetId,
+    lock: bool,
+) -> Result<bool, WarpgateError> {
+    let mut query = active_role_assignment_query();
+    query
+        .and_where(
+            Expr::col((
+                entities::UserRoleAssignment::Entity,
+                entities::UserRoleAssignment::Column::UserId,
+            ))
+            .eq(user_id),
+        )
+        .and_where(
+            Expr::col((
+                entities::TargetRoleAssignment::Entity,
+                entities::TargetRoleAssignment::Column::TargetId,
+            ))
+            .eq(target_id),
+        )
+        .expr(Expr::val(1));
+    if lock {
+        query.lock(sea_orm::sea_query::LockType::Update);
+    }
+    Ok(conn.query_one(&query).await?.is_some())
 }
 
 /// SQL `EXISTS`-style check for a query built with [`Query::select`].
@@ -263,6 +298,33 @@ impl DatabaseConfigProvider {
             return Err(WarpgateError::NameTaken);
         }
 
+        // The agent- prefix marks agent accounts wherever a username appears.
+        if warpgate_common::agent_policy::is_reserved_for_agents(&preferred_username) {
+            error!(
+                "Cannot auto-create SSO user {preferred_username}: the name is reserved for agent accounts"
+            );
+            return Ok(None);
+        }
+
+        let preferred_username = match crate::fork_user_names::admit_new_username(
+            db,
+            &preferred_username,
+        )
+        .await?
+        {
+            crate::fork_user_names::NewUsername::Accepted(name) => name,
+            crate::fork_user_names::NewUsername::Refused(reason) => {
+                error!("Cannot auto-create SSO user {preferred_username:?}: {reason}");
+                return Ok(None);
+            }
+            crate::fork_user_names::NewUsername::Taken => {
+                error!(
+                    "Cannot auto-create SSO user {preferred_username:?}: another user has a name that reads the same"
+                );
+                return Err(WarpgateError::NameTaken);
+            }
+        };
+
         let default_credential_policy = match default_credential_policy {
             Some(x) => x,
             None => {
@@ -353,7 +415,10 @@ impl ConfigProvider for DatabaseConfigProvider {
         let db = &self.db;
 
         let target = entities::Target::Entity::find()
-            .filter(entities::Target::Column::Name.eq(name))
+            .filter(
+                entities::Target::Column::Name
+                    .is_in(warpgate_common::fork_names::lookup_forms(name)),
+            )
             .one(db)
             .await?;
 
@@ -410,15 +475,19 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<Box<dyn CredentialPolicy + Sync + Send>>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
+        let user_model = crate::fork_user_names::find_user(db, username).await?;
 
         let Some(user_model) = user_model else {
             error!("Selected user not found: {}", username);
             return Ok(None);
         };
+
+        // Agents have no interactive login of any kind: they reach targets only
+        // with tickets, which bypass the credential policy.
+        if user_model.is_agent {
+            warn!("Interactive login refused for agent account {}", username);
+            return Ok(None);
+        }
 
         let user = user_model.load_details(db).await?;
 
@@ -553,6 +622,10 @@ impl ConfigProvider for DatabaseConfigProvider {
             let user = cred.find_related(entities::User::Entity).one(db).await?;
 
             if let Some(user) = user {
+                if user.is_agent {
+                    warn!("SSO login refused for agent account {}", user.username);
+                    return Ok(None);
+                }
                 return Ok(Some(user.username));
             }
         }
@@ -585,15 +658,19 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<StoredCredential>, WarpgateError> {
         let db = &self.db;
 
-        let user_model = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
-            .await?;
+        let user_model = crate::fork_user_names::find_user(db, username).await?;
 
         let Some(user_model) = user_model else {
             error!("Selected user not found: {}", username);
             return Ok(None);
         };
+
+        // Defense in depth: the admin API refuses standing credentials for
+        // agents, and none would be accepted even if one existed.
+        if user_model.is_agent {
+            warn!("Credential presented for agent account {}", username);
+            return Ok(None);
+        }
 
         // Sync SSH keys from LDAP if user is linked
         if matches!(client_credential, AuthCredential::PublicKey { .. })
@@ -733,16 +810,18 @@ impl ConfigProvider for DatabaseConfigProvider {
                 ))
                 .equals((entities::Target::Entity, entities::Target::Column::Id)),
             )
+            // The user found as at login (exact name first), and the target
+            // in either normalisation form (fork_names)
             .and_where(
-                Expr::expr(Func::lower(Expr::col((
-                    entities::User::Entity,
-                    entities::User::Column::Username,
-                ))))
-                .eq(username.to_lowercase()),
+                Expr::col((entities::User::Entity, entities::User::Column::Id)).eq(
+                    crate::fork_user_names::find_user(&self.db, username)
+                        .await?
+                        .map(|user| user.id.0),
+                ),
             )
             .and_where(
                 Expr::col((entities::Target::Entity, entities::Target::Column::Name))
-                    .eq(target_name),
+                    .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
             )
             .exists(&self.db)
             .await?;
@@ -750,15 +829,16 @@ impl ConfigProvider for DatabaseConfigProvider {
         if !authorized {
             // Cold path: distinguish a missing user/target from missing role
             // grants for diagnosability.
-            if entities::User::Entity::find()
-                .filter(entities::User::Entity::username_eq_ci(username))
-                .one(&self.db)
+            if crate::fork_user_names::find_user(&self.db, username)
                 .await?
                 .is_none()
             {
                 error!("Selected user not found: {username}");
             } else if entities::Target::Entity::find()
-                .filter(entities::Target::Column::Name.eq(target_name))
+                .filter(
+                    entities::Target::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
+                )
                 .one(&self.db)
                 .await?
                 .is_none()
@@ -830,9 +910,7 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
 
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
+        let user = crate::fork_user_names::find_user(db, username)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
 
@@ -848,7 +926,10 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         for role_name in managed_role_names {
             let Some(role) = entities::Role::Entity::find()
-                .filter(entities::Role::Column::Name.eq(role_name.clone()))
+                .filter(
+                    entities::Role::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(&role_name)),
+                )
                 .one(db)
                 .await?
             else {
@@ -891,11 +972,14 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<(), WarpgateError> {
         let db = &self.db;
 
-        let user = entities::User::Entity::find()
-            .filter(entities::User::Entity::username_eq_ci(username))
-            .one(db)
+        let user = crate::fork_user_names::find_user(db, username)
             .await?
             .ok_or_else(|| WarpgateError::UserNotFound(username.into()))?;
+
+        if user.is_agent {
+            warn!("Admin role mapping skipped for agent account {username}");
+            return Ok(());
+        }
 
         let managed_admin_role_names = match managed_admin_role_names {
             Some(x) => x,
@@ -909,7 +993,10 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         for role_name in managed_admin_role_names {
             let Some(role) = entities::AdminRole::Entity::find()
-                .filter(entities::AdminRole::Column::Name.eq(role_name.clone()))
+                .filter(
+                    entities::AdminRole::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(&role_name)),
+                )
                 .one(db)
                 .await?
             else {
@@ -1026,6 +1113,13 @@ impl ConfigProvider for DatabaseConfigProvider {
                 "No user matching the API token".into(),
             ));
         };
+
+        // Agents authenticate with agent credentials only, which are scoped to
+        // the agent API. A user API token never acts for an agent.
+        if user.is_agent {
+            warn!("User API token refused for agent account {}", user.username);
+            return Ok(None);
+        }
 
         Ok(Some(ValidatedApiToken {
             id: api_token.id,

@@ -52,6 +52,31 @@ resource "restapi_object" "role_assignment" {
   ))
 }
 
+resource "restapi_object" "agent" {
+  for_each = var.agents
+
+  path                    = "/agents"
+  ignore_server_additions = true
+  data = jsonencode({
+    username          = each.key
+    description       = each.value.description
+    allowed_ip_ranges = each.value.allowed_ip_ranges
+  })
+}
+
+resource "restapi_object" "agent_role_assignment" {
+  for_each = var.agent_role_assignments
+
+  path                    = "/users/${restapi_object.agent[each.value.agent].id}/roles"
+  create_path             = "/users/${restapi_object.agent[each.value.agent].id}/roles/${each.value.role_id}"
+  object_id               = each.value.role_id
+  ignore_server_additions = true
+  data = jsonencode(merge(
+    { expires_at = each.value.expires_at },
+    each.value.expires_at == null ? { is_active = true } : {},
+  ))
+}
+
 locals {
   recordings = merge({}, [for config in var.recordings_s3[*] : {
     recordings_enable = true
@@ -98,5 +123,13 @@ output "warpgate_runtime_options" {
       session_max_age      = var.session_max_age
     }
     log = { format = "json" }
+    agents = {
+      auto_approve            = var.agents_auto_approve
+      credential_max_lifetime = var.agent_credential_max_lifetime
+      reports = {
+        retention     = var.agent_report_retention
+        max_per_agent = var.agent_report_max_per_agent
+      }
+    }
   })
 }

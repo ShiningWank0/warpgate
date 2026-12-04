@@ -9,12 +9,15 @@
         ModalFooter,
         ModalHeader,
     } from '@sveltestrap/sveltestrap'
+    import AdminName from 'admin/lib/AdminName.svelte'
+    import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
     import {
         api,
         type Role,
         type Target,
         type TargetGroup,
     } from 'admin/lib/api'
+    import { adminRegion } from 'admin/lib/appearanceMarks'
     import HelpText from 'admin/lib/HelpText.svelte'
     import { variantLabel } from 'admin/lib/jsonSchema'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
@@ -41,6 +44,7 @@
     import { replace } from 'svelte-spa-router'
     import TlsConfiguration from '../../TlsConfiguration.svelte'
     import HttpHeadersEditor from './http/HeadersEditor.svelte'
+    import TargetKubernetesOptions from './kubernetes/Options.svelte'
     import ProtocolDocs from './ProtocolDocs.svelte'
     import TargetRdpOptions from './rdp/Options.svelte'
     import TargetSshOptions from './ssh/Options.svelte'
@@ -201,9 +205,18 @@
                     </ModalFooter>
                 </Modal>
 
-                <div class="page-summary-bar">
+                <div
+                    class="page-summary-bar"
+                    use:adminRegion={['target', target.id]}
+                >
                     <div>
-                        <h1>{target.name}</h1>
+                        <h1>
+                            <AdminName
+                                kind="target"
+                                id={target.id}
+                                name={target.name}
+                            />
+                        </h1>
                         <div class="text-muted d-flex align-items-center gap-2">
                             {#if target.options.kind === 'MySql'}
                                 MySQL target
@@ -444,77 +457,11 @@
                         {/if}
 
                         {#if target.options.kind === 'Kubernetes'}
-                            <Section title="Connection" id="connection">
-                                <FormGroup floating label="Cluster URL">
-                                    <input
-                                        class="form-control"
-                                        bind:value={target.options.clusterUrl}
-                                        placeholder="https://kubernetes.example.com:6443"
-                                    >
-                                </FormGroup>
-                                <TlsConfiguration
-                                    bind:value={target.options.tls}
-                                />
-                            </Section>
-
-                            <Section title="Authentication" id="authentication">
-                                <FormGroup floating label="Auth Type">
-                                    <select
-                                        class="form-control"
-                                        bind:value={target.options.auth.kind}
-                                    >
-                                        <option value="Certificate">
-                                            Certificate
-                                        </option>
-                                        <option value="Token">Token</option>
-                                        {#if $serverInfo?.runningOnEc2}
-                                            <option value="IamRole">
-                                                IAM Role
-                                            </option>
-                                        {/if}
-                                    </select>
-                                </FormGroup>
-
-                                {#if target.options.auth.kind === 'Certificate'}
-                                    <FormGroup
-                                        floating
-                                        label="Client Certificate"
-                                    >
-                                        <textarea
-                                            class="form-control"
-                                            style="height: 18rem;"
-                                            bind:value={target.options.auth
-                                                .certificate}
-                                            placeholder="-----BEGIN CERTIFICATE-----"
-                                        ></textarea>
-                                    </FormGroup>
-                                    <FormGroup
-                                        floating
-                                        label="Client Private Key"
-                                    >
-                                        <textarea
-                                            class="form-control"
-                                            style="height: 12rem;"
-                                            bind:value={target.options.auth
-                                                .privateKey}
-                                            placeholder="-----BEGIN RSA PRIVATE KEY-----"
-                                        ></textarea>
-                                    </FormGroup>
-                                {/if}
-
-                                {#if target.options.auth.kind === 'Token'}
-                                    <SecretRefInput
-                                        bind:value={target.options.auth.token}
-                                        inlineLabel="Bearer Token"
-                                        disabled={!$adminPermissions.targetsEdit}
-                                        intendedUsage={{
-                                            kind: 'Target',
-                                            id: target.id,
-                                            name: target.name,
-                                        }}
-                                    />
-                                {/if}
-                            </Section>
+                            <TargetKubernetesOptions
+                                id={target.id}
+                                name={target.name}
+                                bind:options={target.options}
+                            />
                         {/if}
 
                         <Section
@@ -550,7 +497,13 @@
                                                     ]}
                                                 />
                                                 <div>
-                                                    <div>{role.name}</div>
+                                                    <div>
+                                                        <AdminName
+                                                            kind="role"
+                                                            id={role.id}
+                                                            name={role.name}
+                                                        />
+                                                    </div>
                                                     {#if role.description}
                                                         <small
                                                             class="text-muted"
@@ -700,6 +653,27 @@
                                 </label>
 
                                 <label
+                                    for="ticketRequestsRoleHoldersOnly"
+                                    class="d-flex align-items-center mb-2"
+                                >
+                                    <Input
+                                        id="ticketRequestsRoleHoldersOnly"
+                                        class="mb-0 me-2"
+                                        type="switch"
+                                        on:change={() => {
+                                            target.ticketRequestsRoleHoldersOnly =
+                                                !target.ticketRequestsRoleHoldersOnly
+                                            update()
+                                        }}
+                                        checked={target.ticketRequestsRoleHoldersOnly}
+                                    />
+                                    <div>
+                                        Only users who hold a role for this
+                                        target can see it or request tickets
+                                    </div>
+                                </label>
+
+                                <label
                                     for="ticketRequireApproval"
                                     class="d-flex align-items-center mb-2"
                                 >
@@ -760,6 +734,15 @@
                         {/if}
                     </SectionedForm>
                 </fieldset>
+
+                <Section id="appearance" title="Appearance">
+                    <AppearancePicker
+                        kind="target"
+                        id={target.id}
+                        name={target.name}
+                        disabled={!$adminPermissions.targetsEdit}
+                    />
+                </Section>
             </div>
 
             {#if target}

@@ -19,7 +19,17 @@ fn ordinary_redemption_obeys_expiry_and_use_count() {
     let now: i128 = kani::any();
     let expired = matches!(expiry, Some(end) if end <= now);
 
-    match decide_redemption(issued, expiry, uses, now, None) {
+    let decision = decide_redemption(issued, expiry, uses, now, None);
+    kani::cover!(decision == Redemption::Unlimited, "an unlimited ticket is redeemed");
+    kani::cover!(
+        matches!(decision, Redemption::Spend { remaining: 0 }),
+        "the last use is spent"
+    );
+    kani::cover!(
+        decision == Redemption::Denied && !expired,
+        "a current ticket with no uses left is refused"
+    );
+    match decision {
         Redemption::Denied => {
             assert!(expired || matches!(uses, Some(n) if n <= 0));
         }
@@ -55,6 +65,11 @@ fn short_lived_redemption_requires_exactly_one_use_and_a_bounded_lifetime() {
         });
 
     let decision = decide_redemption(issued, expiry, uses, now, Some(limit));
+    kani::cover!(may_redeem, "a short-lived ticket is redeemable");
+    kani::cover!(
+        !may_redeem && uses == Some(1) && issued <= now && expiry.is_some_and(|end| now < end),
+        "a current one-use ticket is refused for living too long"
+    );
     assert_eq!(
         decision,
         if may_redeem {

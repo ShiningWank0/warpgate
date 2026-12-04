@@ -123,6 +123,8 @@ pub async fn authenticate<O: TargetOptionsVariant>(
                     Some("password"),
                 )
                 .await?;
+            // From here on, the stored name of the row that was chosen
+            let username = state_arc.lock().await.user_info().username.clone();
 
             // Password is mandatory; we don't serve an anonymous session.
             {
@@ -311,7 +313,7 @@ pub async fn start_recording(
 ) -> Option<DesktopRecorder> {
     match services
         .recordings
-        .start::<DesktopRecorder, _>(target_session_id, None, DesktopRecordingMetadata::Desktop)
+        .start::<DesktopRecorder, _>(target_session_id, DesktopRecordingMetadata::Desktop)
         .await
     {
         Ok(recorder) => recorder,

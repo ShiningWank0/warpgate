@@ -10,8 +10,8 @@ use poem_openapi::{ApiResponse, OpenApi};
 use sea_orm::prelude::Expr;
 use sea_orm::sea_query::{ExprTrait, Func};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect,
 };
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::{AdminPermission, WarpgateError};
@@ -69,9 +69,14 @@ impl Api {
             q = q.filter(UserSession::Column::Username.is_not_null());
         }
         if let Some(username_filter) = username.as_ref() {
+            // Also as spelled: SQLite's lower() folds ASCII letters only
             q = q.filter(
-                Expr::expr(Func::lower(Expr::col(UserSession::Column::Username)))
-                    .eq(username_filter.to_lowercase()),
+                Condition::any()
+                    .add(
+                        Expr::expr(Func::lower(Expr::col(UserSession::Column::Username)))
+                            .eq(username_filter.to_lowercase()),
+                    )
+                    .add(UserSession::Column::Username.eq(username_filter.as_str())),
             );
         }
 

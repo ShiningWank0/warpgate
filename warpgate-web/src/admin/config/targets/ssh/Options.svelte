@@ -1,9 +1,10 @@
 <script lang="ts">
     import { faExternalLink } from '@fortawesome/free-solid-svg-icons'
-    import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
+    import { Alert, Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
         api,
         type SSHClientKey,
+        type SshChannelPolicy,
         type Target,
         type TargetOptionsTargetSSHOptions,
     } from 'admin/lib/api'
@@ -91,6 +92,82 @@
             clientKeySelectValue = keyId ?? ''
         })
     })
+
+    // Same order and wording as the server's SshChannelPolicy
+    const channelKinds: { key: keyof SshChannelPolicy; label: string }[] = [
+        { key: 'exec', label: 'Command execution (exec)' },
+        { key: 'shell', label: 'Interactive shell' },
+        { key: 'pty', label: 'Terminal (PTY) allocation' },
+        { key: 'sftp', label: 'SFTP subsystem' },
+        { key: 'otherSubsystems', label: 'Other subsystems' },
+        {
+            key: 'localPortForwarding',
+            label: 'Local port forwarding (ssh -L, -W, -D)',
+        },
+        {
+            key: 'remotePortForwarding',
+            label: 'Remote port forwarding (ssh -R)',
+        },
+        {
+            key: 'localSocketForwarding',
+            label: 'Local UNIX socket forwarding',
+        },
+        {
+            key: 'remoteSocketForwarding',
+            label: 'Remote UNIX socket forwarding',
+        },
+        { key: 'x11Forwarding', label: 'X11 forwarding' },
+        { key: 'agentForwarding', label: 'Agent forwarding' },
+    ]
+
+    function policyWith(value: (key: keyof SshChannelPolicy) => boolean) {
+        return Object.fromEntries(
+            channelKinds.map(({ key }) => [key, value(key)]),
+        ) as unknown as SshChannelPolicy
+    }
+
+    // A target saved before the policy existed has none, which the server
+    // reads as "everything allowed"
+    $effect(() => {
+        if (!options.channelPolicy) {
+            options.channelPolicy = policyWith(() => true)
+        }
+    })
+
+    function applyPreset(preset: 'execOnly' | 'unrestricted') {
+        options.channelPolicy = policyWith(key =>
+            preset === 'unrestricted' ? true : key === 'exec',
+        )
+    }
+
+    let unrestricted = $derived(
+        channelKinds.every(({ key }) => options.channelPolicy?.[key] ?? true),
+    )
+
+    let execOnly = $derived(
+        channelKinds.every(
+            ({ key }) =>
+                (options.channelPolicy?.[key] ?? true) === (key === 'exec'),
+        ),
+    )
+
+    function setNamedOperations(enabled: boolean) {
+        options.namedOperations = enabled
+            ? { catalog: '', allowChange: [] }
+            : undefined
+    }
+
+    function onNamedOperationsSwitch(event: Event) {
+        setNamedOperations((event.target as HTMLInputElement).checked)
+    }
+
+    function setAllowChange(text: string) {
+        if (options.namedOperations) {
+            options.namedOperations.allowChange = text
+                .split(/[\s,]+/)
+                .filter(name => name.length > 0)
+        }
+    }
 </script>
 
 <Section title="Connection" id="connection">
@@ -236,4 +313,91 @@
             bind:checked={options.allowInsecureAlgos}
         />
     </div>
+</Section>
+
+<Section title="Allowed channels" id="channel-policy">
+    <OnboardingHint>
+        What users may open through this target. The gateway refuses anything
+        switched off here before it reaches the target, and logs the refusal.
+        Commands inside an allowed shell or exec are for the target to restrict.
+    </OnboardingHint>
+
+    <div class="d-flex gap-2 mb-3">
+        <Button
+            color="secondary"
+            outline
+            disabled={!$adminPermissions.targetsEdit}
+            on:click={() => applyPreset('execOnly')}
+        >
+            Exec only, no forwarding
+        </Button>
+        <Button
+            color="secondary"
+            outline
+            disabled={!$adminPermissions.targetsEdit}
+            on:click={() => applyPreset('unrestricted')}
+        >
+            Allow everything
+        </Button>
+    </div>
+
+    {#if options.channelPolicy}
+        {#each channelKinds as kind (kind.key)}
+            <Input
+                class="mb-2"
+                type="switch"
+                label={kind.label}
+                disabled={!$adminPermissions.targetsEdit}
+                bind:checked={options.channelPolicy[kind.key]}
+            />
+        {/each}
+        {#if !unrestricted}
+            <Alert color="info" class="mt-3 mb-0">
+                Restricted: request types Warpgate cannot classify are refused
+                too. Web SSH and the target selection menu need an interactive
+                shell and a terminal.
+            </Alert>
+        {/if}
+    {/if}
+</Section>
+
+<Section title="Named operations" id="named-operations">
+    <OnboardingHint>
+        For agents: every exec request must be an operation from the catalog,
+        with typed arguments. See docs/named-operations.md.
+    </OnboardingHint>
+
+    <Input
+        class="mb-3"
+        type="switch"
+        label="Only allow operations from a catalog"
+        disabled={!$adminPermissions.targetsEdit}
+        checked={!!options.namedOperations}
+        on:change={onNamedOperationsSwitch}
+    />
+
+    {#if options.namedOperations}
+        {#if !execOnly}
+            <Alert color="danger">
+                Named operations need the "Exec only, no forwarding" channel
+                policy. Until it is set, every exec request is refused.
+            </Alert>
+        {/if}
+        <FormGroup floating label="Catalog">
+            <textarea
+                class="form-control font-monospace"
+                style="height: 20rem"
+                disabled={!$adminPermissions.targetsEdit}
+                bind:value={options.namedOperations.catalog}
+            ></textarea>
+        </FormGroup>
+        <FormGroup floating label="Change operations allowed to run (names)">
+            <input
+                class="form-control"
+                disabled={!$adminPermissions.targetsEdit}
+                value={options.namedOperations.allowChange?.join(' ') ?? ''}
+                onchange={e => setAllowChange(e.currentTarget.value)}
+            >
+        </FormGroup>
+    {/if}
 </Section>

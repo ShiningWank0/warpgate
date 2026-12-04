@@ -159,7 +159,10 @@ impl Api {
             Target::Entity::find_by_id(target_id).one(db).await?
         } else if let Some(target_name) = &body.target_name {
             Target::Entity::find()
-                .filter(Target::Column::Name.eq(target_name.clone()))
+                .filter(
+                    Target::Column::Name
+                        .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
+                )
                 .one(db)
                 .await?
         } else {
@@ -169,6 +172,13 @@ impl Api {
         }) else {
             return Ok(CreateTicketResponse::NotFound);
         };
+
+        // Every grant to an agent is time-boxed.
+        if user.is_agent && body.expiry.is_none() {
+            return Ok(CreateTicketResponse::BadRequest(bad_request(
+                "a ticket for an agent account needs an expiry",
+            )));
+        }
 
         let secret = generate_ticket_secret();
         let values = Ticket::ActiveModel {

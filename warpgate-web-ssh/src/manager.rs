@@ -5,6 +5,7 @@ use russh::keys::PublicKeyBase64;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info_span, warn};
+use warpgate_common::ssh_channel_policy::{SshChannelGrants, SshChannelKind, first_refused};
 use warpgate_common::{TargetSSHOptions, UserFacingReason, UserSessionId, WarpgateError};
 use warpgate_core::{Services, TargetAuthorization};
 use warpgate_db_entities::Parameters;
@@ -22,6 +23,13 @@ use crate::protocol::ServerMessage;
 use crate::session::{PendingHostKey, WebSshSession};
 
 const MAX_SESSIONS_PER_USER: usize = 100;
+
+/// The kinds a Web SSH session needs, in the order it requests them
+const WEB_SSH_KINDS: [SshChannelKind; 2] = [SshChannelKind::Pty, SshChannelKind::Shell];
+
+fn refused_web_ssh_kind(grants: &SshChannelGrants) -> Option<SshChannelKind> {
+    first_refused(grants, WEB_SSH_KINDS)
+}
 
 #[derive(Default)]
 pub struct WebSshClientManager(ClientManager<WebSshSession>);
@@ -44,21 +52,33 @@ impl WebSshClientManager {
         authorization: TargetAuthorization,
         remote_address: Option<SocketAddr>,
     ) -> Result<UserSessionId, WarpgateError> {
-        if services
-            .config
-            .lock()
-            .await
-            .store
-            .ssh
-            .ticket_max_ttl
-            .is_some()
-        {
+        let (ticket_max_ttl, shell_command_detection) = {
+            let config = services.config.lock().await;
+            (
+                config.store.ssh.ticket_max_ttl,
+                config.store.ssh.shell_command_detection,
+            )
+        };
+        if ticket_max_ttl.is_some() {
             return Err(WarpgateError::InvalidTarget);
         }
         let authorization = authorization.narrow::<TargetSSHOptions>()?;
         let user_id = authorization.user_info().id;
         let username = authorization.user_info().username.clone();
         let target_name = authorization.target().name.clone();
+        // Web SSH opens one kind of channel only: a shell on a terminal
+        if let Some(kind) = refused_web_ssh_kind(&authorization.options().channel_policy.grants()) {
+            warn!(
+                target: "audit",
+                _type = "SshChannelDenied1",
+                target_name = %target_name,
+                user = %username,
+                kind = kind.as_str(),
+                requested_by = "web-ssh",
+                "Web SSH refused by the target's channel policy"
+            );
+            return Err(WarpgateError::InvalidTarget);
+        }
         let target_kind = TargetKind::from(&authorization.target().options);
 
         let cancel = CancellationToken::new();
@@ -86,6 +106,7 @@ impl WebSshClientManager {
             cancel,
             command_tx,
             services.recordings.clone(),
+            shell_command_detection,
         ));
         session.forward_cancellation(abort_tx);
 
@@ -241,4 +262,29 @@ async fn relay_events(
         }
     }
     final_result
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_common::SshChannelPolicy;
+
+    use super::*;
+
+    #[test]
+    fn web_ssh_needs_a_shell_on_a_terminal() {
+        assert_eq!(
+            refused_web_ssh_kind(&SshChannelPolicy::unrestricted().grants()),
+            None
+        );
+        assert_eq!(
+            refused_web_ssh_kind(&SshChannelPolicy::exec_only().grants()),
+            Some(SshChannelKind::Pty)
+        );
+        let mut policy = SshChannelPolicy::unrestricted();
+        policy.shell = false;
+        assert_eq!(
+            refused_web_ssh_kind(&policy.grants()),
+            Some(SshChannelKind::Shell)
+        );
+    }
 }

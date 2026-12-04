@@ -1,0 +1,45 @@
+# harness	source	from	to  (one-line breaks the harness must reject; see check.sh)
+ticket_redemption	warpgate-common/src/ticket_policy.rs	now < expiry	now <= expiry
+ticket_redemption	warpgate-common/src/ticket_policy.rs	uses_left != Some(1) || 	
+ticket_redemption	warpgate-common/src/ticket_policy.rs	remaining: remaining - 1,	remaining,
+ssh_session_deadline	warpgate-protocol-ssh/src/server/session_deadline.rs	observed_at >= at	observed_at > at
+ssh_session_deadline	warpgate-protocol-ssh/src/server/session_deadline.rs	Self::Active(_) => Ok(Some(self)),	Self::Active(_) => active_cutoff(observed_at).map(|at| Some(Self::Active(at))),
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Shell => self.shell,	SshChannelKind::Shell => true,
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	SshChannelKind::Unclassified => self.is_unrestricted(),	SshChannelKind::Unclassified => self.exec,
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	.find(|kind| !grants.permits(*kind))	.find(|_| false)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role || (show_all_targets && !role_holders_only)	holds_role || show_all_targets
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role && auto_approve_existing_access && !target_requires_approval	holds_role && auto_approve_existing_access
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	!permanent && holds_role && auto_approve_existing_access	holds_role && auto_approve_existing_access
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	if !caller_is_requester || permanent || 	if permanent || 
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, RequestStatus::Approved)	matches!(status, RequestStatus::Denied)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max =>	Some(max) if false =>
+named_operations	warpgate-named-ops/src/decision.rs	Class::Change => granted,	Class::Change => granted || read_allowed,
+named_operations	warpgate-named-ops/src/decision.rs	Class::Read => read_allowed || granted,	Class::Read => true,
+named_operations	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
+named_operations	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
+named_operations	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
+named_operations	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
+named_operations	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
+ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	&& !self.sftp	
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	        && (!requester_is_agent || holds_role)	        
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    ) && (!requester_is_agent || agents_auto_approve)	    )
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    !requester_is_agent	    true
+agent_policy	warpgate-common/src/agent_policy.rs	    now < expiry	    now <= expiry
+agent_policy	warpgate-common/src/agent_policy.rs	    if lifetime > max_lifetime {	    if false {
+agent_policy	warpgate-common/src/agent_policy.rs	    if expiry <= now {	    if expiry < now {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !still_eligible {	    if false {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.stored >= shape.max_stored {	    } else if shape.stored > shape.max_stored {
+agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES	    } else if false
+agent_policy	warpgate-common/src/agent_policy.rs	        || shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES	        || false
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.chat_approval_enabled {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.target_listed {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.permanent {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.role_holders_only {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if duration > r.max_duration_seconds {	    if duration > r.max_duration_seconds + 1 {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.pending {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
+chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {

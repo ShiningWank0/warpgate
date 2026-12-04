@@ -1,0 +1,191 @@
+/*
+ * Appearance marks (fork addition): the fixed colour palette.
+ *
+ * Every colour has three tokens, each with a light- and a dark-theme value.
+ * The dark values apply when `data-wg-mark-theme="dark"` is on <html>; marks.ts
+ * keeps that attribute in step with the theme file the app has loaded.
+ * (Not `light-dark()`: the build rewrites it into variables only Bootstrap's
+ * `data-bs-theme` sets, which this app does not use.)
+ *   text  the name in that colour; at least 4.5:1 on `soft` and on the page
+ *   soft  the background of a name chip
+ *   edge  the strip along a row or header that belongs to the object
+ * Measured ratios are listed in the pull request that added this file.
+ * These colours mark identity only. They are never used for buttons or links,
+ * which keep the theme's accent colour.
+ */
+:root {
+    --wg-mark-red-text: #991b1b;
+    --wg-mark-red-soft: #fee2e2;
+    --wg-mark-red-edge: #dc2626;
+    --wg-mark-orange-text: #9a3412;
+    --wg-mark-orange-soft: #ffedd5;
+    --wg-mark-orange-edge: #c2410c;
+    --wg-mark-yellow-text: #854d0e;
+    --wg-mark-yellow-soft: #fef3c7;
+    --wg-mark-yellow-edge: #b45309;
+    --wg-mark-green-text: #166534;
+    --wg-mark-green-soft: #dcfce7;
+    --wg-mark-green-edge: #15803d;
+    --wg-mark-teal-text: #115e59;
+    --wg-mark-teal-soft: #ccfbf1;
+    --wg-mark-teal-edge: #0d9488;
+    --wg-mark-blue-text: #1e40af;
+    --wg-mark-blue-soft: #dbeafe;
+    --wg-mark-blue-edge: #2563eb;
+    --wg-mark-indigo-text: #3730a3;
+    --wg-mark-indigo-soft: #e0e7ff;
+    --wg-mark-indigo-edge: #4f46e5;
+    --wg-mark-purple-text: #6b21a8;
+    --wg-mark-purple-soft: #f3e8ff;
+    --wg-mark-purple-edge: #9333ea;
+    --wg-mark-pink-text: #9d174d;
+    --wg-mark-pink-soft: #fce7f3;
+    --wg-mark-pink-edge: #db2777;
+    --wg-mark-gray-text: #3f3f46;
+    --wg-mark-gray-soft: #f4f4f5;
+    --wg-mark-gray-edge: #71717a;
+
+    /* How much of `soft` a marked row or header is washed with */
+    --wg-mark-region-strength: 45%;
+}
+
+:root[data-wg-mark-theme="dark"] {
+    --wg-mark-red-text: #fca5a5;
+    --wg-mark-red-soft: #450a0a;
+    --wg-mark-red-edge: #f87171;
+    --wg-mark-orange-text: #fdba74;
+    --wg-mark-orange-soft: #431407;
+    --wg-mark-orange-edge: #fb923c;
+    --wg-mark-yellow-text: #fcd34d;
+    --wg-mark-yellow-soft: #422006;
+    --wg-mark-yellow-edge: #fbbf24;
+    --wg-mark-green-text: #86efac;
+    --wg-mark-green-soft: #052e16;
+    --wg-mark-green-edge: #4ade80;
+    --wg-mark-teal-text: #5eead4;
+    --wg-mark-teal-soft: #042f2e;
+    --wg-mark-teal-edge: #2dd4bf;
+    --wg-mark-blue-text: #93c5fd;
+    --wg-mark-blue-soft: #172554;
+    --wg-mark-blue-edge: #60a5fa;
+    --wg-mark-indigo-text: #a5b4fc;
+    --wg-mark-indigo-soft: #1e1b4b;
+    --wg-mark-indigo-edge: #818cf8;
+    --wg-mark-purple-text: #d8b4fe;
+    --wg-mark-purple-soft: #3b0764;
+    --wg-mark-purple-edge: #c084fc;
+    --wg-mark-pink-text: #f9a8d4;
+    --wg-mark-pink-soft: #500724;
+    --wg-mark-pink-edge: #f472b6;
+    --wg-mark-gray-text: #d4d4d8;
+    --wg-mark-gray-soft: #27272a;
+    --wg-mark-gray-edge: #a1a1aa;
+}
+
+.wg-mark-c-red {
+    --wg-mark-text: var(--wg-mark-red-text);
+    --wg-mark-soft: var(--wg-mark-red-soft);
+    --wg-mark-edge: var(--wg-mark-red-edge);
+}
+.wg-mark-c-orange {
+    --wg-mark-text: var(--wg-mark-orange-text);
+    --wg-mark-soft: var(--wg-mark-orange-soft);
+    --wg-mark-edge: var(--wg-mark-orange-edge);
+}
+.wg-mark-c-yellow {
+    --wg-mark-text: var(--wg-mark-yellow-text);
+    --wg-mark-soft: var(--wg-mark-yellow-soft);
+    --wg-mark-edge: var(--wg-mark-yellow-edge);
+}
+.wg-mark-c-green {
+    --wg-mark-text: var(--wg-mark-green-text);
+    --wg-mark-soft: var(--wg-mark-green-soft);
+    --wg-mark-edge: var(--wg-mark-green-edge);
+}
+.wg-mark-c-teal {
+    --wg-mark-text: var(--wg-mark-teal-text);
+    --wg-mark-soft: var(--wg-mark-teal-soft);
+    --wg-mark-edge: var(--wg-mark-teal-edge);
+}
+.wg-mark-c-blue {
+    --wg-mark-text: var(--wg-mark-blue-text);
+    --wg-mark-soft: var(--wg-mark-blue-soft);
+    --wg-mark-edge: var(--wg-mark-blue-edge);
+}
+.wg-mark-c-indigo {
+    --wg-mark-text: var(--wg-mark-indigo-text);
+    --wg-mark-soft: var(--wg-mark-indigo-soft);
+    --wg-mark-edge: var(--wg-mark-indigo-edge);
+}
+.wg-mark-c-purple {
+    --wg-mark-text: var(--wg-mark-purple-text);
+    --wg-mark-soft: var(--wg-mark-purple-soft);
+    --wg-mark-edge: var(--wg-mark-purple-edge);
+}
+.wg-mark-c-pink {
+    --wg-mark-text: var(--wg-mark-pink-text);
+    --wg-mark-soft: var(--wg-mark-pink-soft);
+    --wg-mark-edge: var(--wg-mark-pink-edge);
+}
+.wg-mark-c-gray {
+    --wg-mark-text: var(--wg-mark-gray-text);
+    --wg-mark-soft: var(--wg-mark-gray-soft);
+    --wg-mark-edge: var(--wg-mark-gray-edge);
+}
+
+/* A name in its object's colour */
+.wg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    max-width: 100%;
+    padding: 0.05em 0.5em;
+    border-radius: 999px;
+    background: var(--wg-mark-soft);
+    color: var(--wg-mark-text);
+    line-height: 1.4;
+    vertical-align: baseline;
+}
+
+/* A name with an icon but no colour */
+.wg-named {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+}
+
+/* A row, card or header that belongs to a coloured object: an edge strip
+   and a light wash that leaves hover and focus backgrounds visible */
+.wg-region {
+    box-shadow: inset 3px 0 0 0 var(--wg-mark-edge);
+    background-image: linear-gradient(
+        color-mix(
+            in srgb,
+            var(--wg-mark-soft) var(--wg-mark-region-strength),
+            transparent
+        ),
+        color-mix(
+            in srgb,
+            var(--wg-mark-soft) var(--wg-mark-region-strength),
+            transparent
+        )
+    );
+}
+
+.wg-region:not(.list-group-item) {
+    padding-inline-start: 0.75rem;
+    border-radius: 0.375rem;
+}
+
+/* Badges (Bootstrap colours are `!important` utilities) */
+.badge.wg-tinted {
+    /* biome-ignore lint/complexity/noImportantStyles: overrides Bootstrap's !important bg-* utility */
+    background-color: var(--wg-mark-soft) !important;
+    /* biome-ignore lint/complexity/noImportantStyles: overrides Bootstrap's !important text colour */
+    color: var(--wg-mark-text) !important;
+    box-shadow: inset 0 0 0 1px var(--wg-mark-edge);
+}
+
+.badge.wg-tinted a {
+    color: inherit;
+}

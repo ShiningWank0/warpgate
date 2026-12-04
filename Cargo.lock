@@ -2037,9 +2037,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -9565,7 +9565,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10481,7 +10481,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10519,6 +10519,7 @@ dependencies = [
  "warpgate-common",
  "warpgate-core",
  "warpgate-db-entities",
+ "warpgate-discord",
  "warpgate-gitops",
  "warpgate-protocol-http",
  "warpgate-protocol-kubernetes",
@@ -10533,7 +10534,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-admin"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10574,9 +10575,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-agent"
+version = "0.31.0"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "humantime",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "warpgate-aws"
 version = "0.22.0-beta.5"
 dependencies = [
+ "anyhow",
  "aws-config",
  "aws-credential-types",
  "aws-sdk-ec2",
@@ -10626,7 +10645,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-ca"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "aws-lc-rs",
  "const-oid 0.9.6",
@@ -10644,7 +10663,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-common"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -10690,6 +10709,8 @@ dependencies = [
  "totp-rs",
  "tracing",
  "tracing-core",
+ "unicode-normalization",
+ "unicode-properties",
  "url",
  "uuid",
  "warpgate-ca",
@@ -10710,7 +10731,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-common-http"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10737,7 +10758,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-core"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -10795,7 +10816,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-database-protocols"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
@@ -10808,7 +10829,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-db-entities"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -10833,7 +10854,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-db-migrations"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "data-encoding",
  "regex",
@@ -10878,6 +10899,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-discord"
+version = "0.31.0"
+dependencies = [
+ "futures",
+ "poem",
+ "reqwest 0.13.5",
+ "rustls",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "url",
+ "uuid",
+ "warpgate-common",
+ "warpgate-core",
+ "warpgate-db-entities",
+ "warpgate-db-migrations",
+]
+
+[[package]]
 name = "warpgate-gitops"
 version = "0.30.3"
 dependencies = [
@@ -10902,7 +10947,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-ldap"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "ldap3",
@@ -10917,8 +10962,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-named-ops"
+version = "0.31.0"
+
+[[package]]
 name = "warpgate-protocol-http"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10967,12 +11016,13 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-kubernetes"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "flate2",
  "futures",
  "h2",
  "http",
@@ -11009,7 +11059,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-mysql"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11039,7 +11089,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-postgres"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11108,7 +11158,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-protocol-ssh"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11121,6 +11171,7 @@ dependencies = [
  "russh",
  "sea-orm",
  "serde",
+ "serde_json",
  "termcolor",
  "termwiz",
  "thiserror 2.0.21",
@@ -11128,6 +11179,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "tui-input",
  "url",
  "uuid",
@@ -11138,6 +11190,7 @@ dependencies = [
  "warpgate-core",
  "warpgate-db-entities",
  "warpgate-db-migrations",
+ "warpgate-named-ops",
  "warpgate-tls",
  "zeroize",
 ]
@@ -11172,6 +11225,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-redact"
+version = "0.31.0"
+dependencies = [
+ "hmac 0.13.0",
+ "rustix",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "toml_edit",
+]
+
+[[package]]
 name = "warpgate-resources"
 version = "0.31.0-beta.1"
 dependencies = [
@@ -11185,7 +11251,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-secrets-vault"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "rustls",
@@ -11200,7 +11266,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-sso"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -11209,6 +11275,7 @@ dependencies = [
  "openidconnect",
  "rcgen",
  "reqwest 0.12.28",
+ "rustls",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -11222,7 +11289,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-tls"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "bytes",
  "poem",
@@ -11245,7 +11312,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-web"
-version = "0.31.0-beta.2"
+version = "0.31.0"
 dependencies = [
  "rust-embed",
  "serde",

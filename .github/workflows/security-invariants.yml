@@ -17,15 +17,16 @@ jobs:
   verify-security-invariants:
     name: Kani security proofs and counterexamples
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Above the 315 min worst case of the per-run limits in security/kani/check.sh.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash security/kani/check.sh
 
-  test-security-regressions:
-    name: Authentication and SQLite regressions
+  test-ticket-transactions:
+    name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -34,4 +35,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --locked -p warpgate-common -p warpgate-core --features warpgate-core/sqlite --lib security_invariant
+      - run: cargo test --locked -p warpgate-core --features sqlite --lib security_invariant
+
+  test-session-content:
+    name: Session content isolation tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p warpgate-protocol-ssh --lib -- channel_audit command_detector
+      - run: cargo test --locked -p warpgate-core --features sqlite --lib recordings::tests::a_screen_failure
+
+  no-process-launch:
+    name: No process launch in gateway code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests of the rule
+        run: python3 -m unittest discover -s security -p 'test_no_process_launch.py' -v
+      - name: Rule
+        run: python3 security/no_process_launch.py
+
+  test-redaction:
+    name: Redaction pipeline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      REDACT_FUZZ_CASES: "2000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p warpgate-redact
+      - name: Reader self-check as root
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin redact-reader
+          sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME REDACT_TEST_READER=redact-reader \
+            "$(command -v cargo)" test --locked -p warpgate-redact --test self_check -- --nocapture

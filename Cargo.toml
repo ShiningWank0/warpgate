@@ -4,6 +4,7 @@ cargo-features = ["profile-rustflags"]
 members = [
     "warpgate",
     "warpgate-admin",
+    "warpgate-agent",
     "warpgate-aws",
     "warpgate-common-cache",
     "warpgate-common",
@@ -12,6 +13,7 @@ members = [
     "warpgate-tls",
     "warpgate-core",
     "warpgate-desktop-auth",
+    "warpgate-discord",
     "warpgate-gitops",
     "warpgate-resources",
     "warpgate-db-migrations",
@@ -25,12 +27,14 @@ members = [
     "warpgate-protocol-rdp",
     "warpgate-protocol-ssh",
     "warpgate-protocol-vnc",
+    "warpgate-redact",
     "warpgate-desktop-ui",
     "warpgate-sso",
     "warpgate-web",
     "warpgate-web-clients-common",
     "warpgate-web-desktop",
     "warpgate-web-ssh",
+    "warpgate-named-ops",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md

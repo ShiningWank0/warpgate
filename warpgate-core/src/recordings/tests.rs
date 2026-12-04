@@ -7,10 +7,10 @@ use poem::http::{Method, StatusCode};
 use poem::listener::{Acceptor, Listener, TcpListener};
 use poem::{Request, Response};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ConnectionTrait, Database, IntoActiveModel};
+use sea_orm::{ConnectionTrait, Database, EntityTrait, IntoActiveModel};
 use tokio::io::AsyncReadExt;
 use warpgate_aws::{S3Credentials, S3Storage, S3StorageConfig, StaticCredentials};
-use warpgate_common::TargetId;
+use warpgate_common::{NodeId, TargetId};
 use warpgate_db_entities::Parameters::{
     self, ConfigMigrationValues, RecordingsStorageConfig, set_config_migration_values,
 };
@@ -145,6 +145,8 @@ impl FakeS3 {
     }
 }
 
+const NODE_ID: NodeId = NodeId(Uuid::from_u128(1));
+
 struct Harness {
     db: DatabaseConnection,
     recordings: SessionRecordings,
@@ -194,7 +196,7 @@ impl Harness {
         parameters.update(&db).await.unwrap();
 
         let params = GlobalParams::new(root.join("warpgate.yaml"), false).unwrap();
-        let recordings = SessionRecordings::new(db.clone(), &params);
+        let recordings = SessionRecordings::new(db.clone(), &params, NODE_ID);
 
         let session_id = TargetSessionId(Uuid::new_v4());
         warpgate_db_entities::TargetSession::ActiveModel {
@@ -307,7 +309,7 @@ async fn a_recording_ends_only_after_its_last_file_is_finalized() {
 
     let recording: TwoFiles = h
         .recordings
-        .start(&h.session_id, None, ())
+        .start(&h.session_id, ())
         .await
         .unwrap()
         .unwrap();
@@ -320,6 +322,24 @@ async fn a_recording_ends_only_after_its_last_file_is_finalized() {
     drop(recording.data);
     h.wait_for_writers(0).await;
     assert!(h.ended().await.is_some(), "never ended");
+}
+
+/// A storage config that fails to load must not fail `start` while recording
+/// is off
+#[tokio::test]
+async fn a_disabled_recording_does_not_load_its_storage() {
+    let h = Harness::new(None).await;
+    let mut parameters = Parameters::Entity::get(&h.db)
+        .await
+        .unwrap()
+        .into_active_model();
+    parameters.recordings_enable = Set(false);
+    parameters.recordings_storage = Set("not a storage config".into());
+    parameters.update(&h.db).await.unwrap();
+
+    assert!(!h.recordings.enabled().await.unwrap());
+    let recording: Option<TwoFiles> = h.recordings.start(&h.session_id, ()).await.unwrap();
+    assert!(recording.is_none());
 }
 
 /// index.ndjson fails to complete on S3. The recording is rightly not ended,
@@ -335,7 +355,7 @@ async fn a_failed_finalize_keeps_the_other_files_scratch() {
 
     let recording: TwoFiles = h
         .recordings
-        .start(&h.session_id, None, ())
+        .start(&h.session_id, ())
         .await
         .unwrap()
         .unwrap();
@@ -380,10 +400,7 @@ async fn a_recorder_that_fails_to_open_all_files_does_not_end() {
     }))
     .await;
 
-    let started = h
-        .recordings
-        .start::<TwoFiles, _>(&h.session_id, None, ())
-        .await;
+    let started = h.recordings.start::<TwoFiles, _>(&h.session_id, ()).await;
     assert!(
         started.is_err(),
         "index.ndjson opened despite the injected failure"
@@ -486,7 +503,7 @@ async fn a_failed_s3_part_does_not_end() {
 
     let recording: TwoFiles = h
         .recordings
-        .start(&h.session_id, None, ())
+        .start(&h.session_id, ())
         .await
         .unwrap()
         .unwrap();
@@ -538,7 +555,7 @@ async fn a_failed_ended_update_keeps_the_scratch() {
 
     let recording: TwoFiles = h
         .recordings
-        .start(&h.session_id, None, ())
+        .start(&h.session_id, ())
         .await
         .unwrap()
         .unwrap();
@@ -595,7 +612,7 @@ async fn a_recorder_cancelled_while_opening_its_files_does_not_end() {
     let h = Harness::new(Some(FakeS3::default())).await;
 
     let constructed = tokio::select! {
-        _ = h.recordings.start::<Stalls, _>(&h.session_id, None, ()) => true,
+        _ = h.recordings.start::<Stalls, _>(&h.session_id, ()) => true,
         () = h.wait_for_writers(1) => false,
     };
     assert!(!constructed, "construction finished");
@@ -627,4 +644,130 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .await
         .unwrap();
     assert_eq!(body, b"456789");
+}
+
+/// The file `name` inside a directory named `folder`, anywhere under `root`
+fn find_file(root: &Path, folder: &str, name: &str) -> PathBuf {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|n| n == name)
+                && dir.file_name().is_some_and(|n| n == folder)
+            {
+                return path;
+            }
+        }
+    }
+    panic!("{name} of {folder} not found under {}", root.display());
+}
+
+/// A failure inside the recording's terminal emulator ends keyframe snapshots
+/// for that recording with one gap event. Every write still succeeds, and the
+/// data stream holds every byte.
+#[tokio::test]
+async fn a_screen_failure_stops_snapshots_and_keeps_every_byte() {
+    let events = crate::approvals::tests::audit_events();
+    for fail_on_resize in [false, true] {
+        let h = Harness::new(None).await;
+        let recorder: TerminalRecorder = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        let recording_id = recorder.recording_id().to_string();
+
+        recorder.write_pty_resize(80, 24).await.unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Output, b"before\r\n")
+            .await
+            .unwrap();
+        recorder.fail_screen_next_call().await;
+        if fail_on_resize {
+            recorder.write_pty_resize(100, 30).await.unwrap();
+        } else {
+            recorder
+                .write(TerminalRecordingStreamId::Output, b"during")
+                .await
+                .unwrap();
+        }
+        assert!(recorder.screen_failed().await);
+        recorder
+            .write(TerminalRecordingStreamId::Input, b"typed")
+            .await
+            .unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Error, b"after")
+            .await
+            .unwrap();
+        recorder.write_pty_resize(120, 40).await.unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Output, b"end")
+            .await
+            .unwrap();
+        assert!(recorder.screen_failed().await);
+        drop(recorder);
+        h.wait_for_writers(0).await;
+
+        let gaps = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|values| {
+                values.get("recording_id") == Some(&recording_id)
+                    && values.get("_type").map(String::as_str)
+                        == Some("TerminalRecordingSnapshotGap1")
+            })
+            .count();
+        assert_eq!(gaps, 1);
+
+        let recording = h.recording().await;
+        let path = find_file(
+            &h.root,
+            &recording.name,
+            RecordingFile::NDJsonData.filename(),
+        );
+        let items: Vec<TerminalRecordingItem> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        let mut data = Vec::new();
+        let mut resizes = 0;
+        let mut snapshots_after_failure = 0;
+        let mut snapshots = 0;
+        for item in &items {
+            match item {
+                TerminalRecordingItem::Data {
+                    stream, data: d, ..
+                } => {
+                    data.push((format!("{stream:?}"), d.to_vec()));
+                }
+                TerminalRecordingItem::PtyResize { .. } => resizes += 1,
+                TerminalRecordingItem::Snapshot { .. } => {
+                    snapshots += 1;
+                    if data.len() > 1 {
+                        snapshots_after_failure += 1;
+                    }
+                }
+            }
+        }
+        let mut expected = vec![("Output".to_owned(), b"before\r\n".to_vec())];
+        if !fail_on_resize {
+            expected.push(("Output".to_owned(), b"during".to_vec()));
+        }
+        expected.extend([
+            ("Input".to_owned(), b"typed".to_vec()),
+            ("Error".to_owned(), b"after".to_vec()),
+            ("Output".to_owned(), b"end".to_vec()),
+        ]);
+        assert_eq!(data, expected);
+        assert_eq!(resizes, if fail_on_resize { 3 } else { 2 });
+        assert_eq!(snapshots, 1, "only the keyframe before the failure");
+        assert_eq!(snapshots_after_failure, 0);
+    }
 }

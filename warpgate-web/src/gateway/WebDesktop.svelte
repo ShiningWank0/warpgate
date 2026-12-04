@@ -14,6 +14,8 @@
     import { stringifyError } from 'common/errors'
     import { handleReauthError } from 'common/reauth'
     import WebClientStatus from 'common/WebClientStatus.svelte'
+    import { targetRegion } from 'gateway/lib/appearanceMarks'
+    import GatewayName from 'gateway/lib/GatewayName.svelte'
     import { debounceTime, distinctUntilChanged, Subject } from 'rxjs'
     import { onDestroy, onMount } from 'svelte'
     import Fa from 'svelte-fa'
@@ -370,6 +372,14 @@
         return null
     }
 
+    interface ForwardedKey {
+        keysym: number | null
+        scancode: number | null
+        extended: boolean
+    }
+
+    const heldKeys = new Map<string, ForwardedKey>()
+
     // RDP uses scancodes and VNC uses the keysym since RFB has no scancodes
     function onKey(e: KeyboardEvent, down: boolean) {
         clipboard.onKey(e, down)
@@ -385,13 +395,28 @@
             return
         }
         e.preventDefault()
-        send({
-            type: 'key_event',
+        let key: ForwardedKey = {
             keysym: ks,
             scancode: scancode?.code ?? null,
             extended: scancode?.extended ?? false,
-            down,
-        })
+        }
+        if (down) {
+            heldKeys.set(e.code, key)
+        } else {
+            // Letting go of Shift first changes the keysym this key resolves
+            // to, and the target would keep holding the one it was sent.
+            key = heldKeys.get(e.code) ?? key
+            heldKeys.delete(e.code)
+        }
+        send({ type: 'key_event', ...key, down })
+    }
+
+    function releaseHeldKeys() {
+        for (const key of heldKeys.values()) {
+            send({ type: 'key_event', ...key, down: false })
+        }
+        heldKeys.clear()
+        clipboard.onBlur()
     }
 
     function onPaste(e: ClipboardEvent) {
@@ -402,6 +427,7 @@
     }
 
     async function disconnect() {
+        releaseHeldKeys()
         ws?.close()
         if (sessionId) {
             try {
@@ -494,7 +520,7 @@
     onkeydown={e => onKey(e, true)}
     onkeyup={e => onKey(e, false)}
     onpaste={onPaste}
-    onblur={() => clipboard.onBlur()}
+    onblur={releaseHeldKeys}
 />
 <!-- Tracked via the event rather than a local toggle, so leaving fullscreen with Esc
      (which fires no click) still updates the button. -->
@@ -503,9 +529,12 @@
 />
 
 <div class="desktop-web-client d-flex flex-column" bind:this={rootElement}>
-    <div class="toolbar d-flex align-items-center gap-2 p-2">
+    <div
+        class="toolbar d-flex align-items-center gap-2 p-2"
+        use:targetRegion={sessionInfo?.targetName}
+    >
         <span class="me-auto text-muted small"
-            >{sessionInfo?.targetName ?? ''}</span
+            ><GatewayName name={sessionInfo?.targetName} byName /></span
         >
         {#if !opening}
             <div class="me-3">

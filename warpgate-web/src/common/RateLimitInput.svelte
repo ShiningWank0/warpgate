@@ -18,7 +18,7 @@
 
     // svelte-ignore state_referenced_locally
     if (allowEmpty) {
-        placeholder ??= 'Unlimited'
+        placeholder ??= __t('Unlimited')
     }
 
     // Validation constants
@@ -59,9 +59,11 @@
         const minDisplay = (minBytes / minUnit.value).toFixed(0)
         const maxDisplay = (maxBytes / maxUnit.value).toFixed(0)
 
-        let msg = `Value must be between ${minDisplay} ${minUnit.label} and ${maxDisplay} ${maxUnit.label}.`
+        let msg = __t(
+            `Value must be between ${minDisplay} ${minUnit.label} and ${maxDisplay} ${maxUnit.label}.`,
+        )
         if (allowEmpty) {
-            msg += ' Leave empty for no limit.'
+            msg += __t(' Leave empty for no limit.')
         }
         return msg
     })

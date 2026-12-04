@@ -1,0 +1,85 @@
+name: Redaction proof mutants
+
+# Each job applies one deliberate one-line break to the redaction core
+# (security/kani/redact_mutants.py) and runs only the check that must catch
+# it: one Kani harness (time-limited per harness by check.sh) or one crate
+# test. The job passes only if that check fails, so a check that stops
+# detecting its mutation turns this workflow red.
+
+on:
+  pull_request:
+    paths:
+      - warpgate-redact/src/core/**
+      - security/kani/redact_*
+      - security/kani/check.sh
+      - .github/workflows/redact-proof-mutants.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutant:
+    name: Mutant ${{ matrix.mutant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        mutant:
+          - fold-keeps-underscore
+          - scan-case-sensitive
+          - scan-skips-first-position
+          - no-reversed-spelling
+          - gate-ignores-bytes
+          - name-not-gated
+          - text-fitness-ignored
+          - path-match-ignored
+          - secret-classed-as-contains
+          - key-fitness-ignored
+          - walk-loses-key-path
+          - walk-rewrites-clear-value
+          - prefix-matches
+          - names-without-prefix
+          - wildcard-names-key
+          - index-matches-key
+          - identifier-allows-dot
+          - port-allows-zero
+          - int-ignores-max
+          - duration-extra-unit
+          - port-mapping-host-address
+          - image-any-registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply the mutation and expect its check to fail
+        env:
+          MUTANT: ${{ matrix.mutant }}
+        run: |
+          read -r checker first second < <(python3 security/kani/redact_mutants.py apply "$MUTANT")
+          set +e
+          if [ "$checker" = kani ]; then
+            KANI_FILES="$first" KANI_HARNESS="$second" bash security/kani/check.sh > check.log 2>&1
+          else
+            cargo test --locked -p warpgate-redact --lib "$first" > check.log 2>&1
+          fi
+          status=$?
+          set -e
+          tail -n 40 check.log
+          if [ "$status" -eq 0 ]; then
+            echo "::error::mutant $MUTANT was not detected by $checker $first $second"
+            exit 1
+          fi
+          if [ "$checker" = kani ]; then
+            grep -q 'VERIFICATION:- FAILED' check.log || { echo "::error::the harness did not fail verification (timeout or build error, status $status)"; exit 1; }
+          else
+            grep -q '^test result: FAILED' check.log || { echo "::error::the test did not fail (build error?, status $status)"; exit 1; }
+          fi

@@ -1,0 +1,50 @@
+# Texts the UI shows in English on purpose in every language:
+# example values, code, and product or protocol names. One per line.
+GitHub
+Microsoft Authenticator
+ssh-XXX YYYYYY
+-----BEGIN OPENSSH PRIVATE KEY-----
+UI
+SSH
+GitOps
+Ed25519
+RSA
+URL
+https://git.example.com/infra.git
+Webhook
+Discord
+sshPublicKey
+Azure Blob Storage
+us-east-1
+https://minio.example.com:9000
+mywarpgatestorage
+https://myaccount.blob.core.windows.net
+data/recordings-scratch
+Vault
+OpenBao
+https://vault.example.com:8200
+AppRole
+Kubernetes
+admin
+database-name
+https://kubernetes.example.com:6443
+tcp://dc.example.com:88
+TLS
+Windows 2016 / 10+ (TLS 1.2)
+RemoteFX
+OTP
+SSO
+LDAP
+SHA-256:
+hostPID
+hostNetwork
+Warpgate
+KB
+MB
+GB
+kubelogin
+secret/myapp
+password
+{0}px
+foo.{0}
+Discord {0}

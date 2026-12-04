@@ -58,7 +58,7 @@ fn login_too_old(
             auth_time.is_none_or(|auth_time| now.saturating_sub(auth_time) >= max_age)
         }
         // token has no session age and always fails
-        RequestAuthorization::UserToken { .. } => true,
+        RequestAuthorization::UserToken { .. } | RequestAuthorization::AgentToken { .. } => true,
         RequestAuthorization::Session(SessionAuthorization::Ticket { .. })
         | RequestAuthorization::AdminToken
         | RequestAuthorization::ClusterPeer => false,
@@ -108,6 +108,13 @@ pub enum RequestAuthorization {
     AdminToken,
     /// Auth between cluster peers
     ClusterPeer,
+    /// An agent credential. Never a full user: it reaches only the endpoints
+    /// in `warpgate_common::agent_policy::agent_endpoint`.
+    AgentToken {
+        user_id: UserId,
+        username: String,
+        credential_id: Uuid,
+    },
 }
 
 #[derive(Clone)]
@@ -255,7 +262,7 @@ impl RequestAuthorization {
     pub const fn username(&self) -> Option<&String> {
         match self {
             Self::Session(auth) => Some(auth.username()),
-            Self::UserToken { username, .. } => Some(username),
+            Self::UserToken { username, .. } | Self::AgentToken { username, .. } => Some(username),
             Self::AdminToken | Self::ClusterPeer => None,
         }
     }
@@ -264,7 +271,7 @@ impl RequestAuthorization {
     pub const fn user_id(&self) -> UserId {
         match self {
             Self::Session(auth) => auth.user_id(),
-            Self::UserToken { user_id, .. } => *user_id,
+            Self::UserToken { user_id, .. } | Self::AgentToken { user_id, .. } => *user_id,
             Self::AdminToken | Self::ClusterPeer => UserId(Uuid::nil()),
         }
     }
@@ -282,8 +289,13 @@ impl RequestAuthorization {
             }
             Self::Session(SessionAuthorization::Ticket { .. })
             | Self::AdminToken
-            | Self::ClusterPeer => None,
+            | Self::ClusterPeer
+            | Self::AgentToken { .. } => None,
         }
+    }
+
+    pub const fn is_agent(&self) -> bool {
+        matches!(self, Self::AgentToken { .. })
     }
 }
 
@@ -328,7 +340,7 @@ mod tests {
     use uuid::Uuid;
     use warpgate_common::{TargetId, UserId};
 
-    use super::{RequestAuthorization, SessionAuthorization};
+    use super::{RequestAuthorization, SessionAuthorization, login_too_old};
 
     fn ticket() -> RequestAuthorization {
         RequestAuthorization::Session(SessionAuthorization::Ticket {
@@ -351,6 +363,26 @@ mod tests {
             user_id: UserId(Uuid::nil()),
             username: "alice".into(),
         }
+    }
+
+    fn agent_token() -> RequestAuthorization {
+        RequestAuthorization::AgentToken {
+            user_id: UserId(Uuid::nil()),
+            username: "agent-ci".into(),
+            credential_id: Uuid::nil(),
+        }
+    }
+
+    #[test]
+    fn an_agent_credential_is_never_a_full_user() {
+        // Every user-scoped and admin endpoint resolves its caller through
+        // `as_full_user`; an agent must never pass it.
+        assert!(agent_token().as_full_user().is_none());
+        assert!(!agent_token().is_session());
+        assert!(agent_token().is_agent());
+        assert!(!user_token().is_agent());
+        assert!(!user_session().is_agent());
+        assert!(login_too_old(&agent_token(), Some(100), 100, 3600));
     }
 
     #[test]
@@ -379,8 +411,6 @@ mod tests {
 
     #[test]
     fn login_age_policy() {
-        use super::login_too_old;
-
         assert!(!login_too_old(&user_session(), Some(100), 200, 3600));
         assert!(login_too_old(&user_session(), Some(100), 3700, 3600));
         assert!(login_too_old(&user_session(), None, 100, 3600));

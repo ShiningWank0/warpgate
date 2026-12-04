@@ -1,5 +1,7 @@
+#![recursion_limit = "256"]
 mod commands;
 mod config;
+mod fork_log_lines;
 mod listener_supervisor;
 mod logging;
 

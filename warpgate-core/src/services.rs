@@ -187,9 +187,8 @@ impl Services {
         params: GlobalParams,
     ) -> Result<Self> {
         let db = connect_to_db_and_migrate(&config, &params).await?;
-        let recordings = Arc::new(SessionRecordings::new(db.clone(), &params));
-
         let cluster = Arc::new(Cluster::new(db.clone(), config.store.http.listen.port()).await?);
+        let recordings = Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id));
 
         let config = Arc::new(Mutex::new(config));
 
@@ -222,10 +221,6 @@ impl Services {
         let rate_limiter_registry = RateLimiterRegistry::new(db.clone());
         rate_limiter_registry.refresh().await?;
         let rate_limiter_registry = Arc::new(Mutex::new(rate_limiter_registry));
-
-        // Opt-in usage analytics reporter. Always spawned; it re-reads consent
-        // from the DB on every run and reports nothing unless enabled.
-        crate::analytics::start(db.clone());
 
         // Background cleanup task — always started; cleanup_expired() skips
         // work (and logs its own summary) when there is something to do, and

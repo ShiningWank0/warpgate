@@ -1,5 +1,5 @@
 [bumpver]
-current_version = "0.31.0-beta.2"
+current_version = "0.31.0"
 version_pattern = "MAJOR.MINOR.PATCH[-TAG[.INC0]]"
 commit = true
 tag = false
@@ -10,6 +10,9 @@ push = false
     '^version = "{version}"'
 ]
 "warpgate-admin/Cargo.toml" = [
+    '^version = "{version}"'
+]
+"warpgate-agent/Cargo.toml" = [
     '^version = "{version}"'
 ]
 "warpgate-ca/Cargo.toml" = [
@@ -28,6 +31,9 @@ push = false
     '^version = "{version}"'
 ]
 "warpgate-db-entities/Cargo.toml" = [
+    '^version = "{version}"'
+]
+"warpgate-discord/Cargo.toml" = [
     '^version = "{version}"'
 ]
 "warpgate-db-migrations/Cargo.toml" = [

@@ -1,12 +1,12 @@
 use sea_orm::prelude::Expr;
 use sea_orm::sea_query::{Alias, ExprTrait, Func, IntoCondition, SimpleExpr};
-use sea_orm::{ColumnTrait, Condition, DbBackend, EntityTrait, ModelTrait};
+use sea_orm::{ColumnTrait, Condition, DbBackend};
 use warpgate_common::{AdminPermission, AdminPermissionSet, WarpgateError};
 pub use warpgate_common_http::RequestAuthorization;
 pub use warpgate_core::db::is_unique_violation;
 use warpgate_core::logging::{AuditEvent, CredentialChange, CredentialChangedVia};
 use warpgate_core::resources::audit::{Audited, Unaudited};
-use warpgate_db_entities::{AdminRole, User};
+use warpgate_db_entities::User;
 
 use super::AdminContext;
 
@@ -54,19 +54,7 @@ pub async fn admin_permission_set(
     user_admin_permission_set(&ctx.services().db, full.user_id()).await
 }
 
-pub async fn user_admin_permission_set(
-    db: &sea_orm::DatabaseConnection,
-    user_id: warpgate_common::UserId,
-) -> Result<AdminPermissionSet, WarpgateError> {
-    let Some(user_model) = User::Entity::find_by_id(user_id).one(db).await? else {
-        return Ok(AdminPermissionSet::none());
-    };
-
-    let roles = user_model.find_related(AdminRole::Entity).all(db).await?;
-    Ok(AdminPermissionSet::from_roles(
-        roles.into_iter().map(Into::into),
-    ))
-}
+pub use warpgate_core::admin_permissions::user_admin_permission_set;
 
 pub async fn has_admin_permission(
     ctx: &warpgate_common_http::AuthenticatedRequestContext,
@@ -121,11 +109,16 @@ where
     I: IntoIterator<Item = SimpleExpr>,
 {
     let search_pattern = format!("%{}%", search.to_lowercase());
+    // SQLite's lower() folds ASCII letters only: a name with other capital
+    // letters (such as full-width ones) is also found as it is spelled
+    let exact_pattern = format!("%{search}%");
 
     expressions
         .into_iter()
         .fold(Condition::any(), |condition, expression| {
-            condition.add(Expr::expr(Func::lower(expression)).like(search_pattern.clone()))
+            condition
+                .add(Expr::expr(Func::lower(expression.clone())).like(search_pattern.clone()))
+                .add(Expr::expr(expression).like(exact_pattern.clone()))
         })
 }
 
