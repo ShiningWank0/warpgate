@@ -43,3 +43,15 @@ chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	   
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {
+sftp_audit::packet_lengths_are_accepted_exactly_within_the_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if size == 0 || size > max_packet {	if size > max_packet {
+sftp_audit::packet_lengths_are_accepted_exactly_within_the_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if size == 0 || size > max_packet {	if size == 0 || size >= max_packet {
+sftp_audit::filling_takes_only_what_the_frame_still_needs	warpgate-protocol-ssh/src/sftp_rules.rs	Ok(needed.min(available))	Ok(needed)
+sftp_audit::string_sizes_are_accepted_exactly_within_the_limit_and_the_data	warpgate-protocol-ssh/src/sftp_rules.rs	    if size > max {	    if size >= max {
+sftp_audit::string_sizes_are_accepted_exactly_within_the_limit_and_the_data	warpgate-protocol-ssh/src/sftp_rules.rs	    if size > remaining {	    if false {
+sftp_audit::data_lengths_are_reported_without_truncation	warpgate-protocol-ssh/src/sftp_rules.rs	usize_to_u32(len).ok_or(DATA_LENGTH_REFUSED)	Ok(len as u32)
+sftp_audit::the_pending_table_never_passes_its_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if pending >= max_in_flight || duplicate {	if pending > max_in_flight || duplicate {
+sftp_audit::the_pending_table_never_passes_its_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if pending >= max_in_flight || duplicate {	if pending >= max_in_flight {
+sftp_audit::the_handle_table_never_passes_its_limit	warpgate-protocol-ssh/src/sftp_rules.rs	if handles >= max_handles {	if handles > max_handles {
+sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	if self.failed {	if false {
+sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	        self.failed = result.is_err();	
+sftp_audit::strings_stay_within_their_limit	warpgate-protocol-ssh/src/sftp_parser.rs	string_size(declared, packet.len(), max)?	string_size(declared, packet.len(), usize::MAX)?
