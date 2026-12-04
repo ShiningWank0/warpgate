@@ -71,6 +71,11 @@ store snapshots that let the player seek. If it fails, Warpgate logs one
 session ID and a reason. The recording keeps every byte of the session, but
 stores no further snapshots.
 
+Both emulators receive the session output through a filter that caps the
+numeric parameters of control sequences at the largest screen size and the
+body of each string sequence (OSC, DCS, SOS, PM, APC) at 1024 bytes. This does
+not change what the emulators draw, and the recording itself is not filtered.
+
 `SshChannelDenied1` records a request the target's
 [SSH channel policy](ssh-channel-policy.md) refused, with the same session
 ID and, for requests on an open channel, the channel ID.

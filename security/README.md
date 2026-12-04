@@ -39,6 +39,7 @@
 | 変異テスト | 判定を1行だけ壊した版（`security/kani/mutations.tsv`）では、対応する Kani の検証が必ず失敗する |
 | Rust | セッションの中身を読む端末エミュレータ（シェルコマンドの検出、録画のスナップショット）の中で失敗が起きても、そのチャネル（録画）の検出（スナップショット）が止まり監査イベントが 1 つ出るだけで、通信・録画・SFTP の監査・他のチャネルは続く |
 | ソース検査 | ゲートウェイのコードはプロセスを起動しない（除外は下の「プロセスを起動しない」を参照） |
+| Kani | 端末エミュレータに渡すバイト列の制限: どの状態・どのバイトでも、パニックせず、制御シーケンスの数値の引数は 1024 以下、文字列シーケンスの本体は 1024 バイト以下に収まり、1 バイトの入力に対する出力は 5 バイト以内。それ以外のバイトは変えずに渡す |
 
 ```mermaid
 flowchart LR
@@ -106,6 +107,7 @@ flowchart LR
 | 伏せ字ビュー: 秘密の照合と公開前の最終チェック | `warpgate-redact/src/core/matcher.rs` の `gate`、`decide` | Rust（全数テスト、秘密を埋め込んだランダム文書）。証明の範囲外 |
 | シェルコマンドの検出の隔離と停止、`ssh.shell_command_detection` | `warpgate-protocol-ssh/src/channel_audit.rs`（`detect`）、`command_detector.rs` | Rust（失敗の注入）。下の「セッションの中身を読む端末エミュレータ」を参照 |
 | 録画のスナップショット用エミュレータの隔離 | `warpgate-core/src/recordings/terminal.rs`（`on_screen`）、`protocols/terminal_screen.rs` | SQLite（失敗の注入） |
+| 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
 
@@ -131,6 +133,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 | `sftp_audit` | 判定の関数は引数（`u32`・`usize`・真偽値）のすべての値。文字列の読み取りは 8 バイトまでの入力。詳しくは下の「SFTP 監査のパーサ」の表のとおり。専用のジョブ（`KANI_SUITE=sftp`）で、ハーネス 1 本ごとに実行する |
+| `terminal_input` | フィルタの状態はすべての種類、数（引数の値と本体の長さ）は上限以内の `u16` の全値、入力は任意の 1 バイト。1 ステップだけを検証し、ループは数を 10 進で書き出す 4 回だけ。専用のジョブ（`KANI_SUITE=terminal`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 5 件で 45 分（ジョブの上限は 60 分） |
 
 上の `sftp_audit` 以外の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
@@ -288,6 +291,12 @@ SSH の通信は利用者や接続先が送るバイト列で、敵対的であ�
 （[`docs/ssh-audit.md`](../docs/ssh-audit.md)）。録画への書き込みはエミュレータより先に行うので、
 エミュレータが失敗しても録画のバイト列は欠けません。この隔離はリリースビルドがパニックを巻き戻す
 （`panic = "abort"` にしない）ことを前提にしています。
+
+どちらのエミュレータにも、セッションの中身をそのまま渡さず、`TerminalInputBounds`
+（[`terminal_input.rs`](../warpgate-common/src/terminal_input.rs)）を通してから渡します。私的な印のない
+制御シーケンス（CSI）の数値の引数は画面の最大の大きさ（1024）で頭打ちにし、文字列シーケンス
+（OSC、DCS、SOS、PM、APC）の本体は 1024 バイトまで渡して残りを捨てます。どちらもエミュレータが画面に描く
+結果を変えません。録画そのものには何も手を加えません。1 バイトずつの処理は Kani で証明します（専用のジョブ、`KANI_SUITE=terminal`）。
 
 第三者のエミュレータ全体を Kani で証明するのは現実的ではありません（対象のコードと状態が大きいため）。代わりに、テスト用の仕掛けでエミュレータの中に失敗を起こし、隔離の働きを確かめます。
 

@@ -14,6 +14,7 @@ pub mod http_headers;
 pub mod secrets;
 pub mod ssh_channel_policy;
 mod state;
+pub mod terminal_input;
 pub mod ticket_policy;
 pub mod ticket_request_policy;
 mod try_macro;

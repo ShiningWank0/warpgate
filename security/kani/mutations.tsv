@@ -60,3 +60,8 @@ sftp_audit::the_handle_table_never_passes_its_limit	warpgate-protocol-ssh/src/sf
 sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	if self.failed {	if false {
 sftp_audit::an_error_stops_the_parser_for_good	warpgate-protocol-ssh/src/sftp_rules.rs	        self.failed = result.is_err();	
 sftp_audit::strings_stay_within_their_limit	warpgate-protocol-ssh/src/sftp_parser.rs	string_size(declared, packet.len(), max)?	string_size(declared, packet.len(), usize::MAX)?
+terminal_input	warpgate-common/src/terminal_input.rs	value: if value < MAX_PARAMETER {	value: if true {
+terminal_input	warpgate-common/src/terminal_input.rs	value.saturating_mul(10)	value.saturating_mul(1)
+terminal_input	warpgate-common/src/terminal_input.rs	out.push_number(value);	
+terminal_input	warpgate-common/src/terminal_input.rs	} else if len < MAX_STRING_BODY {	} else if true {
+terminal_input	warpgate-common/src/terminal_input.rs	(mode, Output::byte(byte))	(mode, Output::empty())

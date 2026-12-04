@@ -32,6 +32,9 @@ redact_files=(redact_path redact_types redact_tree)
 # The SFTP audit parser's harness file: each harness in it runs on its own.
 # They and their mutants run only with KANI_SUITE=sftp, in a job of their own.
 sftp_files=(sftp_audit)
+# The terminal input bounds' harness file: each harness in it runs on its own.
+# They and their mutants run only with KANI_SUITE=terminal, in a job of their own.
+terminal_files=(terminal_input)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
@@ -43,13 +46,14 @@ sources=(
     warpgate-named-ops/src/decision.rs
     warpgate-protocol-ssh/src/sftp_parser.rs
     warpgate-protocol-ssh/src/sftp_rules.rs
+    warpgate-common/src/terminal_input.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
@@ -71,6 +75,8 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # redaction harness at 10 min = 350 min.
 # Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
 # 8 SFTP harnesses + 12 SFTP mutants at 5 min = 100 min.
+# Worst case with KANI_SUITE=terminal (its job's limit must stay above it):
+# 4 terminal input harnesses + 5 terminal input mutants at 5 min = 45 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;
@@ -126,11 +132,17 @@ status=0
 cd "$work_dir/src"
 
 sftp_run=()
+terminal_run=()
 case "${KANI_SUITE:-}" in
     sftp)
         harnesses=()
         redact_files=()
         sftp_run=("${sftp_files[@]}")
+        ;;
+    terminal)
+        harnesses=()
+        redact_files=()
+        terminal_run=("${terminal_files[@]}")
         ;;
     "") ;;
     *)
@@ -155,7 +167,7 @@ for harness in "${harnesses[@]}"; do
     judge "$harness" "$rc" "$log"
 done
 
-for file in "${redact_files[@]}" "${sftp_run[@]}"; do
+for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}"; do
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         printf '\nVerifying %s::%s\n' "$file" "$harness"
         log="$work_dir/$file.$harness.log"
@@ -177,13 +189,16 @@ done
 while IFS=$'\t' read -r harness file from to; do
     [[ -z "$harness" || "$harness" == \#* ]] && continue
     # FILE::HARNESS names one harness of a file. The SFTP audit's rows run
-    # only with KANI_SUITE=sftp, and only they run then.
+    # only with KANI_SUITE=sftp, the terminal input bounds' rows only with
+    # KANI_SUITE=terminal, and only a suite's rows run with it.
     proof_file=${harness%%::*}
+    row_suite=
     if [[ " ${sftp_files[*]} " == *" $proof_file "* ]]; then
-        [[ "${KANI_SUITE:-}" == sftp ]] || continue
-    elif [[ "${KANI_SUITE:-}" == sftp ]]; then
-        continue
+        row_suite=sftp
+    elif [[ " ${terminal_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=terminal
     fi
+    [[ "$row_suite" == "${KANI_SUITE:-}" ]] || continue
     args=()
     if [[ "$harness" == *::* ]]; then
         args=(--harness "${harness#*::}")
