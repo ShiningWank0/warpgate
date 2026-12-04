@@ -645,3 +645,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "channel_audit_sftp_tests.rs"]
+mod sftp_tests;

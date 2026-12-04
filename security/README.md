@@ -16,6 +16,8 @@
 | Kani | ブラウザー承認による MFA には、その承認の検証を必要とする |
 | Kani | MFA で足りない要素があるときは、求める要素が必ず 1 つ以上あり、TOTP とは別の要素が必要なのにそのユーザーとプロトコルで出せるものがなければログインを拒否する（受け入れも、何も求めない要求もしない） |
 | Rust | アカウントの認証ポリシーと MFA を組み合わせ、TOTP 単独を拒否し、検証済みのブラウザー承認を扱える。TOTP しか持たないユーザーは、Web では拒否され、SSH・RDP・VNC ではブラウザー承認を求められ、TOTP だけでは受け入れられない |
+| Kani | SFTP 監査のパーサの、長さ・上限・表の大きさについての判定（`sftp_rules.rs` の関数）は、引数のすべての値で、オーバーフローせず、取り出す範囲がデータの中にあり、表が上限を超えず、規則どおりのときだけ拒否する。最初のエラーの後は、どの呼び出しも中の処理を実行せずに拒否する。長さ付きの文字列の読み取りは 8 バイトまでの任意の入力でバイトの扱いまで確認する（詳しくは下の「SFTP 監査のパーサ」） |
+| Rust | SFTP 監査のパーサは、2500〜5000 組の要求と応答からなるランダムなセッション（表を 1024 件まで埋め、パス・ハンドル・パケットを上限ちょうどにする）を変更前の実装と同じイベントで同じ順に報告し、同じ区切りで止まり、上限を 1 つ超えた所でちょうど拒否する。壊したストリームでも、壊れる前までは同じに報告する。各上限ちょうどと 1 つ超え、読み書きと名前の変更で記録する項目、エラー後の停止は名前付きのテストでも確認する |
 | Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
 | Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
 | Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで。有効化の時点で申請し直せない状態（ロールを外された、ロール保持者限定になった等）なら有効化しない |
@@ -75,6 +77,7 @@ flowchart LR
 | SSH チャネルポリシー（種類ごとの許可） | `warpgate-common/src/ssh_channel_policy.rs` | Kani、Rust |
 | 要求とチャネルの種類の対応、拒否応答 | `warpgate-protocol-ssh/src/server/russh_handler.rs`（`policy_kind`、`refuse`） | Rust、e2e。証明の範囲外 |
 | メニュー経由の要求の再確認 | `warpgate-protocol-ssh/src/server/channel_policy.rs` と `ssh_channel_policy.rs` の `first_refused` | Kani（`first_refused`）、Rust、e2e |
+| SFTP 監査のパーサ（パケットの区切り、要求と応答の対応、表の上限、エラー後の停止） | `warpgate-protocol-ssh/src/sftp_parser.rs`。`sftp_audit.rs` の `SftpAudit` が `Session::observe` を呼び、`channel_audit.rs` の `observe_sftp` はエラーでパーサを捨て、通信はそのまま転送する | Kani（`sftp_audit`。判定の関数とエラー後の停止はすべての値、文字列の読み取りは 8 バイトまで）、clippy の禁止設定、Rust（上限ごとのテスト、ランダムテスト、変更前の実装との比較、`ChannelAudit` のテスト）。パケットの区切り、要求と応答の解析、表の操作は Rust のテストだけ。監査イベントの書き出し（`tracing`）と表示用の文字列への変換は証明の範囲外 |
 | チケットを申請できるか（`may_request_ticket_for`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請対象一覧で使う | Kani、Rust、SQLite、e2e |
 | `ticket_requests_disabled` | `warpgate-core/src/ticket_requests.rs`、`ticket_request_targets.rs` | e2e |
 | 自動承認の条件 | `ticket_request_policy.rs` の `auto_approves` | Kani、Rust、e2e |
@@ -127,10 +130,11 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
 | `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
+| `sftp_audit` | 判定の関数は引数（`u32`・`usize`・真偽値）のすべての値。文字列の読み取りは 8 バイトまでの入力。詳しくは下の「SFTP 監査のパーサ」の表のとおり。専用のジョブ（`KANI_SUITE=sftp`）で、ハーネス 1 本ごとに実行する |
 
-上の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
+上の `sftp_audit` 以外の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
-`check.sh` は、上の 8 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
+`check.sh` は、その 8 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
@@ -139,7 +143,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 GitHub Actions（Linux x86-64）でだけ実行し、開発用のマシンでは実行しません。
 
 SQLite テストは、その判定を行ロック下で使う処理と申請のトランザクションを
-確認します。DB エンジン、暗号実装、SSH の通信処理全体は証明の範囲外です。
+確認します。DB エンジン、暗号実装、SSH の通信処理全体は証明の範囲外です（SFTP 監査のパーサは例外。下の「SFTP 監査のパーサ」を参照）。
 分散構成の期限判定は、各 Warpgate ノードの UTC 時刻に依存します。
 
 ### 空の証明にしないための確認
@@ -161,6 +165,80 @@ CI と同じチェックは次のコマンドです（Linux x86-64 の CI 用。
 bash security/kani/check.sh
 cargo test --locked -p warpgate-common -p warpgate-core --features warpgate-core/sqlite --lib security_invariant
 ```
+
+## SFTP 監査のパーサ
+
+SFTP の監査（[`sftp_audit.rs`](../warpgate-protocol-ssh/src/sftp_audit.rs)）は、
+クライアントとターゲットが送るバイト列からパケットを切り出し、要求と応答を対応させて
+監査イベントにします。このバイト列は敵対的でありえます。解析は
+[`sftp_parser.rs`](../warpgate-protocol-ssh/src/sftp_parser.rs) に、長さ・上限・表の大きさについての
+判定はすべて [`sftp_rules.rs`](../warpgate-protocol-ssh/src/sftp_rules.rs) の小さな関数にあり、
+どちらも `std` だけを使います。Kani のハーネス（[`sftp_audit.rs`](kani/sftp_audit.rs)）は
+この 2 つのファイルをコピーせずに読み込みます。解析側は長さや個数の計算を自分では行わず、
+必ずこれらの関数を呼びます。
+
+パーサがエラーを返すと、`channel_audit.rs` の `observe_sftp` はパーサを捨て、
+そのチャネルでは以後解析しません。通信の転送はパーサの結果に関係なく続きます。
+
+**Kani で証明すること**（判定の関数は引数のすべての値で。入力の長さの上限はありません）
+
+| ハーネス | 対象 | 範囲 | 証明する性質 |
+| --- | --- | --- | --- |
+| `packet_lengths_are_accepted_exactly_within_the_limit` | `frame_length` | 宣言された長さは `u32`、上限は `usize` のすべての値 | 1 以上・上限以下のときだけ受け入れ、フレーム長は長さ欄 4 バイトとの和でオーバーフローしない |
+| `filling_takes_only_what_the_frame_still_needs` | `bytes_to_take` | 3 つの `usize` のすべての値 | 取り込むバイト数は手元の入力とフレームの残りを超えず、取れるだけ取る。保持がフレームより長ければ拒否 |
+| `string_sizes_are_accepted_exactly_within_the_limit_and_the_data` | `string_size` | 宣言された長さは `u32`、残りと上限は `usize` のすべての値 | 上限以内でデータが揃っているときだけ受け入れ、取り出す範囲は残りのデータの中にある |
+| `data_lengths_are_reported_without_truncation` | `data_length` | `usize` のすべての値 | 報告する長さを切り詰めない。パケットに入る長さ（`MAX_PACKET_SIZE` 以下）は必ず表せる |
+| `the_pending_table_never_passes_its_limit` | `admit_request` | 件数と上限は `usize`、重複は真偽値のすべての値 | 空きがあり、同じ id が待っていないときだけ受け入れ、受け入れた後も上限以内 |
+| `the_handle_table_never_passes_its_limit` | `admit_handle` | 件数と上限は `usize` のすべての値 | 空きがあるときだけ受け入れ、受け入れた後も上限以内（既にあるハンドルの置き換えも、表が一杯なら拒否） |
+| `an_error_stops_the_parser_for_good` | `Gate::run`（`Session::observe` はすべての呼び出しをこれに通す） | 中の処理の結果を毎回任意に選ぶ 5 回の呼び出し | 最初のエラーまでは中の処理を実行してその結果を返し、以後は中の処理を実行せず常に停止のエラーを返す |
+| `strings_stay_within_their_limit` | `string` | 任意の 8 バイトまでの入力、上限は `usize` の任意の値 | 上限以内で全体が揃った文字列だけを読み、範囲外アクセスがない |
+
+各ハーネスには `kani::cover!`（上限ちょうど、上限を 1 つ超える、空のパケット、表が一杯になる、
+実際の上限値など）があり、`mutations.tsv` の SFTP の 12 行（比較の `>=` を `>` にする、
+検査を 1 つ外す、停止のフラグの確認や設定を外す、など）はそれぞれ対応するハーネスを失敗させます。
+どのハーネスも上限（1 本・変異 1 件ごとに 5 分と 10 GiB）に収まるように作っています。判定の関数の
+証明はループもヒープも使わず、停止の証明は真偽値だけの 5 回のループ、文字列の証明は固定長の配列だけを
+使います。専用のジョブの最悪の合計は 8 本 + 変異 12 件で 100 分です（ジョブの上限は 115 分）。
+
+**clippy で禁止すること**: `sftp_parser.rs` と `sftp_rules.rs` は、モジュール単位で
+`clippy::indexing_slicing`、`clippy::arithmetic_side_effects`、`clippy::as_conversions`、
+`clippy::unwrap_used`、`clippy::expect_used`、`clippy::panic`、`clippy::unreachable`、
+`clippy::todo`、`clippy::unimplemented` を禁止しています。バイトは `get`、`split_at_checked`、
+`split_first_chunk` などの検査付きの方法でだけ読みます。CI の `Clippy`（`just clippy`、
+`cargo cranky --workspace --all-features`）がこの禁止を確かめます（テスト用のコードは対象外）。
+メモリ確保の失敗と、標準ライブラリの `Vec::insert`・`Vec::remove`（位置は直前の二分探索の結果）の
+中での失敗は、この禁止の範囲外です。
+
+**Rust のテストだけで確かめること**: パケットの区切り（`Frames::feed`）、要求と応答の解析
+（種類ごとの項目の読み取り）、保留中の要求の表とハンドルの表の操作（並び順、置き換え、削除）、
+解析側が判定の関数を正しい引数で呼んでいること。これらをバイト列の上で Kani にかけると、
+6〜14 バイトの入力でも 5 分か 10 GiB の上限に達したため（`Vec` の上の操作が原因と見ています）、
+証明には含めていません。代わりに次のテストがあります。
+
+- 名前付きのテスト（[`sftp_audit_limit_tests.rs`](../warpgate-protocol-ssh/src/sftp_audit_limit_tests.rs)）:
+  保留中の要求 1024 件と 1 件超え、同じ id の 2 回目、ハンドル 1024 件と 1 件超え、
+  パス 4096 バイトと 1 バイト超え、ハンドル 256 バイトと 1 バイト超え（両方向）、
+  パケット 512 KiB と 1 バイト超え、読み取り・書き込み・名前の変更（拡張を含む）で記録する
+  パス・位置・長さ・転送量、閉じたハンドルの忘却、エラー後に両方向の呼び出しを拒否し何も報告しないこと。
+- ランダムテスト（[`sftp_audit_random_tests.rs`](../warpgate-protocol-ssh/src/sftp_audit_random_tests.rs)）:
+  1 ケースあたり 2500〜5000 組の要求と応答（`MIN_OPS` 以上。表の上限 1024 を何度も越える長さ）を
+  ランダムな位置で区切って流し、毎回の区切りで、変更前の実装（テスト専用のコピー）と同じイベントを
+  同じ順に報告し、同じ区切りで同じエラーになることを確かめます。正常なセッション、上限を 1 つ超える
+  セッション、壊したセッション（バイトの反転、切り詰め、誤った長さ、ゴミ、重複した id、
+  要求のない応答、長すぎる長さ）の 3 本で、各 30 ケース（`SFTP_FUZZ_CASES`、種は固定で
+  `SFTP_FUZZ_SEED` で変更可）。どれも解析したパケット数と報告したイベント数の下限を確かめ、
+  途中で止まった実行は失敗にします。
+- `ChannelAudit` のテスト（[`channel_audit_sftp_tests.rs`](../warpgate-protocol-ssh/src/channel_audit_sftp_tests.rs)）:
+  拒否されたストリームではパーサを捨てて通信は続け、同じチャネルで解析を再開しないこと。
+
+解析側が判定の関数を呼ぶ箇所は Kani の対象外なので、そこを 1 行ずつ壊した 8 通り（判定の関数に渡す
+引数を変える、バッファを空にしない、ハンドルの上限検査を外す、停止のフラグの確認や設定を外す、など）で
+上のテストが失敗することを、この変更の作成時に手元で確かめました（CI では実行しません）。
+バッファを空にしない変更は解析を無限ループさせるため、120 秒の制限（変更しない場合のテストは約 3 秒）で
+止まったことを検出とみなしました。
+
+**範囲外**: 監査イベントの書き出し（`tracing`）、パスの表示用の文字列への変換、
+SSH の通信処理そのもの。
 
 ## 伏せ字ビュー（warpgate-redact）
 
