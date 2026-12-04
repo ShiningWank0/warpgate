@@ -21,20 +21,7 @@
     } from 'svelte-spa-router'
     import active from 'svelte-spa-router/active'
     import { wrap } from 'svelte-spa-router/wrap'
-    import AnalyticsConsentModal from './AnalyticsConsentModal.svelte'
     import { ADMIN_PERMISSIONS } from './lib/store'
-
-    let showAnalyticsModal = $state(false)
-    $effect(() => {
-        if (
-            ($serverInfo?.shouldPromptAnalytics ?? false) &&
-            $serverInfo?.adminPermissions?.configEdit
-        ) {
-            setTimeout(() => {
-                showAnalyticsModal = true
-            }, 1000)
-        }
-    })
 
     async function init() {
         await reloadServerInfo()
@@ -217,10 +204,6 @@
         </footer>
     </div>
 </Loadable>
-
-{#if showAnalyticsModal}
-    <AnalyticsConsentModal bind:isOpen={showAnalyticsModal} />
-{/if}
 
 <style lang="scss">
     @media (max-width: 767px) {

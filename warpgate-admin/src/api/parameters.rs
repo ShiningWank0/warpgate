@@ -1,4 +1,3 @@
-use poem_openapi::param::Query;
 use poem_openapi::payload::Json;
 use poem_openapi::types::{ParseError, ParseFromJSON, ParseResult};
 use poem_openapi::{ApiResponse, Object, OpenApi};
@@ -157,8 +156,6 @@ struct ParameterValues {
     // None = AuthStateStore's TIMEOUT
     pub admin_approval_timeout_seconds: Option<i64>,
     pub admin_approval_grace_period_seconds: Option<i64>,
-    pub analytics_consent: Parameters::AnalyticsConsent,
-    pub analytics_normal: bool,
     pub recordings_enable: bool,
     pub recordings_storage: RecordingsStorageConfig,
     pub gitops_source: Option<GitopsSource>,
@@ -219,8 +216,6 @@ impl ParameterValues {
             web_approval_grace_period_seconds: parameters.web_approval_grace_period_seconds,
             admin_approval_timeout_seconds: parameters.admin_approval_timeout_seconds,
             admin_approval_grace_period_seconds: parameters.admin_approval_grace_period_seconds,
-            analytics_consent: parameters.analytics_consent,
-            analytics_normal: parameters.analytics_normal,
             recordings_enable: parameters.recordings_enable,
             recordings_storage: parameters.recordings_storage_config()?,
             gitops_git_password_set: matches!(
@@ -344,8 +339,6 @@ struct ParameterUpdate {
     pub admin_approval_timeout_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub admin_approval_grace_period_seconds: Option<Option<i64>>,
-    pub analytics_consent: Option<Parameters::AnalyticsConsent>,
-    pub analytics_normal: Option<bool>,
     pub recordings_enable: Option<bool>,
     pub recordings_storage: Option<RecordingsStorageConfig>,
     #[oai(deserialize_with = "parse_nullable")]
@@ -394,24 +387,10 @@ async fn store_logo(admin: &AdminContext, logo: Option<String>) -> Result<(), Wa
     Ok(())
 }
 
-#[derive(Serialize, Object)]
-struct AnalyticsPreview {
-    /// The target URL the report would be POSTed to.
-    url: String,
-    /// Pretty-printed JSON request body that would be sent.
-    payload: String,
-}
-
 #[derive(ApiResponse)]
 enum GetParametersResponse {
     #[oai(status = 200)]
     Ok(Json<ParameterValues>),
-}
-
-#[derive(ApiResponse)]
-enum GetAnalyticsPreviewResponse {
-    #[oai(status = 200)]
-    Ok(Json<AnalyticsPreview>),
 }
 
 #[derive(ApiResponse)]
@@ -447,27 +426,6 @@ impl Api {
         let mut values = ParameterValues::stored(&*admin.parameters().await?)?;
         values.redact();
         Ok(GetParametersResponse::Ok(Json(values)))
-    }
-
-    #[oai(
-        path = "/parameters/analytics-preview",
-        method = "get",
-        operation_id = "get_analytics_preview"
-    )]
-    async fn api_analytics_preview(
-        &self,
-        admin: AdminContext,
-        normal: Query<bool>,
-    ) -> Result<GetAnalyticsPreviewResponse, WarpgateError> {
-        admin.require(AdminPermission::ConfigEdit)?;
-
-        let (url, payload) =
-            warpgate_core::analytics::preview(&admin.services().db, normal.0).await?;
-
-        Ok(GetAnalyticsPreviewResponse::Ok(Json(AnalyticsPreview {
-            url,
-            payload: serde_json::to_string_pretty(&payload)?,
-        })))
     }
 
     #[oai(
@@ -584,8 +542,6 @@ impl Api {
             body.admin_approval_timeout_seconds.map_or(NotSet, Set);
         parameters.admin_approval_grace_period_seconds =
             body.admin_approval_grace_period_seconds.map_or(NotSet, Set);
-        parameters.analytics_consent = body.analytics_consent.map_or(NotSet, Set);
-        parameters.analytics_normal = body.analytics_normal.map_or(NotSet, Set);
 
         parameters.recordings_enable = body.recordings_enable.map_or(NotSet, Set);
         parameters.recordings_storage = storage.map_or(NotSet, Set);

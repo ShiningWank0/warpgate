@@ -222,10 +222,6 @@ impl Services {
         rate_limiter_registry.refresh().await?;
         let rate_limiter_registry = Arc::new(Mutex::new(rate_limiter_registry));
 
-        // Opt-in usage analytics reporter. Always spawned; it re-reads consent
-        // from the DB on every run and reports nothing unless enabled.
-        crate::analytics::start(db.clone());
-
         // Background cleanup task — always started; cleanup_expired() skips
         // work (and logs its own summary) when there is something to do, and
         // re-reads the enabled flag from the DB on each run.
