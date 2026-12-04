@@ -611,6 +611,15 @@ mod tests {
         assert!(audited(other_id, "SshShellCommandAuditGap1").is_empty());
     }
 
+    /// The default configuration runs no command detection
+    #[test]
+    fn the_default_configuration_creates_no_emulator() {
+        let mut audit = ChannelAudit::new(UserSessionId(Uuid::new_v4()), Uuid::new_v4());
+        let enabled = warpgate_common::SshConfig::default().shell_command_detection;
+        audit.start_command_detection(enabled, 80, 24);
+        assert!(matches!(audit.detection, Detection::Off));
+    }
+
     /// With `ssh.shell_command_detection` off, no emulator is created and no
     /// command is logged, while the recording is unchanged
     #[tokio::test]

@@ -193,8 +193,8 @@ SSH の通信は利用者や接続先が送るバイト列で、敵対的であ�
 次の 2 か所でこのバイト列を第三者の端末エミュレータ（`vt100` クレート）に通します。
 
 - シェルコマンドの検出（[`command_detector.rs`](../warpgate-protocol-ssh/src/command_detector.rs)）。
-  PTY のあるチャネルで、SSH と Web SSH の両方。`ssh.shell_command_detection`（既定は有効）で止められ、
-  止めたときはエミュレータを作りません。
+  PTY のあるチャネルで、SSH と Web SSH の両方。`ssh.shell_command_detection`（既定は無効）で有効にでき、
+  無効のときはエミュレータを作りません。
 - 録画のスナップショット（[`terminal_screen.rs`](../warpgate-core/src/protocols/terminal_screen.rs)）。
   端末の録画（SSH、Web SSH、Kubernetes）で、録画の出力をすべて通します。上の設定とは関係なく動きます。
 

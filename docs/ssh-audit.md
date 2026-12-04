@@ -33,26 +33,31 @@ also supports connection-level correlation for port-forward-only use.
 Within Warpgate, the `SshSessionLinked1` audit event maps the user-session
 UUID to the `target_session_id` used by its recordings. The
 `SshExecRequested1` event records the original exec request.
-`SshShellCommandObserved1` is an inference from the visible terminal stream.
+`SshShellCommandObserved1`, logged only when shell command detection is on,
+is an inference from the visible terminal stream.
 For exact process execution and file access, collect target OS audit events
 and join them through the trusted session-start evidence. Treat environment
 values read from an already-running user shell as user-controlled.
 
 ## Shell command detection
 
-On channels with a terminal (PTY), Warpgate infers the commands a user enters
-from the terminal stream and logs each one as `SshShellCommandObserved1`. The
-same detection runs for web SSH sessions. It is on by default and can be
-switched off:
+On channels with a terminal (PTY), Warpgate can infer the commands a user
+enters from the terminal stream and log each one as
+`SshShellCommandObserved1`. The same setting applies to web SSH sessions.
+It is off by default. To switch it on:
 
 ```yaml
 ssh:
-  shell_command_detection: false
+  shell_command_detection: true
 ```
 
-When it is off, Warpgate does not run the terminal emulator that detection
-uses, and logs no `SshShellCommandObserved1` events. Recordings are not
-affected by this setting.
+When it is on, Warpgate runs a terminal emulator over the output of each PTY
+channel and reads the submitted command line from the emulated screen.
+
+When it is off, that emulator does not run and no `SshShellCommandObserved1`
+events are logged. Commands typed into an interactive shell are then found by
+replaying the session recording. `SshExecRequested1` records exec requests
+exactly either way, and recordings are not affected by this setting.
 
 If detection fails on a channel, Warpgate logs one
 `SshShellCommandAuditGap1` event with the session ID, the channel ID and a
