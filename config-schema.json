@@ -151,7 +151,7 @@
         "proxy_protocol": false,
         "session_max_age": null,
         "session_open_timeout": null,
-        "shell_command_detection": true,
+        "shell_command_detection": false,
         "target_handshake_timeout": "30s",
         "ticket_max_ttl": null
       }
@@ -747,9 +747,9 @@
           "default": null
         },
         "shell_command_detection": {
-          "description": "Infer shell commands from the terminal stream of PTY channels and log\nthem as `SshShellCommandObserved1`. When off, no terminal emulator is\ncreated for command detection. Applies to SSH and web SSH sessions.",
+          "description": "Infer shell commands from the terminal stream of PTY channels and log\nthem as `SshShellCommandObserved1`. Off by default. When off, no\nterminal emulator is created for command detection. Applies to SSH and\nweb SSH sessions.",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "target_handshake_timeout": {
           "description": "Deadline for a target to accept the connection and complete key exchange.\nCovers the TCP connect (or the direct-tcpip hop through a jump host) and the\nSSH handshake, but not authentication. Set to `0s` to wait forever.",

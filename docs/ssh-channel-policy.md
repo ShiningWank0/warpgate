@@ -74,7 +74,9 @@ Use **Exec only, no forwarding**: `exec` on and every other switch off.
 
 - An exec request is recorded exactly, as `SshExecRequested1` with the
   command. Input to an interactive shell is only inferred from the terminal
-  stream (`SshShellCommandObserved1`).
+  stream (`SshShellCommandObserved1`), and only when
+  `ssh.shell_command_detection` is on (it is off by default). Otherwise it is
+  found by replaying the session recording.
 - Without a terminal, the target cannot prompt (for example for a `sudo`
   password), and the command's output is not interleaved with terminal
   control sequences.
