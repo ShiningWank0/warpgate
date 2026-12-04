@@ -61,6 +61,10 @@ enum State {
 pub struct CommandDetector {
     parser: vt100::Parser,
     state: State,
+    /// Makes the next call panic, standing in for a failure inside the
+    /// emulator, so tests can show what the caller does with one.
+    #[cfg(test)]
+    fail_next: bool,
 }
 
 impl CommandDetector {
@@ -69,10 +73,30 @@ impl CommandDetector {
         Self {
             parser: vt100::Parser::new(rows, cols, 0),
             state: State::Idle,
+            #[cfg(test)]
+            fail_next: false,
         }
     }
 
+    #[cfg(test)]
+    pub const fn fail_next_call(&mut self) {
+        self.fail_next = true;
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::panic)]
+    fn injected_failure(&self) {
+        if self.fail_next {
+            panic!("injected command detection failure");
+        }
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    const fn injected_failure(&self) {}
+
     pub fn on_resize(&mut self, cols: u16, rows: u16) {
+        self.injected_failure();
         let (cols, rows) = sane_size(cols, rows);
         self.parser.screen_mut().set_size(rows, cols);
         self.state = match self.state {
@@ -85,6 +109,7 @@ impl CommandDetector {
     /// Feed client keystrokes. Drives state transitions only; input bytes are
     /// never rendered (the target echoes them back through `on_output`).
     pub fn on_input(&mut self, data: &[u8]) {
+        self.injected_failure();
         for &b in data {
             match self.state {
                 State::Idle | State::Submitted { .. } | State::Discarded { .. } => {}
@@ -104,6 +129,7 @@ impl CommandDetector {
     /// and fully rendered.
     #[must_use]
     pub fn on_output(&mut self, data: &[u8]) -> Option<String> {
+        self.injected_failure();
         if matches!(self.state, State::Idle) {
             self.state = State::Output;
         }

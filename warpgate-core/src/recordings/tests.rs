@@ -645,3 +645,129 @@ async fn s3_reads_from_an_offset_and_reports_the_size() {
         .unwrap();
     assert_eq!(body, b"456789");
 }
+
+/// The file `name` inside a directory named `folder`, anywhere under `root`
+fn find_file(root: &Path, folder: &str, name: &str) -> PathBuf {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().is_some_and(|n| n == name)
+                && dir.file_name().is_some_and(|n| n == folder)
+            {
+                return path;
+            }
+        }
+    }
+    panic!("{name} of {folder} not found under {}", root.display());
+}
+
+/// A failure inside the recording's terminal emulator ends keyframe snapshots
+/// for that recording with one gap event. Every write still succeeds, and the
+/// data stream holds every byte.
+#[tokio::test]
+async fn a_screen_failure_stops_snapshots_and_keeps_every_byte() {
+    let events = crate::approvals::tests::audit_events();
+    for fail_on_resize in [false, true] {
+        let h = Harness::new(None).await;
+        let recorder: TerminalRecorder = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        let recording_id = recorder.recording_id().to_string();
+
+        recorder.write_pty_resize(80, 24).await.unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Output, b"before\r\n")
+            .await
+            .unwrap();
+        recorder.fail_screen_next_call().await;
+        if fail_on_resize {
+            recorder.write_pty_resize(100, 30).await.unwrap();
+        } else {
+            recorder
+                .write(TerminalRecordingStreamId::Output, b"during")
+                .await
+                .unwrap();
+        }
+        assert!(recorder.screen_failed().await);
+        recorder
+            .write(TerminalRecordingStreamId::Input, b"typed")
+            .await
+            .unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Error, b"after")
+            .await
+            .unwrap();
+        recorder.write_pty_resize(120, 40).await.unwrap();
+        recorder
+            .write(TerminalRecordingStreamId::Output, b"end")
+            .await
+            .unwrap();
+        assert!(recorder.screen_failed().await);
+        drop(recorder);
+        h.wait_for_writers(0).await;
+
+        let gaps = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|values| {
+                values.get("recording_id") == Some(&recording_id)
+                    && values.get("_type").map(String::as_str)
+                        == Some("TerminalRecordingSnapshotGap1")
+            })
+            .count();
+        assert_eq!(gaps, 1);
+
+        let recording = h.recording().await;
+        let path = find_file(
+            &h.root,
+            &recording.name,
+            RecordingFile::NDJsonData.filename(),
+        );
+        let items: Vec<TerminalRecordingItem> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        let mut data = Vec::new();
+        let mut resizes = 0;
+        let mut snapshots_after_failure = 0;
+        let mut snapshots = 0;
+        for item in &items {
+            match item {
+                TerminalRecordingItem::Data {
+                    stream, data: d, ..
+                } => {
+                    data.push((format!("{stream:?}"), d.to_vec()));
+                }
+                TerminalRecordingItem::PtyResize { .. } => resizes += 1,
+                TerminalRecordingItem::Snapshot { .. } => {
+                    snapshots += 1;
+                    if data.len() > 1 {
+                        snapshots_after_failure += 1;
+                    }
+                }
+            }
+        }
+        let mut expected = vec![("Output".to_owned(), b"before\r\n".to_vec())];
+        if !fail_on_resize {
+            expected.push(("Output".to_owned(), b"during".to_vec()));
+        }
+        expected.extend([
+            ("Input".to_owned(), b"typed".to_vec()),
+            ("Error".to_owned(), b"after".to_vec()),
+            ("Output".to_owned(), b"end".to_vec()),
+        ]);
+        assert_eq!(data, expected);
+        assert_eq!(resizes, if fail_on_resize { 3 } else { 2 });
+        assert_eq!(snapshots, 1, "only the keyframe before the failure");
+        assert_eq!(snapshots_after_failure, 0);
+    }
+}

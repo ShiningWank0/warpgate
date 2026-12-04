@@ -23,6 +23,10 @@ pub const fn sane_terminal_size(cols: u16, rows: u16) -> (u16, u16) {
 /// Headless VT that can make snapshots
 pub struct TerminalScreen {
     parser: vt100::Parser,
+    /// Makes the next call panic, standing in for a failure inside the
+    /// emulator, so tests can show what the caller does with one.
+    #[cfg(test)]
+    fail_next: bool,
 }
 
 impl Default for TerminalScreen {
@@ -36,19 +40,41 @@ impl TerminalScreen {
         let (cols, rows) = sane_terminal_size(cols, rows);
         Self {
             parser: vt100::Parser::new(rows, cols, 0),
+            #[cfg(test)]
+            fail_next: false,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn fail_next_call(&mut self) {
+        self.fail_next = true;
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::panic)]
+    fn injected_failure(&self) {
+        if self.fail_next {
+            panic!("injected terminal screen failure");
+        }
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    const fn injected_failure(&self) {}
+
     pub fn feed(&mut self, data: &[u8]) {
+        self.injected_failure();
         self.parser.process(data);
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.injected_failure();
         let (cols, rows) = sane_terminal_size(cols, rows);
         self.parser.screen_mut().set_size(rows, cols);
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
+        self.injected_failure();
         let screen = self.parser.screen();
         let mut out = Vec::new();
         if screen.alternate_screen() {
