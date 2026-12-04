@@ -14,7 +14,7 @@ use defaults::{
     _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
     _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
     _default_retention, _default_session_max_age, _default_ssh_inactivity_timeout,
-    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
+    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_true, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Object, Union};
@@ -524,6 +524,12 @@ pub struct SshConfig {
     )]
     #[schemars(with = "String")]
     pub target_handshake_timeout: Duration,
+
+    /// Infer shell commands from the terminal stream of PTY channels and log
+    /// them as `SshShellCommandObserved1`. When off, no terminal emulator is
+    /// created for command detection. Applies to SSH and web SSH sessions.
+    #[serde(default = "_default_true")]
+    pub shell_command_detection: bool,
 }
 
 impl Default for SshConfig {
@@ -542,6 +548,7 @@ impl Default for SshConfig {
             session_max_age: None,
             ticket_max_ttl: None,
             target_handshake_timeout: _default_ssh_target_handshake_timeout(),
+            shell_command_detection: true,
         }
     }
 }
@@ -1266,6 +1273,15 @@ mod tests {
                 .unwrap()
                 .contains(r#""keepalive_interval":"1m""#)
         );
+    }
+
+    #[test]
+    fn shell_command_detection_is_on_unless_configured_off() {
+        assert!(SshConfig::default().shell_command_detection);
+        let unset: SshConfig = serde_json::from_str("{}").unwrap();
+        assert!(unset.shell_command_detection);
+        let off: SshConfig = serde_json::from_str(r#"{"shell_command_detection": false}"#).unwrap();
+        assert!(!off.shell_command_detection);
     }
 
     #[test]
