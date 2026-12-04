@@ -31,6 +31,8 @@
 | SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
 | SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
 | 変異テスト | 判定を1行だけ壊した版（`security/kani/mutations.tsv`）では、対応する Kani の検証が必ず失敗する |
+| Rust | セッションの中身を読む端末エミュレータ（シェルコマンドの検出、録画のスナップショット）の中で失敗が起きても、そのチャネル（録画）の検出（スナップショット）が止まり監査イベントが 1 つ出るだけで、通信・録画・SFTP の監査・他のチャネルは続く |
+| ソース検査 | ゲートウェイのコードはプロセスを起動しない（除外は下の「プロセスを起動しない」を参照） |
 
 ```mermaid
 flowchart LR
@@ -95,6 +97,9 @@ flowchart LR
 | ログイン試行の制限 | `warpgate-core/src/login_protection` | Rust、e2e |
 | 伏せ字ビュー: 値とキーを平文にしてよいか（許可リスト、型、辞書） | `warpgate-redact/src/core/tree.rs` の `combine_scalar`、`combine_key` と `types.rs`、`path.rs` | Kani（組み合わせ、パスの照合、型）、Rust（全数・ランダム）。下の「伏せ字ビュー」を参照 |
 | 伏せ字ビュー: 秘密の照合と公開前の最終チェック | `warpgate-redact/src/core/matcher.rs` の `gate`、`decide` | Rust（全数テスト、秘密を埋め込んだランダム文書）。証明の範囲外 |
+| シェルコマンドの検出の隔離と停止、`ssh.shell_command_detection` | `warpgate-protocol-ssh/src/channel_audit.rs`（`detect`）、`command_detector.rs` | Rust（失敗の注入）。下の「セッションの中身を読む端末エミュレータ」を参照 |
+| 録画のスナップショット用エミュレータの隔離 | `warpgate-core/src/recordings/terminal.rs`（`on_screen`）、`protocols/terminal_screen.rs` | SQLite（失敗の注入） |
+| ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（PR #18、未マージ） | `warpgate-common/src/auth/mfa_policy.rs`、`policy.rs` | PR #18 の Kani と Rust（このブランチには含まない） |
 
 ## Kani の前提と範囲
@@ -181,3 +186,66 @@ YAML・JSON・TOML のパーサ（`saphyr-parser`、`serde_json`、`toml_edit`�
 - `Redaction proof mutants` ワークフローは、[`redact_mutants.py`](kani/redact_mutants.py) の 22 種類の 1 行の壊し方をひとつずつ適用し、対応する Kani ハーネスまたはテストが失敗することを確かめます。
 
 Kani は大量のメモリを使うことがあるため、CI（GitHub Actions）でのみ実行してください。
+
+## セッションの中身を読む端末エミュレータ
+
+SSH の通信は利用者や接続先が送るバイト列で、敵対的でありえます。ゲートウェイの中では、
+次の 2 か所でこのバイト列を第三者の端末エミュレータ（`vt100` クレート）に通します。
+
+- シェルコマンドの検出（[`command_detector.rs`](../warpgate-protocol-ssh/src/command_detector.rs)）。
+  PTY のあるチャネルで、SSH と Web SSH の両方。`ssh.shell_command_detection`（既定は有効）で止められ、
+  止めたときはエミュレータを作りません。
+- 録画のスナップショット（[`terminal_screen.rs`](../warpgate-core/src/protocols/terminal_screen.rs)）。
+  端末の録画（SSH、Web SSH、Kubernetes）で、録画の出力をすべて通します。上の設定とは関係なく動きます。
+
+エミュレータの呼び出しは、どちらも 1 回ずつ `catch_unwind` で囲んでいます。中でパニックが起きたら、
+そのエミュレータを捨て、監査イベントを 1 つ出し、そのチャネル（録画）では二度と使いません。
+コマンドの検出は `SshShellCommandAuditGap1`、録画は `TerminalRecordingSnapshotGap1` です
+（[`docs/ssh-audit.md`](../docs/ssh-audit.md)）。録画への書き込みはエミュレータより先に行うので、
+エミュレータが失敗しても録画のバイト列は欠けません。この隔離はリリースビルドがパニックを巻き戻す
+（`panic = "abort"` にしない）ことを前提にしています。
+
+第三者のエミュレータ全体を Kani で証明するのは現実的ではありません（対象のコードと状態が大きいため）。代わりに、テスト用の仕掛けでエミュレータの中に失敗を起こし、隔離の働きを確かめます。
+
+- 入力・出力・リサイズのそれぞれで検出の中にパニックを起こし、呼び出しがすべて成功すること（通信は続く）、
+  実際の録画にすべてのバイトとリサイズが残ること、監査イベントが 1 つだけ出ること、検出が再開しないことを確かめる。
+- 同じチャネルの SFTP の監査と、他のチャネルの検出が続くことを確かめる。
+- 設定で止めたとき、エミュレータが作られないことを確かめる。
+- 録画側は、出力とリサイズの処理中に失敗を起こし、SQLite とローカルの保存先で、すべてのデータ項目とリサイズが
+  残ること、監査イベントが 1 つだけ出ること、以後のスナップショットがないことを確かめる。
+
+## プロセスを起動しない
+
+ゲートウェイのコードはプロセスを起動しません。[`no_process_launch.py`](no_process_launch.py) は
+リポジトリ直下のすべてのクレート（新しく追加したものも含む）の Rust ソースを読み、次のものがあれば失敗します。
+
+- `std` と `tokio` の `process` モジュールの、`exit`・`abort`・`id`・`ExitCode` 以外の要素
+  （`Command`、`Child` など。`use std::process as p` や `use std::{process}` のような別名やまとめた import も含む）
+- `CommandExt`、`pre_exec`、Windows のプロセス API
+- `libc`・`nix`・`rustix` 経由の `fork`・`exec*`・`posix_spawn*`・`system`・`popen`・`clone`、
+  および `extern` ブロックでのそれらの宣言
+- プロセスを起動するためのクレートへの依存、`process` か `full` を有効にした `tokio`、`process` を有効にした `nix`
+
+除外するもの:
+
+| 除外 | 理由 |
+| --- | --- |
+| `warpgate-agent` | エージェント用のコマンドラインツール。利用者の手元で `ssh` を起動する別のプログラム |
+| `warpgate-redact` | 伏せ字ビューのツール。設定したコマンドを実行する別のプログラム |
+| `warpgate-named-ops/src/bin/warpgate-dispatcher.rs` | 接続先で名前付きの操作を実行する別のプログラム。同じクレートのライブラリ部分はゲートウェイの一部なので検査する |
+| ビルドスクリプト（`build.rs`） | ビルド時にだけ動く |
+| テスト（`tests/`・`benches/`・`examples/`、`#[cfg(test)]` と `#[cfg(all(test, ...))]` の要素とモジュール） | テストでだけ動く |
+| `vendor/` | 第三者のコード |
+
+clippy の `disallowed_methods` ではなくソースを読む検査にしたのは、clippy では除外するクレートで
+既存の規則（SQLite のトランザクション）ごと無効にすることになること、CI のターゲットと機能で
+コンパイルされるコードしか見ないこと、`libc` などに依存しないクレートでは対象のパスを解決できない
+ことのためです。ソースの文字列を読むので、他のクレートのマクロが生成するコードや、依存クレートの
+内部で起動されるプロセスは対象外です。規則自体のテスト（[`test_no_process_launch.py`](test_no_process_launch.py)）は、
+各起動方法が検出されること、無害な使い方・コメント・文字列・テストのコード・除外した場所が
+検出されないことを確かめます。
+
+```sh
+python3 -m unittest discover -s security -p 'test_no_process_launch.py'
+python3 security/no_process_launch.py
+```

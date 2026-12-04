@@ -38,6 +38,34 @@ For exact process execution and file access, collect target OS audit events
 and join them through the trusted session-start evidence. Treat environment
 values read from an already-running user shell as user-controlled.
 
+## Shell command detection
+
+On channels with a terminal (PTY), Warpgate infers the commands a user enters
+from the terminal stream and logs each one as `SshShellCommandObserved1`. The
+same detection runs for web SSH sessions. It is on by default and can be
+switched off:
+
+```yaml
+ssh:
+  shell_command_detection: false
+```
+
+When it is off, Warpgate does not run the terminal emulator that detection
+uses, and logs no `SshShellCommandObserved1` events. Recordings are not
+affected by this setting.
+
+If detection fails on a channel, Warpgate logs one
+`SshShellCommandAuditGap1` event with the session ID, the channel ID and a
+reason, and stops detecting commands on that channel for the rest of its
+life. The traffic, the recording and the SFTP audit of that channel and of
+every other channel continue.
+
+Terminal recordings also run a terminal emulator over the session's output, to
+store snapshots that let the player seek. If it fails, Warpgate logs one
+`TerminalRecordingSnapshotGap1` event with the recording ID, the target
+session ID and a reason. The recording keeps every byte of the session, but
+stores no further snapshots.
+
 `SshChannelDenied1` records a request the target's
 [SSH channel policy](ssh-channel-policy.md) refused, with the same session
 ID and, for requests on an open channel, the channel ID.
