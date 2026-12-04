@@ -164,7 +164,9 @@ impl Output {
                 .unwrap_or(0);
             if started || digit != 0 || divisor == 1 {
                 started = true;
-                self.push(b'0'.saturating_add(u8::try_from(digit).unwrap_or(0)));
+                if let Some(&ascii) = b"0123456789".get(usize::from(digit)) {
+                    self.push(ascii);
+                }
             }
         }
     }
