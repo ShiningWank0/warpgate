@@ -26,7 +26,8 @@ sysroot=$(rustup run "$toolchain" rustc --print sysroot)
 export PATH="$bundle/bin:$PATH"
 export LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests agent_policy chat_approval named_operations)
+harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy ticket_requests agent_policy chat_approval named_operations
+    terminal_input)
 # The redaction view's harness files: each harness in them runs on its own.
 redact_files=(redact_path redact_types redact_tree)
 sources=(
@@ -37,6 +38,7 @@ sources=(
     warpgate-common/src/chat_approval_policy.rs
     warpgate-protocol-ssh/src/server/session_deadline.rs
     warpgate-named-ops/src/decision.rs
+    warpgate-common/src/terminal_input.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.
@@ -61,8 +63,8 @@ redact_unwind=8
 time_limit=5m
 memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case for the job (the workflow's limit must stay above it):
-# 7 harness files + 44 mutants + 11 redaction harnesses at 5 min, and one
-# redaction harness at 10 min = 320 min.
+# 8 harness files + 49 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 350 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

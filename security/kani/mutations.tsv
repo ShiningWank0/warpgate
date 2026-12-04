@@ -43,3 +43,8 @@ chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	   
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if d.is_requester {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if seconds <= 0 || seconds > u32::MAX as i64 {	    if seconds <= 0 {
+terminal_input	warpgate-common/src/terminal_input.rs	value: if value < MAX_PARAMETER { value } else { MAX_PARAMETER },	value,
+terminal_input	warpgate-common/src/terminal_input.rs	value.saturating_mul(10)	value.saturating_mul(1)
+terminal_input	warpgate-common/src/terminal_input.rs	out.push_number(value);	
+terminal_input	warpgate-common/src/terminal_input.rs	} else if len < MAX_STRING_BODY {	} else if true {
+terminal_input	warpgate-common/src/terminal_input.rs	(mode, Output::byte(byte))	(mode, Output::empty())
