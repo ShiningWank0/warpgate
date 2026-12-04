@@ -44,6 +44,8 @@ pub struct WebSshSession {
     target_session_id: OnceLock<TargetSessionId>,
     recordings: Arc<SessionRecordings>,
     channel_audits: Arc<Mutex<HashMap<Uuid, ChannelAudit>>>,
+    /// `ssh.shell_command_detection`
+    shell_command_detection: bool,
     pending_host_key: Arc<Mutex<Option<PendingHostKey>>>,
 }
 
@@ -58,6 +60,7 @@ impl WebSshSession {
         cancel: CancellationToken,
         command_tx: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
         recordings: Arc<SessionRecordings>,
+        shell_command_detection: bool,
     ) -> Self {
         Self {
             core: WebSession::new(
@@ -75,6 +78,7 @@ impl WebSshSession {
             target_session_id: OnceLock::new(),
             recordings,
             channel_audits: Arc::new(Mutex::new(HashMap::new())),
+            shell_command_detection,
             pending_host_key: Arc::new(Mutex::new(None)),
         }
     }
@@ -164,7 +168,7 @@ impl WebSshSession {
         let pty_request = make_pty_request(cols, rows);
         let mut audit = ChannelAudit::new(self.id(), channel_id);
         let (cols, rows) = pty_request.screen_size();
-        audit.start_command_detection(cols, rows);
+        audit.start_command_detection(self.shell_command_detection, cols, rows);
         let started = async {
             let recorder = self.start_recording(target_session_id).await?;
             audit.set_recorder(recorder).await?;
