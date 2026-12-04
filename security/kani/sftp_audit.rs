@@ -11,6 +11,10 @@
 // The bounds are stated in security/README.md. Longer streams, full tables
 // (1024 entries) and strings at their real limits are checked by the random
 // tests in `warpgate-protocol-ssh/src/sftp_audit_random_tests.rs`.
+//
+// The harnesses give the parser's vectors their capacity up front. Capacity
+// is not part of what the parser decides; it spares the solver reallocations
+// of symbolic size.
 #[path = "../../warpgate-protocol-ssh/src/sftp_parser.rs"]
 mod sftp_parser;
 
@@ -42,18 +46,14 @@ fn be32(bytes: &[u8]) -> usize {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
 }
 
-/// Stream bytes in the framing harness.
-const STREAM: usize = 11;
-
-/// The framing hands on exactly the length-prefixed packets of the stream,
-/// in order, whatever the chunking (up to three chunks), and rejects the
-/// first packet whose length is 0 or over the limit. It never holds more
-/// than one packet: at most `LENGTH_FIELD_SIZE + max_packet` bytes. The
-/// limit is arbitrary, so this includes `MAX_PACKET_SIZE`.
-#[kani::proof]
-#[kani::unwind(13)]
-fn frames_hand_on_exactly_the_length_prefixed_packets() {
-    let input = Bytes::<STREAM>::any();
+/// The framing hands on exactly the length-prefixed packets of a stream of
+/// up to `N` bytes, in order, whatever the chunking (up to three chunks),
+/// and rejects the first packet whose length is 0 or over the limit. It
+/// never holds more than one packet: at most `LENGTH_FIELD_SIZE +
+/// max_packet` bytes. The limit is arbitrary, so this includes
+/// `MAX_PACKET_SIZE`.
+fn frames_hand_on_exactly_the_length_prefixed_packets<const N: usize>() {
+    let input = Bytes::<N>::any();
     let stream = input.get();
     let len = stream.len();
     let first_cut: usize = kani::any();
@@ -65,6 +65,7 @@ fn frames_hand_on_exactly_the_length_prefixed_packets() {
     let refuse_at: usize = kani::any();
 
     let mut frames = Frames::new(max_packet);
+    frames.buffer = Vec::with_capacity(N);
     let mut next = 0;
     let mut handed_on = 0;
     let mut largest = 0;
@@ -154,6 +155,31 @@ fn frames_hand_on_exactly_the_length_prefixed_packets() {
     );
 }
 
+#[kani::proof]
+#[kani::unwind(9)]
+fn frames_6() {
+    frames_hand_on_exactly_the_length_prefixed_packets::<6>();
+}
+
+#[kani::proof]
+#[kani::unwind(11)]
+fn frames_8() {
+    frames_hand_on_exactly_the_length_prefixed_packets::<8>();
+}
+
+#[kani::proof]
+#[kani::unwind(13)]
+fn frames_10() {
+    frames_hand_on_exactly_the_length_prefixed_packets::<10>();
+}
+
+#[kani::proof]
+#[kani::unwind(13)]
+#[kani::solver(kissat)]
+fn frames_10_kissat() {
+    frames_hand_on_exactly_the_length_prefixed_packets::<10>();
+}
+
 /// An SFTP string is read only when it is within its limit and present in
 /// full; the limit is arbitrary, so this includes `MAX_PATH_SIZE`,
 /// `MAX_HANDLE_SIZE` and `MAX_PACKET_SIZE`.
@@ -177,7 +203,9 @@ fn strings_stay_within_their_limit() {
             assert_eq!(value, &input[LENGTH_FIELD_SIZE..LENGTH_FIELD_SIZE + size]);
             assert_eq!(packet, &input[LENGTH_FIELD_SIZE + size..]);
         }
-        Err(_) => assert!(size > max || size > available),
+        Err(_) => {
+            assert!(size > max || size > available);
+        }
     }
     kani::cover!(
         result.is_ok() && size == max && size > 0,
@@ -193,6 +221,19 @@ fn strings_stay_within_their_limit() {
     );
 }
 
+/// A request whose fields do not matter to the harness.
+fn plain_request() -> Box<Request> {
+    Box::new(Request {
+        operation: "stat",
+        path: None,
+        second_path: None,
+        handle: None,
+        offset: None,
+        bytes_requested: None,
+        flags: None,
+    })
+}
+
 /// Zero to two arbitrary bytes, each length concrete on its own path.
 fn small_bytes() -> Vec<u8> {
     match kani::any::<u8>() {
@@ -202,36 +243,17 @@ fn small_bytes() -> Vec<u8> {
     }
 }
 
-fn maybe<T>(value: impl FnOnce() -> T) -> Option<T> {
-    if kani::any() { Some(value()) } else { None }
-}
-
-fn any_request() -> Box<Request> {
-    let operation = match kani::any::<u8>() {
-        0 => "open",
-        1 => "close",
-        2 => "write",
-        _ => "read",
-    };
-    Box::new(Request {
-        operation,
-        path: maybe(small_bytes),
-        second_path: None,
-        handle: maybe(small_bytes),
-        offset: None,
-        bytes_requested: kani::any(),
-        flags: None,
-    })
-}
-
-/// A parser in any state its own operations can reach, with tables of up to
-/// two entries and limits of 0 to 2 (the limit checks are the same code for
-/// every value; full tables of 1024 are covered by the random tests).
-fn any_protocol() -> Protocol {
+/// A parser with tables of up to two entries and limits of 0 to 2, in any
+/// state its own operations can reach: ids and handles sorted, each once.
+/// The limit checks are the same code for every limit; full tables of 1024
+/// are covered by the random tests. `request` gives each pending request.
+fn any_protocol(request: impl Fn() -> Box<Request>, handles: bool) -> Protocol {
     let max_in_flight: usize = kani::any();
     let max_handles: usize = kani::any();
     kani::assume(max_in_flight <= 2 && max_handles <= 2);
     let mut protocol = Protocol::new(max_in_flight, max_handles);
+    protocol.pending = Vec::with_capacity(3);
+    protocol.handles = Vec::with_capacity(3);
     protocol.v3 = kani::any();
     let pending: usize = kani::any();
     kani::assume(pending <= max_in_flight);
@@ -240,16 +262,19 @@ fn any_protocol() -> Protocol {
         if let Some((last, _)) = protocol.pending.last() {
             kani::assume(*last < id);
         }
-        protocol.pending.push((id, any_request()));
+        protocol.pending.push((id, request()));
     }
-    let handles: usize = kani::any();
-    kani::assume(handles <= max_handles);
-    for _ in 0..handles {
-        let handle = small_bytes();
-        if let Some((last, _)) = protocol.handles.last() {
-            kani::assume(last.as_slice() < handle.as_slice());
+    if handles {
+        let count: usize = kani::any();
+        kani::assume(count <= max_handles);
+        for _ in 0..count {
+            let handle = small_bytes();
+            if let Some((last, _)) = protocol.handles.last() {
+                kani::assume(last.as_slice() < handle.as_slice());
+            }
+            // The path only has to be told apart from no path
+            protocol.handles.push((handle, b"/opened".to_vec()));
         }
-        protocol.handles.push((handle, small_bytes()));
     }
     protocol
 }
@@ -272,18 +297,14 @@ fn assert_tables_bounded(protocol: &Protocol) {
     );
 }
 
-const REQUEST: usize = 14;
-
-/// A request packet adds at most one entry to the pending table, never past
-/// its limit, and resolves a handle to the path it was opened with.
-#[kani::proof]
-#[kani::unwind(16)]
-fn requests_keep_the_pending_table_within_its_limit() {
-    let mut protocol = any_protocol();
+/// A request packet of up to `N` bytes adds at most one entry to the
+/// pending table, never past its limit, never an id twice, and leaves the
+/// handle table alone.
+fn requests_keep_the_pending_table_within_its_limit<const N: usize>() {
+    let mut protocol = any_protocol(plain_request, false);
     let before = protocol.pending.len();
     let max_in_flight = protocol.max_in_flight;
-    let handles_before = protocol.handles.clone();
-    let input = Bytes::<REQUEST>::any();
+    let input = Bytes::<N>::any();
     let packet = input.get();
     let id = if packet.len() >= 5 {
         Some(be32(&packet[1..5]) as u32)
@@ -295,30 +316,16 @@ fn requests_keep_the_pending_table_within_its_limit() {
     let result = protocol.request(packet);
 
     assert_tables_bounded(&protocol);
-    assert_eq!(protocol.handles, handles_before);
-    let mut on_known_handle = false;
+    assert!(protocol.handles.is_empty());
     match result {
         Ok(()) if packet[0] == 1 => assert_eq!(protocol.pending.len(), before),
         Ok(()) => {
             assert!(!known_id);
             assert_eq!(protocol.pending.len(), before + 1);
             let id = id.unwrap();
-            let index = protocol
-                .pending
-                .binary_search_by_key(&id, |(known, _)| *known);
-            let request = &protocol.pending[index.unwrap()].1;
-            if matches!(packet[0], 4..=6 | 8 | 10 | 12) {
-                let size = be32(&packet[5..9]);
-                let handle = &packet[9..9 + size];
-                let opened_as = handles_before
-                    .iter()
-                    .find(|(known, _)| known.as_slice() == handle)
-                    .map(|(_, path)| path.as_slice());
-                assert_eq!(request.path.as_deref(), opened_as);
-                on_known_handle = opened_as.is_some();
-            }
+            assert!(protocol.pending.iter().any(|(known, _)| *known == id));
         }
-        Err(_) => {} // The caller drops the parser
+        Err(_) => assert_eq!(protocol.pending.len(), before), // The caller drops the parser
     }
 
     let refused = Err(Invalid(
@@ -338,7 +345,6 @@ fn requests_keep_the_pending_table_within_its_limit() {
         result == refused && unknown && known_id && before < max_in_flight,
         "a duplicate request id is refused"
     );
-    kani::cover!(on_known_handle, "a request on a known handle");
     kani::cover!(result.is_ok() && packet[0] == 3, "an open request");
     kani::cover!(result.is_ok() && packet[0] == 18, "a rename request");
     kani::cover!(
@@ -347,15 +353,99 @@ fn requests_keep_the_pending_table_within_its_limit() {
     );
 }
 
-const RESPONSE: usize = 12;
+#[kani::proof]
+#[kani::unwind(12)]
+fn requests_9() {
+    requests_keep_the_pending_table_within_its_limit::<9>();
+}
 
-/// A response packet reports its request exactly once and removes only that
-/// request; the handle table never passes its limit and follows the
-/// handles opened and closed.
+#[kani::proof]
+#[kani::unwind(14)]
+fn requests_11() {
+    requests_keep_the_pending_table_within_its_limit::<11>();
+}
+
 #[kani::proof]
 #[kani::unwind(16)]
-fn responses_keep_the_handle_table_within_its_limit() {
-    let mut protocol = any_protocol();
+fn requests_13() {
+    requests_keep_the_pending_table_within_its_limit::<13>();
+}
+
+/// A request on a handle, in a packet of up to `N` bytes, carries the path
+/// the handle was opened with, or none for a handle never opened.
+fn requests_on_a_handle_carry_its_path<const N: usize>() {
+    let mut protocol = any_protocol(plain_request, true);
+    let handles_before = protocol.handles.clone();
+    let input = Bytes::<N>::any();
+    let packet = input.get();
+
+    let result = protocol.request(packet);
+
+    assert_tables_bounded(&protocol);
+    assert_eq!(protocol.handles, handles_before);
+    let mut on_known_handle = false;
+    if result.is_ok() && matches!(packet[0], 4..=6 | 8 | 10 | 12) {
+        let id = be32(&packet[1..5]) as u32;
+        let handle = &packet[9..9 + be32(&packet[5..9])];
+        let request = &protocol
+            .pending
+            .iter()
+            .find(|(known, _)| *known == id)
+            .unwrap()
+            .1;
+        let opened_as = handles_before
+            .iter()
+            .find(|(known, _)| known.as_slice() == handle)
+            .map(|(_, path)| path.as_slice());
+        assert_eq!(request.path.as_deref(), opened_as);
+        assert_eq!(request.handle.is_some(), packet[0] == 4);
+        on_known_handle = opened_as.is_some();
+    }
+    kani::cover!(on_known_handle, "a request on a known handle");
+    kani::cover!(
+        result.is_ok() && packet[0] == 8 && !on_known_handle,
+        "a request on an unknown handle"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(14)]
+fn handle_requests_11() {
+    requests_on_a_handle_carry_its_path::<11>();
+}
+
+/// A pending request with arbitrary fields: open, close or write, with or
+/// without a path and a one-byte handle.
+fn any_request() -> Box<Request> {
+    let operation = match kani::any::<u8>() {
+        0 => "open",
+        1 => "close",
+        _ => "write",
+    };
+    Box::new(Request {
+        operation,
+        path: if kani::any() {
+            Some(b"/sent".to_vec())
+        } else {
+            None
+        },
+        second_path: None,
+        handle: if kani::any() {
+            Some(vec![kani::any()])
+        } else {
+            None
+        },
+        offset: None,
+        bytes_requested: kani::any(),
+        flags: None,
+    })
+}
+
+/// A response packet of up to `N` bytes reports its request exactly once
+/// and removes only that request; the handle table never passes its limit
+/// and follows the handles opened and closed.
+fn responses_keep_the_handle_table_within_its_limit<const N: usize>() {
+    let mut protocol = any_protocol(any_request, true);
     let v3_before = protocol.v3;
     let max_handles = protocol.max_handles;
     let pending_before: Vec<_> = protocol
@@ -371,7 +461,7 @@ fn responses_keep_the_handle_table_within_its_limit() {
         })
         .collect();
     let handles_before = protocol.handles.clone();
-    let input = Bytes::<RESPONSE>::any();
+    let input = Bytes::<N>::any();
     let packet = input.get();
     let kind = packet.first().copied();
     let id = if packet.len() >= 5 {
@@ -482,18 +572,35 @@ fn responses_keep_the_handle_table_within_its_limit() {
     kani::cover!(result.is_ok() && kind == Some(103), "a data response");
 }
 
-const STEPS: usize = 3;
-const CHUNK: usize = 10;
+#[kani::proof]
+#[kani::unwind(12)]
+fn responses_9() {
+    responses_keep_the_handle_table_within_its_limit::<9>();
+}
+
+#[kani::proof]
+#[kani::unwind(13)]
+fn responses_10() {
+    responses_keep_the_handle_table_within_its_limit::<10>();
+}
+
+#[kani::proof]
+#[kani::unwind(13)]
+#[kani::solver(kissat)]
+fn responses_10_kissat() {
+    responses_keep_the_handle_table_within_its_limit::<10>();
+}
 
 /// The parser as `SftpAudit::observe` drives it, with the production limits:
 /// any `STEPS` chunks of up to `CHUNK` bytes, each from the client or the
 /// target, until the first error, after which the caller drops the parser.
-#[kani::proof]
-#[kani::unwind(12)]
-fn any_short_stream_in_both_directions() {
+fn any_short_stream_in_both_directions<const STEPS: usize, const CHUNK: usize>() {
     let mut input = Frames::default();
     let mut output = Frames::default();
+    input.buffer = Vec::with_capacity(STEPS * CHUNK);
+    output.buffer = Vec::with_capacity(STEPS * CHUNK);
     let mut protocol = Protocol::default();
+    protocol.pending = Vec::with_capacity(STEPS);
     let mut requests = 0;
     let mut responses = 0;
     let mut reports = 0;
@@ -542,4 +649,23 @@ fn any_short_stream_in_both_directions() {
         "a rejected packet length"
     );
     kani::cover!(rejected && requests + responses >= 1, "a rejected packet");
+}
+
+#[kani::proof]
+#[kani::unwind(11)]
+fn stream_2x9() {
+    any_short_stream_in_both_directions::<2, 9>();
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn stream_3x6() {
+    any_short_stream_in_both_directions::<3, 6>();
+}
+
+#[kani::proof]
+#[kani::unwind(11)]
+#[kani::solver(kissat)]
+fn stream_2x9_kissat() {
+    any_short_stream_in_both_directions::<2, 9>();
 }

@@ -140,6 +140,10 @@ impl SftpAudit {
 }
 
 #[cfg(test)]
+#[path = "sftp_audit_random_tests.rs"]
+mod random_tests;
+
+#[cfg(test)]
 mod tests {
     use bytes::BufMut;
 
