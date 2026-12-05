@@ -52,23 +52,6 @@ pub struct TargetSSHOptions {
     #[oai(default = "SshChannelPolicy::unrestricted")]
     #[schemars(default = "SshChannelPolicy::unrestricted")]
     pub channel_policy: SshChannelPolicy,
-    /// When set, every exec request must be an operation from this catalog
-    /// (docs/named-operations.md). Requires an exec-only channel policy;
-    /// otherwise every exec request is refused
-    #[serde(default)]
-    pub named_operations: Option<SshNamedOperations>,
-}
-
-/// Named operations for a target: the catalog text and the change operations
-/// that may run. Read operations in the catalog may always run.
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
-pub struct SshNamedOperations {
-    /// The catalog, in the format of docs/named-operations.md
-    pub catalog: String,
-    /// Names of change operations that may run. Empty by default
-    #[serde(default)]
-    #[oai(default)]
-    pub allow_change: Vec<String>,
 }
 
 /// An allow-list of SSH channel and request kinds. A field left out of a

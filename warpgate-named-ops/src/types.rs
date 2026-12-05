@@ -1,5 +1,5 @@
-//! Built-in argument types. Catalogs pick one of these; they cannot supply
-//! their own patterns.
+//! Built-in argument types. A command definition picks one of these; it
+//! cannot supply its own pattern.
 //!
 //! Every type accepts only printable ASCII without spaces, never a value that
 //! starts with `-` (so a value is never read as an option), and has a length
@@ -7,13 +7,15 @@
 
 use std::fmt;
 
+use crate::decision::is_safe_byte;
+
 /// Longest value of any type except paths
 pub const MAX_VALUE_LEN: usize = 255;
 /// Longest path value
 pub const MAX_PATH_LEN: usize = 1024;
-/// Largest integer bound a catalog may declare
+/// Largest integer bound a definition may declare
 pub const MAX_INTEGER: u64 = 1_000_000_000;
-/// Largest duration a catalog may declare, in seconds (one year)
+/// Largest duration a definition may declare, in seconds (one year)
 pub const MAX_DURATION_SECONDS: u64 = 366 * 24 * 3600;
 
 const UNIT_SUFFIXES: [&str; 9] = [
@@ -56,7 +58,7 @@ impl fmt::Display for ParamType {
     }
 }
 
-/// Parses a type as written in a catalog, e.g. `integer 1-500`
+/// Parses a type as written in a definition, e.g. `integer 1-500`
 pub fn parse_type(text: &str) -> Result<ParamType, String> {
     let (name, rest) = match text.split_once(' ') {
         Some((name, rest)) => (name, Some(rest.trim())),
@@ -129,6 +131,9 @@ impl ParamType {
             || value.len() > limit
             || value.starts_with('-')
             || !value.bytes().all(|b| b.is_ascii_graphic())
+            // Implied by every type below; kept so that no type can ever
+            // pass a byte the command line would have to escape
+            || !value.bytes().all(is_safe_byte)
         {
             return false;
         }
