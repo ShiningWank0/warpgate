@@ -34,11 +34,12 @@ Discord のボタンで決定できるのは、次の **すべて** を満たす
 1. 対象のターゲットが `discord.chat_approval.targets` に載っている(設定ファイルか管理画面で明示したもの以外は不可)
 2. 一時的な申請である(恒久アクセスの申請は不可)
 3. ロール保持者限定のターゲットではない
-4. 申請時間が `discord.chat_approval.max_duration` 以内(既定 1 時間、最大 7 日まで設定可)
-5. 申請がまだ決定されていない
-6. ボタンを押した人の Discord アカウントを、管理者が Warpgate 側で Warpgate のユーザーに紐づけている(本人の自己申告では紐づけられない)
-7. そのユーザーが申請を決定する権限(管理ロールの「Ticket requests manage」)を持っている
-8. そのユーザーが申請者本人ではない
+4. 名前付きの操作を求める申請(バンドルか 1 つの操作。[名前付きの操作](named-operations.md))なら、`discord.chat_approval.elevated` がオン(既定はオン)
+5. 申請時間が `discord.chat_approval.max_duration` 以内(既定 1 時間、最大 7 日まで設定可)
+6. 申請がまだ決定されていない
+7. ボタンを押した人の Discord アカウントを、管理者が Warpgate 側で Warpgate のユーザーに紐づけている(本人の自己申告では紐づけられない)
+8. そのユーザーが申請を決定する権限(管理ロールの「Ticket requests manage」)を持っている
+9. そのユーザーが申請者本人ではない
 
 それ以外はボタンを出さず、「管理画面で決定してください」と理由を添えて投稿します。押された時点でも、上の条件を改めてすべて確認します。その間に設定や権限が変わっていれば、そこで止めます。
 
@@ -123,6 +124,7 @@ discord:
   chat_approval:
     targets: ["db-replica-readonly"]   # Discord で決定してよいターゲット。空なら Discord では決定できない
     max_duration: 1h
+    elevated: true                     # 名前付きの操作を求める申請も Discord で決定する(既定 true)
   # alert_events: [SshChannelDenied1, AgentRequestRefused1, ...]   # 既定の一覧を変える場合
   record_thread_comments: true         # Message Content Intent が必要
   language: ja                         # bot が表示する言語。en(既定)か ja
@@ -148,7 +150,7 @@ discord:
   - 管理画面で保存した値があれば、それが効きます。
   - 保存していない設定は、設定ファイルの値(ファイルに書いていなければ既定値)が効きます。
   - 画面には、設定ごとに値の出どころ(「保存済み」か「設定ファイル」)を表示します。「設定ファイルに戻す」で保存した値を消すと、ファイルの値に戻ります。
-  - 管理画面で変えられる設定:`enabled`、`language`、`channels.*`、`chat_approval.targets`、`chat_approval.max_duration`、`alert_events`、`record_thread_comments`、`admin_url`。
+  - 管理画面で変えられる設定:`enabled`、`language`、`channels.*`、`chat_approval.targets`、`chat_approval.max_duration`、`chat_approval.elevated`、`alert_events`、`record_thread_comments`、`admin_url`。
 - **トークン**(bot トークン)
   - 効くのは、管理画面で保存したもの、なければ設定ファイルの `secret://` 参照、なければ環境変数の順です。
   - 保存したトークンは、他の資格情報と同じく、`WARPGATE_ENCRYPTION_KEY` が設定されていればデータベースの中で暗号化します。鍵の入れ替えのときも他の資格情報と一緒に暗号化し直します。
@@ -166,7 +168,7 @@ discord:
   - オフにする保存は、設定ファイルにだけある問題では断りません(オフにはいつでもできます)。管理画面で保存する値は、オフのときも確認します。
 - **権限**
   - 画面の表示と変更には「Edit configuration」(設定の編集。インスタンス全体の設定の権限)が要ります。
-  - 承認・却下できる範囲を広げる設定(`chat_approval.targets` と `chat_approval.max_duration`)の変更には、さらに「Manage admin roles」(管理者ロールの管理)が要ります。アカウントの紐づけと同じく、誰が何を決定できるかを変える操作だからです。
+  - 承認・却下できる範囲を広げる設定(`chat_approval.targets`、`chat_approval.max_duration`、`chat_approval.elevated`)の変更には、さらに「Manage admin roles」(管理者ロールの管理)が要ります。アカウントの紐づけと同じく、誰が何を決定できるかを変える操作だからです。
   - 変更は、監査ログに `ChatSettingsChanged1` として、変更した人と、保存した設定・戻した設定の名前(値は含めません)が残ります。
 
 ## 6. Discord アカウントを紐づける

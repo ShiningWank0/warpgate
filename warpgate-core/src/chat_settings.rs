@@ -52,6 +52,7 @@ impl Integration {
                 "channels.work_logs",
                 "chat_approval.targets",
                 "chat_approval.max_duration",
+                "chat_approval.elevated",
                 "alert_events",
                 "record_thread_comments",
             ],
@@ -63,6 +64,7 @@ impl Integration {
                 "channels.approvals",
                 "chat_approval.targets",
                 "chat_approval.max_duration",
+                "chat_approval.elevated",
                 "proxy",
             ],
         }
@@ -78,7 +80,11 @@ impl Integration {
 
 /// Settings that widen what can be decided from the chat. Changing them
 /// asks for more than changing the rest (see the admin API).
-pub const DECISION_KEYS: &[&str] = &["chat_approval.targets", "chat_approval.max_duration"];
+pub const DECISION_KEYS: &[&str] = &[
+    "chat_approval.targets",
+    "chat_approval.max_duration",
+    "chat_approval.elevated",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenSlot {

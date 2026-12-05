@@ -354,6 +354,16 @@ pub(crate) async fn compose(
                     lines.push(fill(Msg::RequestTitle.text(l), &[("who", &who)]));
                     lines.push(fill(Msg::TargetLine.text(l), &[("target", &target)]));
                     lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
+                    if let Some(grant) = &request.operation_grant {
+                        let summary = warpgate_core::operation_grants::grant_summary(
+                            grant,
+                            request.operation_grant_label.as_deref(),
+                        );
+                        lines.push(fill(
+                            Msg::GrantLine.text(l),
+                            &[("ops", &inline(&summary, 600))],
+                        ));
+                    }
                     lines.push(fill(
                         Msg::ReasonLine.text(l),
                         &[("reason", &inline(&request.description, 300))],

@@ -5,23 +5,36 @@
 //! before it reaches the target, and the dispatcher on the target checks it
 //! again before starting the program directly, without a shell.
 
+pub mod bundle;
 pub mod catalog;
 pub mod decision;
 pub mod request;
 pub mod types;
 
+pub use bundle::{Bundle, BundleError, Bundles, Grant, GrantEntry};
 pub use catalog::{ArgTemplate, Catalog, CatalogError, Operation};
 pub use decision::{ArgumentError, Class};
-use decision::{Part, assemble, class_permits, match_arguments};
+use decision::{Part, assemble, match_arguments, permits, ticket_grants, values_within};
 pub use request::FormatError;
 
 /// Which operations may run. Read operations run when `read` is set; any
-/// operation runs when it is named in `granted`. A change operation therefore
-/// runs only when granted by name.
+/// operation runs when it is named in `granted`, or when the session's own
+/// ticket grants it. A change operation therefore runs only when granted by
+/// name.
 #[derive(Clone, Copy, Debug)]
 pub struct Allowed<'a> {
     pub read: bool,
     pub granted: &'a [String],
+    /// What the session's ticket grants, if anything
+    pub ticket: Option<TicketGrant<'a>>,
+}
+
+/// The grant of the ticket a session was opened with
+#[derive(Clone, Copy, Debug)]
+pub struct TicketGrant<'a> {
+    pub grant: &'a Grant,
+    /// The ticket has not expired. An expired ticket's grant permits nothing
+    pub live: bool,
 }
 
 impl Allowed<'_> {
@@ -29,7 +42,26 @@ impl Allowed<'_> {
     pub const READ_ONLY: Allowed<'static> = Allowed {
         read: true,
         granted: &[],
+        ticket: None,
     };
+}
+
+/// What let an accepted operation run
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The target's own allowed set
+    Standing,
+    /// The session's ticket, and nothing else would have
+    Ticket,
+}
+
+impl Via {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standing => "standing",
+            Self::Ticket => "ticket",
+        }
+    }
 }
 
 /// An accepted request, ready to start
@@ -40,6 +72,7 @@ pub struct Invocation<'c> {
     pub arguments: Vec<(&'c str, String)>,
     /// The program's arguments, without the program itself
     pub argv: Vec<String>,
+    pub via: Via,
 }
 
 impl Invocation<'_> {
@@ -121,10 +154,36 @@ pub fn decide<'c>(
         values.push(value);
     }
 
-    let granted = allowed.granted.contains(&operation.name);
-    if !class_permits(operation.class, allowed.read, granted) {
+    let standing = allowed.granted.contains(&operation.name);
+    let ticket = match allowed.ticket {
+        None => false,
+        Some(ticket) => {
+            let entry = ticket.grant.entry(&operation.name);
+            let within = entry.is_some_and(|entry| {
+                let restricted: Vec<(&str, &[String])> = entry
+                    .values
+                    .iter()
+                    .map(|(param, list)| (param.as_str(), list.as_slice()))
+                    .collect();
+                let provided: Vec<(&str, String)> = operation
+                    .params
+                    .iter()
+                    .zip(&values)
+                    .map(|(param, value)| (param.name.as_str(), (*value).to_owned()))
+                    .collect();
+                values_within(&restricted, &provided)
+            });
+            ticket_grants(true, ticket.live, entry.is_some(), within)
+        }
+    };
+    if !permits(operation.class, allowed.read, standing, ticket) {
         return Err(Refusal::NotPermitted);
     }
+    let via = if permits(operation.class, allowed.read, standing, false) {
+        Via::Standing
+    } else {
+        Via::Ticket
+    };
 
     let parts: Vec<Part<'_>> = operation
         .args
@@ -154,6 +213,7 @@ pub fn decide<'c>(
             .map(|(param, value)| (param.name.as_str(), value.to_owned()))
             .collect(),
         argv,
+        via,
     })
 }
 

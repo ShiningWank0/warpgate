@@ -388,6 +388,9 @@ pub enum AuditEvent {
         username: String,
         target: String,
         requester_is_agent: bool,
+        /// `no_longer_eligible`, or a grant refusal code
+        /// (`operation_grants::GrantRefusal::code`)
+        reason: &'static str,
     },
     /// A way in through an entry point the user's credential policy disables
     EntryPointRefused {
@@ -1321,17 +1324,19 @@ impl AuditEvent {
                 username,
                 target,
                 requester_is_agent,
+                reason,
             } => {
                 info!(
                     target: "audit",
                     _type = "TicketActivationRefused1",
+                    reason = %reason,
                     request_id = %request_id,
                     user_id = %user_id,
                     username = %username,
                     target_name = %target,
                     principal_kind = if *requester_is_agent { "agent" } else { "user" },
                     related_users = %format_related_ids(&[*user_id]),
-                    "Approved ticket request not activated: the requester may no longer request the target"
+                    "Approved ticket request not activated"
                 );
             }
             Self::EntryPointRefused {

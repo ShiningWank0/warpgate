@@ -328,6 +328,17 @@
                                         entry.ticket.targetId}
                                 </strong>
                             </div>
+                            {#if entry.ticket.operationGrant}
+                                <div>
+                                    <strong>Operations:</strong>
+                                    {#if entry.ticket.operationGrantLabel}
+                                        {entry.ticket.operationGrantLabel}
+                                    {/if}
+                                    {#each entry.ticket.operationGrant.split('\n') as line, i (i)}
+                                        <div><code>{line}</code></div>
+                                    {/each}
+                                </div>
+                            {/if}
                             {#if !entry.ticket.permanent}
                                 <div>
                                     <strong>
@@ -396,10 +407,29 @@
                         approvalRequest.targetId}</strong
                 >.
             </p>
+            {#if approvalRequest.operationGrant}
+                <div class="mb-3">
+                    <strong>Operations:</strong>
+                    {#if approvalRequest.operationGrantLabel}
+                        {approvalRequest.operationGrantLabel}
+                    {/if}
+                    {#each approvalRequest.operationGrant.split('\n') as line, i (i)}
+                        <div><code>{line}</code></div>
+                    {/each}
+                    <small class="text-muted">
+                        Warpgate enforces this grant; the target itself only checks its allow-change list.
+                    </small>
+                </div>
+            {/if}
             <FormGroup floating label="Grant type">
                 <select class="form-select" bind:value={approvePermanent}>
                     <option value={false}>Temporary ticket</option>
-                    <option value={true}>Permanent role change</option>
+                    <option
+                        value={true}
+                        disabled={!!approvalRequest.operationGrant}
+                    >
+                        Permanent role change
+                    </option>
                 </select>
             </FormGroup>
             {#if !approvePermanent}

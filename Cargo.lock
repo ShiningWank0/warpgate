@@ -10806,6 +10806,7 @@ dependencies = [
  "warpgate-db-migrations",
  "warpgate-gitops",
  "warpgate-ldap",
+ "warpgate-named-ops",
  "warpgate-resources",
  "warpgate-secrets-vault",
  "warpgate-sso",

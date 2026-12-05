@@ -27,6 +27,10 @@ pub struct ChatRequest {
     pub max_duration_seconds: u32,
     /// Still waiting for a decision.
     pub pending: bool,
+    /// The request asks for named operations beyond the target's own set.
+    pub elevated: bool,
+    /// Such requests may be decided from this chat (`chat_approval.elevated`).
+    pub elevated_allowed: bool,
 }
 
 /// The person who pressed the button.
@@ -46,6 +50,7 @@ pub enum ChatRefusal {
     TargetNotListed,
     Permanent,
     RoleHoldersOnly,
+    Elevated,
     NoDuration,
     TooLong,
     NotPending,
@@ -68,6 +73,9 @@ pub const fn check_chat_request(r: ChatRequest) -> Result<(), ChatRefusal> {
     }
     if r.role_holders_only {
         return Err(ChatRefusal::RoleHoldersOnly);
+    }
+    if r.elevated && !r.elevated_allowed {
+        return Err(ChatRefusal::Elevated);
     }
     let Some(duration) = r.duration_seconds else {
         return Err(ChatRefusal::NoDuration);
@@ -124,6 +132,8 @@ mod tests {
         duration_seconds: Some(600),
         max_duration_seconds: 3600,
         pending: true,
+        elevated: false,
+        elevated_allowed: false,
     };
     const OK_DECIDER: ChatDecider = ChatDecider {
         linked: true,
@@ -207,7 +217,20 @@ mod tests {
                 },
                 ChatRefusal::NotPending,
             ),
+            (
+                ChatRequest {
+                    elevated: true,
+                    ..OK_REQUEST
+                },
+                ChatRefusal::Elevated,
+            ),
         ];
+        let elevated = ChatRequest {
+            elevated: true,
+            elevated_allowed: true,
+            ..OK_REQUEST
+        };
+        assert_eq!(check_chat_decision(elevated, OK_DECIDER), Ok(()));
         for (request, refusal) in cases {
             assert_eq!(check_chat_request(request), Err(refusal), "{request:?}");
             assert_eq!(

@@ -79,6 +79,49 @@ pub const fn auto_approves_request(
     ) && (!requester_is_agent || agents_auto_approve)
 }
 
+/// Whether this requester may ask for a ticket that grants named operations
+/// beyond the target's own allowed set (a bundle, or one operation). Only on a
+/// target the requester can already use through one of its roles, and only
+/// when the target has named operations: elevation raises what a usable
+/// target permits, it never opens a target.
+pub const fn may_request_elevation(holds_role: bool, target_has_operations: bool) -> bool {
+    holds_role && target_has_operations
+}
+
+/// Whether a new request is approved at once: [`auto_approves_request`], and
+/// never when it asks for a grant beyond the target's own set. Such a request
+/// always waits for a human.
+pub const fn auto_approves_with_grant(
+    permanent: bool,
+    holds_role: bool,
+    auto_approve_existing_access: bool,
+    target_requires_approval: bool,
+    requester_is_agent: bool,
+    agents_auto_approve: bool,
+    elevated: bool,
+) -> bool {
+    !elevated
+        && auto_approves_request(
+            permanent,
+            holds_role,
+            auto_approve_existing_access,
+            target_requires_approval,
+            requester_is_agent,
+            agents_auto_approve,
+        )
+}
+
+/// The longest lifetime for a request: the ticket maximum `max`, and for a
+/// request with a grant also the grant's own limit (the bundle's
+/// `max-duration`, capped by the target's `max_elevation_seconds`)
+pub const fn grant_cap(max: Option<i64>, grant_max: Option<i64>) -> Option<i64> {
+    match (max, grant_max) {
+        (Some(max), Some(grant)) => Some(if grant < max { grant } else { max }),
+        (None, grant) => grant,
+        (max, None) => max,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurationError {
     NotPositive,
@@ -252,6 +295,28 @@ mod tests {
         }
         assert!(may_request_permanent(false));
         assert!(!may_request_permanent(true));
+    }
+
+    #[test]
+    fn grants_wait_for_a_human() {
+        for bits in 0u8..64 {
+            let bit = |n: u8| bits & (1 << n) != 0;
+            let args = (bit(0), bit(1), bit(2), bit(3), bit(4), bit(5));
+            assert!(!auto_approves_with_grant(
+                args.0, args.1, args.2, args.3, args.4, args.5, true
+            ));
+            assert_eq!(
+                auto_approves_with_grant(args.0, args.1, args.2, args.3, args.4, args.5, false),
+                auto_approves_request(args.0, args.1, args.2, args.3, args.4, args.5)
+            );
+        }
+        assert!(may_request_elevation(true, true));
+        assert!(!may_request_elevation(false, true));
+        assert!(!may_request_elevation(true, false));
+        assert_eq!(grant_cap(Some(600), Some(1800)), Some(600));
+        assert_eq!(grant_cap(Some(3600), Some(1800)), Some(1800));
+        assert_eq!(grant_cap(None, Some(1800)), Some(1800));
+        assert_eq!(grant_cap(Some(60), None), Some(60));
     }
 
     #[test]

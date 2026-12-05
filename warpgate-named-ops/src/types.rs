@@ -174,7 +174,7 @@ fn parse_decimal(text: &str) -> Option<u64> {
 }
 
 /// `N` followed by `s`, `m`, `h` or `d`, in seconds
-fn parse_duration(text: &str) -> Option<u64> {
+pub fn parse_duration(text: &str) -> Option<u64> {
     let unit = text.bytes().last()?;
     let multiplier = match unit {
         b's' => 1,

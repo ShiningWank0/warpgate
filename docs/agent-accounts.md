@@ -21,7 +21,7 @@ the whole flow.
 These properties are enforced by the gateway, not by the client:
 
 * An agent credential (`wgagent_…` in the `X-Warpgate-Token` header) reaches
-  only nine endpoints under `/@warpgate/api/agent/`. The allow-list is one
+  only ten endpoints under `/@warpgate/api/agent/`. The allow-list is one
   function, `warpgate_common::agent_policy::agent_endpoint`, consulted before
   any handler runs. Every other path returns 403 and emits
   `AgentRequestRefused1`. A unit test walks every route registered in the user
@@ -207,13 +207,14 @@ Every command accepts `--json`.
 | `whoami` | Shows the agent and credential behind the configured secret |
 | `targets` | Lists requestable targets, their maximum duration and whether a human approves |
 | `requests` | Lists the agent's recent requests |
-| `request <target> --duration <d> --reason <text>` | Files a request |
+| `ops <target>` | On a target with [named operations](named-operations.md): lists its operations (`standing` ones run with any ticket for the target) and the bundles a ticket may grant |
+| `request <target> --duration <d> --reason <text> [--bundle <name> \| --operation "<op> key=value…"]` | Files a request; with `--bundle` or `--operation` the ticket also grants those operations for its lifetime, and a human always approves it |
 | `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied` |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
 | `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file (never to standard output) |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
-| `ssh <target> [--duration 10m] [--reason <text> \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
+| `ssh <target> [--duration 10m] [--reason <text> [--bundle <name> \| --operation "<op> key=value…"] \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
 
 `ssh` runs the system OpenSSH client once, without a terminal, agent,
 forwarding, or the user's ssh_config. Warpgate reads an SSH ticket from the
@@ -223,6 +224,16 @@ command line, where other local users could see it. As with plain `ssh`, the
 command words are joined with spaces and run by the target account's shell;
 quote accordingly. A ticket is spent by the connection, so retrying needs a
 new request.
+
+A request with `--bundle` or `--operation` asks for named operations beyond
+the target's own set (see 「チケットで付与する操作」 in
+[named-operations.md](named-operations.md)). Only targets the agent reaches
+through a role qualify, a human always approves the request, and the grant
+ends with the ticket. Warpgate enforces the grant; the dispatcher on the
+target still runs only change operations listed in its own `allow-change`.
+When the gateway refuses a grant, the error message starts with a code:
+`not_elevatable`, `unknown_bundle`, `invalid_operation`, or (at activation,
+after the target's definitions changed) `grant_changed`.
 
 ### Output and exit codes
 

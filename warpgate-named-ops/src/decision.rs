@@ -25,6 +25,46 @@ pub const fn class_permits(class: Class, read_allowed: bool, granted: bool) -> b
     }
 }
 
+/// Whether the session's own ticket lets this operation run: the ticket
+/// carries a grant, has not expired, names the operation, and every value the
+/// grant restricts is one of its listed values. Nothing else is consulted, so
+/// another ticket's grant never counts.
+pub const fn ticket_grants(present: bool, live: bool, named: bool, values_within: bool) -> bool {
+    present && live && named && values_within
+}
+
+/// Whether an operation of `class` may run: as [`class_permits`], granted by
+/// the target's own allowed set (`standing`) or by the session's ticket.
+/// Without a ticket grant this is exactly the decision before tickets could
+/// grant anything.
+pub const fn permits(class: Class, read_allowed: bool, standing: bool, ticket: bool) -> bool {
+    class_permits(class, read_allowed, standing || ticket)
+}
+
+/// Whether every restricted parameter is provided and each of its provided
+/// values is one of the listed ones. Parameters that are not restricted may
+/// take any value (their type is checked elsewhere).
+pub fn values_within<K: PartialEq, V: PartialEq>(
+    restricted: &[(K, &[V])],
+    provided: &[(K, V)],
+) -> bool {
+    for (param, allowed) in restricted {
+        let mut seen = false;
+        for (key, value) in provided {
+            if key == param {
+                if !allowed.contains(value) {
+                    return false;
+                }
+                seen = true;
+            }
+        }
+        if !seen {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgumentError {
     /// The provided argument at this index names no declared parameter
@@ -105,6 +145,26 @@ mod tests {
         assert!(class_permits(Class::Change, false, true));
         assert!(class_permits(Class::Read, true, false));
         assert!(!class_permits(Class::Read, false, false));
+    }
+
+    #[test]
+    fn a_ticket_grants_only_with_every_condition() {
+        assert!(ticket_grants(true, true, true, true));
+        for bits in 0u8..15 {
+            let b = |n: u8| bits & (1 << n) != 0;
+            assert!(!ticket_grants(b(0), b(1), b(2), b(3)));
+        }
+        assert!(permits(Class::Change, false, false, true));
+        assert!(!permits(Class::Change, true, false, false));
+    }
+
+    #[test]
+    fn restricted_values() {
+        let a: &[u8] = &[1, 2];
+        assert!(values_within(&[("p", a)], &[("p", 2), ("q", 9)]));
+        assert!(!values_within(&[("p", a)], &[("p", 3)]));
+        assert!(!values_within(&[("p", a)], &[("q", 1)]));
+        assert!(values_within::<&str, u8>(&[], &[("q", 1)]));
     }
 
     #[test]

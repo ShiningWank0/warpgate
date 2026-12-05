@@ -33,6 +33,7 @@ chat_messages! {
     TargetLine => "Target: {target}", "ターゲット：{target}";
     DurationLine => "Duration: {duration}", "期間：{duration}";
     ReasonLine => "Reason: {reason}", "理由：{reason}";
+    GrantLine => "Operations: {ops}", "操作：{ops}";
     RequestLine => "Request: {id}", "申請 ID：{id}";
     DecidedByLine => "Decided by: {by}", "決定した人：{by}";
     DenyReasonLine => "Deny reason: {reason}", "却下の理由：{reason}";
@@ -67,6 +68,8 @@ chat_messages! {
         "無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます";
     RefusedRoleHoldersOnly => "this target is limited to role holders",
         "このターゲットはロールを持つユーザーに限られています";
+    RefusedElevated => "requests for operations are not decided in this chat",
+        "操作の申請は、このチャットでは承認・却下しません";
     RefusedNoDuration => "the request has no time limit", "申請に期間の指定がありません";
     RefusedTooLong => "the requested duration is over the chat approval limit",
         "申請された期間がチャットでの承認の上限を超えています";
@@ -84,6 +87,7 @@ pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {
         ChatRefusal::TargetNotListed => Msg::RefusedTargetNotListed,
         ChatRefusal::Permanent => Msg::RefusedPermanent,
         ChatRefusal::RoleHoldersOnly => Msg::RefusedRoleHoldersOnly,
+        ChatRefusal::Elevated => Msg::RefusedElevated,
         ChatRefusal::NoDuration => Msg::RefusedNoDuration,
         ChatRefusal::TooLong => Msg::RefusedTooLong,
         ChatRefusal::NotPending => Msg::RefusedNotPending,

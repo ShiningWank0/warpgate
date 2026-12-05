@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::api::{Client, NewReport, Report, Ticket, TicketRequest};
+use crate::api::{Client, Grant, NewReport, Operations, Report, Ticket, TicketRequest};
 use crate::error::{AgentError, ErrorKind, Result};
 
 const MAX_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -98,6 +98,9 @@ impl SeverityArg {
                   warpgate-agent activate <request-id> --secret-file <path>\n\n\
                   In one step (request, wait, activate, run one command):\n  \
                   warpgate-agent ssh <target> --reason \"<why>\" -- <command>\n\n\
+                  On a target with named operations, `warpgate-agent ops <target>` lists what runs \
+                  with any ticket and what needs a ticket that grants it (--bundle or --operation \
+                  on `request` and `ssh`; a human approves each such request).\n\n\
                   Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
                   KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
                   The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
@@ -124,13 +127,26 @@ enum Command {
     /// List the targets this agent may request
     #[command(after_help = "Example:\n  warpgate-agent targets --json")]
     Targets,
+    /// List what you may run or request on a target with named operations
+    #[command(
+        after_help = "Operations marked `standing` run with any ticket for the target. \
+                            Anything else needs a ticket that grants it: request one of the \
+                            listed bundles (--bundle), or the one operation with all its \
+                            arguments (--operation). A human approves every such request. \
+                            A bundle line `op param=a,b` allows only those values; a parameter \
+                            not listed takes any value of its type.\n\n\
+                            Example:\n  warpgate-agent ops <target> --json"
+    )]
+    Ops { target: String },
     /// List this agent's recent requests
     #[command(after_help = "Example:\n  warpgate-agent requests")]
     Requests,
     /// Ask for time-boxed access to a target
-    #[command(
-        after_help = "Example:\n  warpgate-agent request <target> --duration 10m --reason \"<why>\""
-    )]
+    #[command(after_help = "Examples:\n  \
+                      warpgate-agent request <target> --duration 10m --reason \"<why>\"\n  \
+                      warpgate-agent request <target> --duration 30m --reason \"<why>\" --bundle <bundle>\n  \
+                      warpgate-agent request <target> --duration 10m --reason \"<why>\" \
+                      --operation \"upgrade-package package=nginx\"")]
     Request {
         target: String,
         /// How long the ticket should last, e.g. 10m, 1h
@@ -139,6 +155,15 @@ enum Command {
         /// Why the access is needed; shown to the human who approves
         #[arg(long)]
         reason: String,
+        /// Also grant this bundle of the target's operations for the ticket's
+        /// lifetime (see `ops`). Always waits for a human
+        #[arg(long, conflicts_with = "operation")]
+        bundle: Option<String>,
+        /// Also grant this one operation, with every argument fixed
+        /// ("name key=value ..."), for the ticket's lifetime. Always waits for
+        /// a human
+        #[arg(long)]
+        operation: Option<String>,
     },
     /// Show the status of a request
     #[command(after_help = "Example:\n  warpgate-agent status <request-id>")]
@@ -194,7 +219,11 @@ enum Command {
     /// Request, wait, activate, and run one command on an SSH target
     #[command(after_help = "Examples:\n  \
                             warpgate-agent ssh <target> --duration 10m --reason \"<why>\" -- <command>\n  \
-                            warpgate-agent ssh <target> --request <request-id> -- <command>")]
+                            warpgate-agent ssh <target> --request <request-id> -- <command>\n  \
+                            warpgate-agent ssh <target> --bundle <bundle> --duration 30m \
+                            --reason \"<why>\" -- <operation> <key=value>...\n\n\
+                            With --bundle or --operation the new request waits for a human, \
+                            and the ticket grants those operations only for its lifetime.")]
     Ssh {
         target: String,
         /// How long the ticket should last
@@ -206,6 +235,13 @@ enum Command {
         /// Use this approved request instead of filing a new one
         #[arg(long)]
         request: Option<String>,
+        /// File the new request for this bundle of the target's operations
+        #[arg(long, conflicts_with_all = ["operation", "request"])]
+        bundle: Option<String>,
+        /// File the new request for this one operation with every argument
+        /// fixed ("name key=value ...")
+        #[arg(long, conflicts_with = "request")]
+        operation: Option<String>,
         /// How long to wait for a human's approval
         #[arg(long, value_parser = parse_duration, default_value = "15m")]
         timeout: Duration,
@@ -329,11 +365,58 @@ impl Output {
     }
 }
 
+fn grant_arg(bundle: Option<String>, operation: Option<String>) -> Option<Grant> {
+    bundle
+        .map(Grant::Bundle)
+        .or_else(|| operation.map(Grant::Operation))
+}
+
+fn describe_operations(listing: &Operations) -> String {
+    let mut lines = vec![];
+    for op in &listing.operations {
+        let params: Vec<String> = op
+            .params
+            .iter()
+            .map(|p| format!("{}=<{}>", p.name, p.r#type))
+            .collect();
+        lines.push(format!(
+            "{}\t{}\t{}\t{}",
+            if op.standing { "standing" } else { "ticket" },
+            op.class,
+            [op.name.clone()]
+                .into_iter()
+                .chain(params)
+                .collect::<Vec<_>>()
+                .join(" "),
+            op.description
+        ));
+    }
+    for bundle in &listing.bundles {
+        lines.push(format!(
+            "bundle {}\tmax {}s\t{}",
+            bundle.name, bundle.max_duration_seconds, bundle.description
+        ));
+        for op in &bundle.operations {
+            lines.push(format!("  {op}"));
+        }
+    }
+    if lines.is_empty() {
+        "no operations on this target".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
 fn describe(request: &TicketRequest) -> String {
     let mut text = format!(
         "request {} for {}: {}",
         request.id, request.target, request.status
     );
+    if let Some(bundle) = &request.bundle {
+        text.push_str(&format!(" (bundle {bundle})"));
+    } else if let Some(operation) = request.operations.first() {
+        text.push_str(&format!(" (operation {operation})"));
+    }
     if let Some(reason) = &request.deny_reason {
         text.push_str(&format!(" ({reason})"));
     }
@@ -585,6 +668,10 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                     .join("\n")
             });
         }
+        Command::Ops { target } => {
+            let listing = client.operations(&target).await?;
+            out.success(&listing, || describe_operations(&listing));
+        }
         Command::Requests => {
             let requests = client.requests().await?;
             out.success(&requests, || {
@@ -595,8 +682,13 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             target,
             duration,
             reason,
+            bundle,
+            operation,
         } => {
-            let request = client.create_request(&target, duration, &reason).await?;
+            let grant = grant_arg(bundle, operation);
+            let request = client
+                .create_request(&target, duration, &reason, grant.as_ref())
+                .await?;
             out.success(&request, || {
                 let mut text = describe(&request);
                 if request.status == "pending" {
@@ -672,9 +764,12 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             duration,
             reason,
             request,
+            bundle,
+            operation,
             timeout,
             command,
         } => {
+            let grant = grant_arg(bundle, operation);
             if config.ssh_host_keys.is_empty() {
                 return Err(AgentError::config("the gateway SSH host key is not configured").hint(
                     "set WARPGATE_AGENT_SSH_HOST_KEY to the gateway's public host key (Warpgate admin UI → SSH keys)",
@@ -684,7 +779,9 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                 Some(id) => client.request(&id).await?,
                 None => {
                     let reason = reason.unwrap_or_default();
-                    client.create_request(&target, duration, &reason).await?
+                    client
+                        .create_request(&target, duration, &reason, grant.as_ref())
+                        .await?
                 }
             };
             if request.target != target {
@@ -790,6 +887,8 @@ mod tests {
             created: "c".into(),
             resolved_at: None,
             deny_reason: Some("no".into()),
+            bundle: None,
+            operations: Vec::new(),
         }
     }
 

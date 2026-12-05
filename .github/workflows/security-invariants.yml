@@ -69,6 +69,20 @@ jobs:
         env:
           KANI_SUITE: entry
 
+  verify-operation-grants:
+    name: Kani proofs of operations granted by tickets
+    runs-on: ubuntu-24.04
+    # Above the 80 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=grants.
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: grants
+
   test-ticket-transactions:
     name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04

@@ -997,6 +997,12 @@ const ja: Record<string, string> = {
     Catalog: 'カタログ',
     'Change operations allowed to run (names)':
         '実行を許可する変更系オペレーション（名前）',
+    'Bundles a ticket may grant': 'チケットで付与できるバンドル',
+    'Longest ticket that grants operations':
+        'オペレーションを付与するチケットの最長期間',
+    'Operations:': 'オペレーション：',
+    'Warpgate enforces this grant; the target itself only checks its allow-change list.':
+        'この付与を守るのは Warpgate です。ターゲット自身が確かめるのは allow-change の一覧だけです。',
     'Command execution (exec)': 'コマンド実行（exec）',
     'Interactive shell': '対話型シェル',
     'Terminal (PTY) allocation': 'ターミナル（PTY）の割り当て',

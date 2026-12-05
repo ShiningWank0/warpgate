@@ -5,7 +5,7 @@
 
 use poem::Request;
 use poem_openapi::auth::ApiKey;
-use poem_openapi::param::Path;
+use poem_openapi::param::{Path, Query};
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Enum, Object, OpenApi, SecurityScheme};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
@@ -22,6 +22,7 @@ use warpgate_core::ConfigProvider;
 use warpgate_core::agent_reports::{
     NewAgentReport, ReportingAgent, SubmitReportError, submit_report,
 };
+use warpgate_core::operation_grants::{self, GrantAsk, GrantRefusal};
 use warpgate_core::ticket_requests::{
     ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
     activate_ticket_request, create_ticket_request,
@@ -127,6 +128,12 @@ struct AgentTicketRequest {
     created: OffsetDateTime,
     resolved_at: Option<OffsetDateTime>,
     deny_reason: Option<String>,
+    /// The bundle the request asks for, if it names one.
+    bundle: Option<String>,
+    /// The named operations the request asks for beyond the target's own
+    /// set, one `operation param=value,...` line each. Empty for a plain
+    /// request.
+    operations: Vec<String>,
 }
 
 #[derive(Object)]
@@ -137,6 +144,49 @@ struct CreateAgentTicketRequest {
     duration_seconds: i64,
     /// Why access is needed; shown to the approver.
     reason: String,
+    /// A bundle of the target whose operations the ticket should grant.
+    /// Such a request always waits for a human.
+    bundle: Option<String>,
+    /// One named operation with all its arguments (`name key=value ...`)
+    /// the ticket should grant. Such a request always waits for a human.
+    operation: Option<String>,
+}
+
+#[derive(Object)]
+struct AgentOperationParam {
+    name: String,
+    /// The type, as written in the catalog (`service`, `integer 1-500`, ...).
+    r#type: String,
+}
+
+#[derive(Object)]
+struct AgentOperation {
+    name: String,
+    description: String,
+    /// `read` or `change`.
+    class: String,
+    params: Vec<AgentOperationParam>,
+    /// Runs without a ticket grant. Anything else needs a ticket that grants
+    /// it: request a bundle that contains it, or the operation itself.
+    standing: bool,
+}
+
+#[derive(Object)]
+struct AgentBundle {
+    name: String,
+    description: String,
+    /// Longest ticket that may grant this bundle.
+    max_duration_seconds: i64,
+    /// `operation param=value,...` lines. A parameter not listed may take
+    /// any value its type accepts.
+    operations: Vec<String>,
+}
+
+#[derive(Object)]
+struct AgentOperations {
+    target: String,
+    operations: Vec<AgentOperation>,
+    bundles: Vec<AgentBundle>,
 }
 
 #[derive(Object)]
@@ -179,6 +229,16 @@ enum CreateResponse {
     BadRequest(Json<String>),
     #[oai(status = 404)]
     TargetNotFound(Json<String>),
+}
+
+#[derive(ApiResponse)]
+enum OperationsResponse {
+    #[oai(status = 200)]
+    Ok(Json<AgentOperations>),
+    #[oai(status = 403)]
+    Forbidden(Json<String>),
+    #[oai(status = 404)]
+    NotFound(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -320,6 +380,12 @@ fn view(request: TicketRequest::Model, target: String) -> AgentTicketRequest {
         created: request.created,
         resolved_at: request.resolved_at,
         deny_reason: request.deny_reason,
+        operations: request
+            .operation_grant
+            .as_deref()
+            .map(operation_grants::grant_lines)
+            .unwrap_or_default(),
+        bundle: request.operation_grant_label,
     }
 }
 
@@ -469,6 +535,16 @@ impl Api {
                 "reason must be {MAX_REASON_CHARS} characters or fewer"
             ))));
         }
+        let grant = match (&body.bundle, &body.operation) {
+            (None, None) => None,
+            (Some(bundle), None) => Some(GrantAsk::Bundle(bundle.clone())),
+            (None, Some(operation)) => Some(GrantAsk::Operation(operation.clone())),
+            (Some(_), Some(_)) => {
+                return Ok(CreateResponse::BadRequest(Json(
+                    "give a bundle or an operation, not both".into(),
+                )));
+            }
+        };
         let services = agent.ctx.services();
         let agents_auto_approve = services.config.lock().await.store.agents.auto_approve;
         match create_ticket_request(
@@ -482,6 +558,7 @@ impl Api {
                 permanent: false,
                 description: reason,
                 agents_auto_approve,
+                grant,
             },
         )
         .await
@@ -498,8 +575,95 @@ impl Api {
             Err(CreateTicketRequestError::InvalidInput(msg)) => {
                 Ok(CreateResponse::BadRequest(Json(msg)))
             }
+            Err(CreateTicketRequestError::Grant(refusal)) => {
+                Ok(CreateResponse::BadRequest(Json(refusal.message().into())))
+            }
             Err(CreateTicketRequestError::Internal(e)) => Err(e),
         }
+    }
+
+    /// What can be run or requested on one target: its named operations
+    /// (`standing` ones run without a ticket grant) and its bundles. Only for
+    /// a target this agent may request.
+    #[oai(
+        path = "/agent/operations",
+        method = "get",
+        operation_id = "agent_list_operations"
+    )]
+    async fn operations(
+        &self,
+        agent: AgentAuth,
+        target: Query<String>,
+    ) -> Result<OperationsResponse, WarpgateError> {
+        let services = agent.ctx.services();
+        let policy = agent.ctx.parameters().await?;
+        if !policy.ticket_self_service_enabled {
+            return Ok(OperationsResponse::Forbidden(Json(
+                "Self-service tickets are not enabled on this gateway".into(),
+            )));
+        }
+        let name = target.0.trim().to_string();
+        let not_found = || {
+            OperationsResponse::NotFound(Json(format!(
+                "target {name:?} not found or not granted to this agent"
+            )))
+        };
+        let Some(model) = Target::Entity::find()
+            .filter(Target::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(&name)))
+            .one(&services.db)
+            .await?
+        else {
+            return Ok(not_found());
+        };
+        let holds_role = services
+            .config_provider
+            .authorize_target_by_id(agent.user_id, model.id)
+            .await?;
+        // The same rule a request is checked with, and elevation needs a role
+        if model.ticket_requests_disabled
+            || !may_request_target(
+                policy.ticket_request_show_all_targets,
+                model.ticket_requests_role_holders_only,
+                holds_role,
+                true,
+            )
+        {
+            return Ok(not_found());
+        }
+        let listing = operation_grants::named_operations_of(&model)
+            .filter(|_| holds_role)
+            .and_then(|ops| operation_grants::requestable(&ops));
+        let Some((operations, bundles)) = listing else {
+            return Ok(OperationsResponse::NotFound(Json(
+                GrantRefusal::NotElevatable.message().into(),
+            )));
+        };
+        Ok(OperationsResponse::Ok(Json(AgentOperations {
+            target: model.name,
+            operations: operations
+                .into_iter()
+                .map(|op| AgentOperation {
+                    class: if op.change { "change" } else { "read" }.into(),
+                    params: op
+                        .params
+                        .into_iter()
+                        .map(|(name, r#type)| AgentOperationParam { name, r#type })
+                        .collect(),
+                    name: op.name,
+                    description: op.description,
+                    standing: op.standing,
+                })
+                .collect(),
+            bundles: bundles
+                .into_iter()
+                .map(|b| AgentBundle {
+                    name: b.name,
+                    description: b.description,
+                    max_duration_seconds: b.max_seconds,
+                    operations: b.operations,
+                })
+                .collect(),
+        })))
     }
 
     /// One of this agent's requests.
@@ -567,6 +731,9 @@ impl Api {
                         .into(),
                 )))
             }
+            Err(ActivateTicketRequestError::GrantChanged) => Ok(
+                ActivateResponse::NoLongerEligible(Json(GrantRefusal::Changed.message().into())),
+            ),
             Err(ActivateTicketRequestError::Internal(e)) => Err(e),
         }
     }

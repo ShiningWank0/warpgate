@@ -973,6 +973,8 @@ pub(crate) async fn seed_ticket(
         target_id: Set(target_id),
         uses_left: Set(uses_left),
         origin: Set(Ticket::TicketOrigin::AdminIssued),
+        operation_grant: Set(None),
+        operation_grant_label: Set(None),
         expiry: Set(expiry),
         created: Set(OffsetDateTime::now_utc()),
     })

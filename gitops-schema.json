@@ -455,9 +455,22 @@
           },
           "type": "array"
         },
+        "bundles": {
+          "default": "",
+          "description": "Bundles a ticket may grant for its lifetime, in the format of\ndocs/named-operations.md. Empty by default",
+          "type": "string"
+        },
         "catalog": {
           "description": "The catalog, in the format of docs/named-operations.md",
           "type": "string"
+        },
+        "max_elevation_seconds": {
+          "default": 1800,
+          "description": "Longest ticket that grants a bundle or an operation, in seconds",
+          "format": "int64",
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer"
         }
       },
       "required": [

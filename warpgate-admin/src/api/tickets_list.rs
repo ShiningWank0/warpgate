@@ -191,6 +191,8 @@ impl Api {
             uses_left: Set(body.number_of_uses),
             description: Set(body.description.clone().unwrap_or_default()),
             origin: Set(Ticket::TicketOrigin::AdminIssued),
+            operation_grant: Set(None),
+            operation_grant_label: Set(None),
         };
 
         let ticket = values.insert(db).await.context("Error saving ticket")?;

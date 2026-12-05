@@ -112,6 +112,7 @@ impl Refusal {
                 ChatRefusal::TargetNotListed => "target_not_listed",
                 ChatRefusal::Permanent => "permanent",
                 ChatRefusal::RoleHoldersOnly => "role_holders_only",
+                ChatRefusal::Elevated => "elevated",
                 ChatRefusal::NoDuration => "no_duration",
                 ChatRefusal::TooLong => "too_long",
                 ChatRefusal::NotPending => "not_pending",
@@ -148,6 +149,8 @@ pub async fn chat_request(
             .and_then(duration_for_policy),
         max_duration_seconds: settings.map_or(0, |s| s.chat_max_duration_seconds),
         pending: request.status == TicketRequestStatus::Pending,
+        elevated: request.operation_grant.is_some(),
+        elevated_allowed: settings.is_some_and(|s| s.chat_elevated),
     })
 }
 
@@ -469,6 +472,7 @@ mod tests {
             approvals_channel: "C0APPROVE".into(),
             chat_targets: HashSet::from(["db".to_string()]),
             chat_max_duration_seconds: 3600,
+            chat_elevated: true,
             admin_url: None,
             proxy: None,
             language: ChatLanguage::En,

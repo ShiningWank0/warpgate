@@ -117,11 +117,102 @@ param since = duration 7d
 
 - **変更の操作は、名前で許可されたときだけ実行できる。読み取りの操作は、読み取りが
   許可されているか、名前で許可されたときに実行できる。**
-- 第 1 段階（今回）では、読み取りはすべて許可し、変更の操作はターゲットの設定
-  （dispatcher では `/etc/warpgate-dispatcher/allow-change`、Warpgate ではターゲットの
-  設定）で名前を挙げたものだけを許可します。既定では変更の操作はどれも動きません。
-- 第 2 段階では、操作名と引数を明示した申請が承認されたとき、そのチケットに限って
-  許可する予定です。判定関数の形はそのまま使えます。
+- ターゲットそのものの許可（常時の許可）では、読み取りはすべて許可し、変更の操作は
+  ターゲットの設定（dispatcher では `/etc/warpgate-dispatcher/allow-change`、Warpgate
+  ではターゲットの設定）で名前を挙げたものだけを許可します。既定では変更の操作は
+  どれも動きません。
+- それを超える操作は、チケットで期限つきで付与します（次の節）。
+
+## チケットで付与する操作（第 2 段階）
+
+ロールで使えるターゲットについて、常時の許可を超える操作を、承認したチケットの
+期限のあいだだけ許可します。例えば「あるソフトウェアの更新に要る操作」をバンドルと
+してまとめておけば、そのバンドルを期限つきで付与するだけで済みます。
+
+- 付与を求められるのは、ロールで使えるターゲットだけ。ロールのないターゲットへの
+  アクセス（チケットのもう 1 つの意味）とは別で、ターゲットを開くことはありません。
+- 操作の付与を求める申請は、自動では承認せず、必ず人が承認する。`agents.auto_approve`
+  やターゲットの設定に関係なく、管理画面か、条件を満たせば Slack・Discord のボタンで
+  決めます（[Slack](slack.md)、[Discord](discord.md) の `chat_approval.elevated`）。
+- 申請が名前に挙げるのは、ターゲットの**バンドル**か、**1 つの操作**（すべての引数の
+  値つき。`upgrade-package package=nginx`）のどちらか 1 つです。
+- 申請したとき、付与する中身（操作の行）を申請に写して保存します。承認者が見て承認
+  するのはこの写しで、後でバンドルを書き換えても広がりません。有効化（チケットの
+  発行）のとき、ターゲットが今も同じ中身を出せるかを確かめ、変わっていれば有効化を
+  断ります（`grant_changed`。`TicketActivationRefused1` の `reason` に記録）。
+- チケットが許可するのは、承認したバンドル（または操作）に書かれた操作と値だけで、
+  チケットの期限まで。期限（期限の時刻ちょうどを含む）を過ぎると、同じセッションでも
+  付与した操作は動きません。期限前に始まった操作は、カタログの `timeout` まで続きます。
+  セッション自体は閉じず、常時の許可の範囲はそのまま使えます。
+- セッションが使うのは、そのセッションを開いたチケットの付与だけです。同じエージェントの
+  別のチケットの付与は数えません。有効な付与のないセッションは、これまでとまったく
+  同じに判定する（ユーザーとしてログインしたセッション、付与のないチケット、期限を
+  過ぎた付与）。
+- チケットの長さの上限は、ターゲットとグローバルのチケットの上限、バンドルの
+  `max-duration`、ターゲットの `max_elevation_seconds`（既定 30 分）のうち最も短いものです。
+- 恒久アクセスとしては申請も承認もできません。
+
+### バンドルの書式
+
+ターゲットの `named_operations.bundles` に、カタログと同じ形のテキストで書きます。
+
+```text
+[bundle package-update]
+description = パッケージ一覧を更新し、nginx を更新する
+max-duration = 30m
+operation = refresh-package-lists
+operation = upgrade-package package=nginx,nginx-common
+```
+
+| 項目 | 意味 |
+| --- | --- |
+| `[bundle 名前]` | `[a-z0-9][a-z0-9-]*`、40 文字まで。`/` は使えない（エージェントの提案に取っておく） |
+| `description` | 説明 |
+| `max-duration` | このバンドルを付与するチケットの最長（`1m`〜`7d`） |
+| `operation` | カタログの操作名と、必要なら `引数=値,値` で、その引数に許す値。書かなかった引数は、型に合う値なら何でもよい |
+
+- バンドルに値を書いた引数は、書いた値のどれかでなければならない。値は文字列として
+  比べます（`2h` と `120m` は別の値）。
+- カタログにない操作、宣言していない引数、型に合わない値を書いたバンドルは、どの
+  申請にも使えません（エージェントの一覧にも出ません）。
+- バンドルはカタログを超えません。Warpgate は先にカタログと型で検査し、バンドルは
+  その上にかける追加の条件だけです。
+- 同じ操作を 1 つのバンドルに 2 回は書けません。バンドルは 1 ターゲットに 64 個、
+  1 つに操作 32 行、1 つの引数に値 16 個までです。
+
+バンドルの変更は、カタログや `allow_change` と同じターゲットの設定です（管理ロールの
+「Targets edit」、監査イベント `ResourceChanged1`、GitOps では `Target` の
+`named_operations.bundles` と `max_elevation_seconds`）。
+
+### ターゲット側（dispatcher）での扱い
+
+dispatcher はチケットを見られません。チケットで付与する変更の操作は、ターゲットの
+`/etc/warpgate-dispatcher/allow-change` にも名前を挙げておく必要があります。Warpgate は
+チケットごとにその一部だけを通します。
+
+**つまり、ターゲット側で守られるのは「`allow-change` に挙げた操作だけ」で、
+「承認したチケットの分だけ」ではありません。** Warpgate が破られたとき、または
+エージェント用のアカウントに直接入られたときは、`allow-change` に挙げた変更の操作を、
+型に合う任意の引数で、いつでも実行できます（カタログにないものとシェルは、これまで
+どおり動きません）。`allow-change` には、どこかのバンドルが使う変更の操作だけを挙げて
+ください。
+
+### エージェントから見えるもの
+
+エージェントは `warpgate-agent ops <ターゲット>`（API の `GET /agent/operations`）で、
+ロールで使えるターゲットのカタログの操作（名前、区分、説明、引数の型、チケットなしで
+動くかどうか）と、使えるバンドルを読めます。付与を求めるには、何があるかを知る必要が
+あるためです。ロールのないターゲットや名前付きの操作のないターゲットでは、何も
+返しません（`not_elevatable`）。
+
+申請と有効化で返す理由のコード:
+
+| コード | 意味 |
+| --- | --- |
+| `not_elevatable` | ロールのないターゲット、名前付きの操作のないターゲット、カタログが読み込めないターゲット |
+| `unknown_bundle` | そのバンドルがない、またはカタログを超えている |
+| `invalid_operation` | 操作がカタログにない、または引数が合わない（`--operation`） |
+| `grant_changed` | 承認したあとで、ターゲットが同じ中身を出せなくなった。申請し直す |
 
 ## dispatcher
 
@@ -207,8 +298,8 @@ warpgate-agent ALL=(warpgate-observe, root) NOPASSWD: /usr/local/libexec/warpgat
 
 ## Warpgate 側の設定
 
-SSH ターゲットの設定 `options.named_operations` に、カタログの本文と、実行を許す
-変更の操作の名前を置きます（管理画面ではターゲットの「Named operations」、
+SSH ターゲットの設定 `options.named_operations` に、カタログの本文、実行を許す
+変更の操作の名前、チケットで付与できるバンドル、付与するチケットの最長を置きます（管理画面ではターゲットの「Named operations」、
 GitOps では次のとおり）。
 
 ```yaml
@@ -234,6 +325,8 @@ spec:
           max-output = 4096
           program = /usr/bin/uptime
         allow_change: []
+        bundles: ""                 # チケットで付与できるバンドル（上の書式）
+        max_elevation_seconds: 1800 # 操作を付与するチケットの最長（既定 30 分）
 ```
 
 - **カタログを設定したターゲットでは、チャネルポリシーが exec だけを許すときに限って
@@ -256,8 +349,8 @@ spec:
 
 | イベント | 内容 |
 | --- | --- |
-| `SshNamedOperationRequested1` | 受け付けた操作。`operation`、正規化した `request`、`target_name`、`user`、`session`、`channel_id` |
-| `SshNamedOperationDenied1` | 拒否。`reason`（`malformed` `too_long` `unknown_operation` `unknown_argument` `duplicate_argument` `missing_argument` `invalid_value` `not_permitted` `catalog_invalid` `channel_policy_not_exec_only` `menu_selection` `unknown_channel`）と、表示用に制御文字をエスケープした要求（512 バイトまで） |
+| `SshNamedOperationRequested1` | 受け付けた操作。`operation`、正規化した `request`、`target_name`、`user`、`session`、`channel_id`、許可の出どころ `via`（`standing` 常時の許可、`ticket` チケットの付与）、`via` が `ticket` のときはチケットの `ticket_id` とバンドル名 `bundle` |
+| `SshNamedOperationDenied1` | 拒否。`reason`（`malformed` `too_long` `unknown_operation` `unknown_argument` `duplicate_argument` `missing_argument` `invalid_value` `not_permitted` `catalog_invalid` `channel_policy_not_exec_only` `menu_selection` `unknown_channel`）と、表示用に制御文字をエスケープした要求（512 バイトまで）。チケットの付与の状態 `grant`（`none` `live` `expired` `unreadable`）と `ticket_id` |
 | `SshNamedOperationFinished1` | 終了。受け付けた操作ごとにちょうど 1 つ。`operation`、終わり方の `ended`（`exit_status` 終了コードあり、`exit_signal` シグナルで終了、`closed_without_status` 終了コードもシグナルも無くチャネルが閉じた、`session_ended` 実行中にセッションが終わった）、`exit_code`、`signal` |
 | `SshChannelDenied1`（`kind` が `env`） | 名前付きの操作のターゲットで拒否した環境変数の要求。変数名（64 バイトまで、エスケープ済み） |
 | `SshExecRequested1` | 従来どおり。正規化した要求が記録される |
@@ -347,6 +440,13 @@ dispatcher がカタログの `max-output` で打ち切ります。
 | 要求の書式、型の検査、`;` `|` `&&` `$()` 改行 NUL 引用符 `--` 長さ 大文字小文字 パスの脱出 | Rust のテスト（全数とプロパティテスト）。文字列の処理は Kani の範囲外 |
 | 受け付けた要求の正規化した形が、同じ判定になる | Rust のプロパティテスト |
 | dispatcher の起動、時間と出力の上限、設定ファイルの所有者の確認 | Rust のテストと e2e |
+| チケットが許可するのは、承認したバンドル（または操作）の操作だけで、期限まで | Kani（`ticket_grants` と `permits`）と Rust のテスト |
+| 有効な付与のないセッションは、これまでとまったく同じに判定する | Kani と、要求ごとに付与なしと期限切れの付与を比べる Rust のテスト |
+| バンドルに値を書いた引数は、書いた値のどれかでなければならない | Kani（`values_within`、固定長の小さな配列） |
+| バンドルはカタログを超えない（カタログの検査が先で、バンドルは追加の条件） | Rust のテスト（カタログに合わない値を並べたバンドルでも拒否されること）。`decide` の文字列の処理は Kani の範囲外 |
+| セッションは自分のチケットの付与だけを使う | 構造（ゲートはそのセッションを開いたチケットの付与だけを受け取り、ほかを探さない）と Rust のテスト |
+| 操作の付与を求める申請は自動で承認しない。付与を求められるのはロールで使えるターゲットだけ | Kani（`security/kani/ticket_requests.rs`） |
+| チャットで決めるのは `chat_approval.elevated` がオンのときだけ | Kani（`security/kani/chat_approval.rs`） |
 
 Kani は `security/kani/named_operations.rs` が `warpgate-named-ops/src/decision.rs` を
 そのまま読み込みます。変異テスト（`security/kani/mutations.tsv`）で、判定を 1 行

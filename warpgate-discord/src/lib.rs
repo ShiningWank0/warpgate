@@ -62,6 +62,8 @@ pub(crate) struct Settings {
     pub work_logs_channel: Option<String>,
     pub chat_targets: HashSet<String>,
     pub chat_max_duration_seconds: u32,
+    /// Requests with a grant of named operations may be decided here too
+    pub chat_elevated: bool,
     pub alert_events: HashSet<String>,
     pub record_thread_comments: bool,
     /// Base of links into the admin interface, without a trailing slash.
@@ -119,6 +121,7 @@ impl Settings {
             chat_targets: config.chat_approval.targets.iter().cloned().collect(),
             chat_max_duration_seconds: u32::try_from(max)
                 .map_err(|_| SettingsError::MaxDuration)?,
+            chat_elevated: config.chat_approval.elevated,
             alert_events: config.alert_events.iter().cloned().collect(),
             record_thread_comments: config.record_thread_comments,
             admin_url,
@@ -136,6 +139,7 @@ impl Settings {
             work_logs_channel: None,
             chat_targets: HashSet::new(),
             chat_max_duration_seconds: 0,
+            chat_elevated: false,
             alert_events: HashSet::new(),
             record_thread_comments: false,
             admin_url: None,

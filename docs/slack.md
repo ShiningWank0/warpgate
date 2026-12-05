@@ -43,6 +43,7 @@ Warpgate の中で動く Slack アプリが、チケット申請を Slack の 1 
    - ターゲットが `slack.chat_approval.targets` に載っている
    - 一時的な申請である(恒久アクセスは不可)
    - ロール保持者限定のターゲットではない
+   - 名前付きの操作を求める申請(バンドルか 1 つの操作。[名前付きの操作](named-operations.md))なら、`slack.chat_approval.elevated` がオン(既定はオン)
    - 申請時間が `slack.chat_approval.max_duration` 以内(既定 1 時間、最大 7 日)
    - 申請がまだ決まっていない
    - 紐づけ先のユーザーが申請を決定する権限(管理ロールの「Ticket requests manage」)を持っている
@@ -108,6 +109,7 @@ slack:
   chat_approval:
     targets: ["db-replica-readonly"] # Slack で決定してよいターゲット。空なら Slack では決定できない
     max_duration: 1h
+    elevated: true                   # 名前付きの操作を求める申請も Slack で決定する(既定 true)
   # proxy: http://127.0.0.1:3128     # 下の「プロキシ経由で動かす」を参照
   language: ja                       # アプリが表示する言語。en(既定)か ja
 ```
@@ -130,7 +132,7 @@ slack:
   - 管理画面で保存した値があれば、それが効きます。
   - 保存していない設定は、設定ファイルの値(ファイルに書いていなければ既定値)が効きます。
   - 画面には、設定ごとに値の出どころ(「保存済み」か「設定ファイル」)を表示します。「設定ファイルに戻す」で保存した値を消すと、ファイルの値に戻ります。
-  - 管理画面で変えられる設定:`enabled`、`language`、`team_id`、`channels.approvals`、`chat_approval.targets`、`chat_approval.max_duration`、`proxy`、`admin_url`。
+  - 管理画面で変えられる設定:`enabled`、`language`、`team_id`、`channels.approvals`、`chat_approval.targets`、`chat_approval.max_duration`、`chat_approval.elevated`、`proxy`、`admin_url`。
 - **トークン**(bot トークンと App-Level Token)
   - 効くのは、管理画面で保存したもの、なければ設定ファイルの `secret://` 参照、なければ環境変数の順です。
   - 保存したトークンは、他の資格情報と同じく、`WARPGATE_ENCRYPTION_KEY` が設定されていればデータベースの中で暗号化します。鍵の入れ替えのときも他の資格情報と一緒に暗号化し直します。
@@ -148,7 +150,7 @@ slack:
   - オフにする保存は、設定ファイルにだけある問題では断りません(オフにはいつでもできます)。管理画面で保存する値は、オフのときも確認します。
 - **権限**
   - 画面の表示と変更には「Edit configuration」(設定の編集。インスタンス全体の設定の権限)が要ります。
-  - 承認・却下できる範囲を広げる設定(`chat_approval.targets` と `chat_approval.max_duration`)の変更には、さらに「Manage admin roles」(管理者ロールの管理)が要ります。アカウントの紐づけと同じく、誰が何を決定できるかを変える操作だからです。
+  - 承認・却下できる範囲を広げる設定(`chat_approval.targets`、`chat_approval.max_duration`、`chat_approval.elevated`)の変更には、さらに「Manage admin roles」(管理者ロールの管理)が要ります。アカウントの紐づけと同じく、誰が何を決定できるかを変える操作だからです。
   - 変更は、監査ログに `ChatSettingsChanged1` として、変更した人と、保存した設定・戻した設定の名前(値は含めません)が残ります。
 
 ## 5. Slack アカウントを紐づける

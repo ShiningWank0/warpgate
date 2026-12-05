@@ -124,6 +124,7 @@ fn change_operations_need_a_grant() {
     let allowed = Allowed {
         read: true,
         granted: &granted,
+        ticket: None,
     };
     assert!(decide(&catalog, request, &allowed).is_ok());
     // A grant for one change operation does not open another
@@ -135,6 +136,7 @@ fn change_operations_need_a_grant() {
     let none = Allowed {
         read: false,
         granted: &[],
+        ticket: None,
     };
     assert_eq!(
         decide(&catalog, b"uptime", &none),
@@ -285,6 +287,7 @@ fn granted_change_operations_stay_within_their_description() {
     let allowed = Allowed {
         read: true,
         granted: &granted,
+        ticket: None,
     };
     for request in [
         "restart-unit unit=reboot.target",
@@ -318,4 +321,122 @@ fn granted_change_operations_stay_within_their_description() {
         )
         .is_ok()
     );
+}
+
+fn with_ticket<'a>(grant: &'a Grant, live: bool) -> Allowed<'a> {
+    Allowed {
+        read: true,
+        granted: &[],
+        ticket: Some(TicketGrant { grant, live }),
+    }
+}
+
+/// docs/named-operations.md: a ticket's grant lets only its own operations
+/// run, only with the listed values, and only while the ticket lives
+#[test]
+fn a_ticket_grant_permits_only_what_it_lists() {
+    let catalog = sample();
+    let grant =
+        Grant::parse("refresh-package-lists\nupgrade-package package=nginx,nginx-common").unwrap();
+    let live = with_ticket(&grant, true);
+    for request in [
+        "refresh-package-lists",
+        "upgrade-package package=nginx",
+        "upgrade-package package=nginx-common",
+    ] {
+        let invocation = decide(&catalog, request.as_bytes(), &live).unwrap();
+        assert_eq!(invocation.via, Via::Ticket, "{request}");
+    }
+    // Reads stay standing
+    assert_eq!(
+        decide(&catalog, b"uptime", &live).unwrap().via,
+        Via::Standing
+    );
+    for request in [
+        "upgrade-package package=openssl",
+        "restart-unit unit=nginx.service",
+    ] {
+        assert_eq!(
+            decide(&catalog, request.as_bytes(), &live),
+            Err(Refusal::NotPermitted),
+            "{request}"
+        );
+    }
+    let expired = with_ticket(&grant, false);
+    for request in ["refresh-package-lists", "upgrade-package package=nginx"] {
+        assert_eq!(
+            decide(&catalog, request.as_bytes(), &expired),
+            Err(Refusal::NotPermitted),
+            "{request}"
+        );
+    }
+}
+
+/// A grant can never let through what the catalog refuses, whatever it lists
+#[test]
+fn a_ticket_grant_never_exceeds_the_catalog() {
+    let catalog = sample();
+    // None of these pass `check`; the gate refuses them anyway
+    let grant =
+        Grant::parse("upgrade-package package=nginx-,a;b\nno-such-operation\nunit-logs lines=501")
+            .unwrap();
+    assert!(grant.check(&catalog).is_err());
+    let live = with_ticket(&grant, true);
+    for request in [
+        "upgrade-package package=nginx-",
+        "upgrade-package package=a;b",
+        "no-such-operation",
+        "unit-logs unit=a.service lines=501 since=1h",
+    ] {
+        assert!(
+            decide(&catalog, request.as_bytes(), &live).is_err(),
+            "{request}"
+        );
+    }
+}
+
+/// Without a ticket grant, or with an expired one, every request is decided
+/// exactly as before tickets could grant anything
+#[test]
+fn without_a_live_grant_the_decision_is_unchanged() {
+    let catalog = sample();
+    let granted = ["restart-unit".to_owned()];
+    let grant = Grant::parse("upgrade-package\nrefresh-package-lists").unwrap();
+    let requests = [
+        "uptime",
+        "restart-unit unit=nginx.service",
+        "upgrade-package package=nginx",
+        "refresh-package-lists",
+        "unit-logs unit=a.service lines=5 since=1h",
+        "nope",
+    ];
+    for read in [false, true] {
+        for request in requests {
+            let before = decide(
+                &catalog,
+                request.as_bytes(),
+                &Allowed {
+                    read,
+                    granted: &granted,
+                    ticket: None,
+                },
+            );
+            let expired = decide(
+                &catalog,
+                request.as_bytes(),
+                &Allowed {
+                    read,
+                    granted: &granted,
+                    ticket: Some(TicketGrant {
+                        grant: &grant,
+                        live: false,
+                    }),
+                },
+            );
+            assert_eq!(before, expired, "{request}");
+            if let Ok(invocation) = before {
+                assert_eq!(invocation.via, Via::Standing);
+            }
+        }
+    }
 }

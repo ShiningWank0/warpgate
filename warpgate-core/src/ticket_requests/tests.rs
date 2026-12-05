@@ -48,6 +48,8 @@ async fn request(
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        operation_grant: Set(None),
+        operation_grant_label: Set(None),
     }
     .insert(db)
     .await
@@ -146,6 +148,7 @@ fn params(user_id: UserId, target_name: &str) -> CreateTicketRequestParams {
         permanent: false,
         description: "maintenance".into(),
         agents_auto_approve: false,
+        grant: None,
     }
 }
 
@@ -586,6 +589,7 @@ mod agents {
             permanent,
             description: "reason".into(),
             agents_auto_approve,
+            grant: None,
         }
     }
 
@@ -835,6 +839,7 @@ mod activation_eligibility {
                 permanent: false,
                 description: "reason".into(),
                 agents_auto_approve: false,
+                grant: None,
             },
         )
         .await

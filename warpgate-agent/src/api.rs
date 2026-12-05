@@ -51,6 +51,50 @@ pub struct TicketRequest {
     pub created: String,
     pub resolved_at: Option<String>,
     pub deny_reason: Option<String>,
+    /// The bundle the request asks for, if any
+    #[serde(default)]
+    pub bundle: Option<String>,
+    /// The named operations the request asks for beyond the target's own
+    /// set; empty for a plain request
+    #[serde(default)]
+    pub operations: Vec<String>,
+}
+
+/// What a request asks for beyond the target's own named operations
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Bundle(String),
+    Operation(String),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OperationParam {
+    pub name: String,
+    pub r#type: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Operation {
+    pub name: String,
+    pub description: String,
+    pub class: String,
+    pub params: Vec<OperationParam>,
+    pub standing: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Bundle {
+    pub name: String,
+    pub description: String,
+    pub max_duration_seconds: i64,
+    pub operations: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Operations {
+    pub target: String,
+    pub operations: Vec<Operation>,
+    pub bundles: Vec<Bundle>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,6 +236,15 @@ impl Client {
             .base
             .join(path)
             .map_err(|e| AgentError::config(format!("bad request path {path:?}: {e}")))?;
+        self.call_url(method, url, body).await
+    }
+
+    async fn call_url<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<serde_json::Value>,
+    ) -> Result<T> {
         let mut request = self.http.request(method, url);
         if let Some(body) = body {
             request = request.json(&body);
@@ -229,17 +282,29 @@ impl Client {
         target: &str,
         duration: Duration,
         reason: &str,
+        grant: Option<&Grant>,
     ) -> Result<TicketRequest> {
-        self.call(
-            Method::POST,
-            "ticket-requests",
-            Some(json!({
-                "target": target,
-                "duration_seconds": duration.as_secs(),
-                "reason": reason,
-            })),
-        )
-        .await
+        let mut body = json!({
+            "target": target,
+            "duration_seconds": duration.as_secs(),
+            "reason": reason,
+        });
+        match grant {
+            None => {}
+            Some(Grant::Bundle(name)) => body["bundle"] = json!(name),
+            Some(Grant::Operation(operation)) => body["operation"] = json!(operation),
+        }
+        self.call(Method::POST, "ticket-requests", Some(body)).await
+    }
+
+    /// What can be run or requested on one target
+    pub async fn operations(&self, target: &str) -> Result<Operations> {
+        let mut url = self
+            .base
+            .join("operations")
+            .map_err(|e| AgentError::config(format!("bad request path: {e}")))?;
+        url.query_pairs_mut().append_pair("target", target);
+        self.call_url(Method::GET, url, None).await
     }
 
     pub async fn request(&self, id: &str) -> Result<TicketRequest> {

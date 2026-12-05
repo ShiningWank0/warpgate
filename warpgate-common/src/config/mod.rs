@@ -1210,6 +1210,17 @@ pub struct ChatApprovalConfig {
     )]
     #[schemars(with = "String")]
     pub max_duration: Duration,
+
+    /// Requests that ask for named operations beyond the target's own set (a
+    /// bundle or one operation) may be decided here too, under the limits
+    /// above. On by default. Requests for bundles proposed by agents never
+    /// are.
+    #[serde(default = "_default_true")]
+    pub elevated: bool,
+}
+
+const fn _default_true() -> bool {
+    true
 }
 
 impl Default for ChatApprovalConfig {
@@ -1217,6 +1228,7 @@ impl Default for ChatApprovalConfig {
         Self {
             targets: vec![],
             max_duration: _default_chat_approval_max_duration(),
+            elevated: true,
         }
     }
 }

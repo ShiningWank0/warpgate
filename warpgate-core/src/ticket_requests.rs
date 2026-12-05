@@ -14,8 +14,8 @@ use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
 pub use warpgate_common::ticket_request_policy::may_request_ticket_for;
 use warpgate_common::ticket_request_policy::{
     Activation, DurationError, RequestStatus, activation, activation_duration,
-    auto_approves_request, may_request_permanent, may_request_target, requested_duration,
-    resolved_duration,
+    auto_approves_with_grant, grant_cap, may_request_elevation, may_request_permanent,
+    may_request_target, requested_duration, resolved_duration,
 };
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::Ticket::TicketOrigin;
@@ -23,6 +23,7 @@ use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest, begin_write};
 
 use crate::logging::AuditEvent;
+use crate::operation_grants::{self, GrantAsk, GrantRefusal};
 use crate::{ConfigProvider, ConfigProviderEnum};
 
 pub struct TicketRequestResult {
@@ -47,6 +48,9 @@ pub struct CreateTicketRequestParams {
     /// `agents.auto_approve` from the configuration file. Only consulted when
     /// the requester is an agent.
     pub agents_auto_approve: bool,
+    /// Named operations asked for beyond the target's own set. Such a request
+    /// always waits for a human
+    pub grant: Option<GrantAsk>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +61,9 @@ pub enum CreateTicketRequestError {
     /// for both, so callers cannot reveal which.
     #[error("Target not found")]
     TargetNotFound,
+    /// The named operations asked for cannot be granted
+    #[error("{}", .0.message())]
+    Grant(GrantRefusal),
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -145,9 +152,33 @@ pub async fn create_ticket_request(
         ));
     }
 
-    let max_duration = target
-        .ticket_max_duration_seconds
-        .or(policy.ticket_max_duration_seconds);
+    // A grant raises what a target the requester can already use permits;
+    // it never opens a target
+    let grant = match &params.grant {
+        None => None,
+        Some(ask) => {
+            if params.permanent {
+                return Err(CreateTicketRequestError::InvalidInput(
+                    "A request for operations must be temporary".into(),
+                ));
+            }
+            let ops = operation_grants::named_operations_of(&target);
+            if !may_request_elevation(has_access, ops.is_some()) {
+                return Err(CreateTicketRequestError::Grant(GrantRefusal::NotElevatable));
+            }
+            let Some(ops) = ops else {
+                return Err(CreateTicketRequestError::Grant(GrantRefusal::NotElevatable));
+            };
+            Some(operation_grants::resolve(&ops, ask).map_err(CreateTicketRequestError::Grant)?)
+        }
+    };
+
+    let max_duration = grant_cap(
+        target
+            .ticket_max_duration_seconds
+            .or(policy.ticket_max_duration_seconds),
+        grant.as_ref().map(|g| g.max_seconds),
+    );
     let effective_duration = requested_duration(
         params.duration_seconds,
         params.permanent,
@@ -192,14 +223,19 @@ pub async fn create_ticket_request(
         ));
     }
 
-    let auto_approve = auto_approves_request(
+    let auto_approve = auto_approves_with_grant(
         params.permanent,
         has_access,
         policy.ticket_auto_approve_existing_access,
         target.ticket_require_approval,
         requester_is_agent,
         params.agents_auto_approve,
+        grant.is_some(),
     );
+    let (operation_grant, operation_grant_label) = match grant {
+        Some(grant) => (Some(grant.text), grant.label),
+        None => (None, None),
+    };
 
     if auto_approve && requester_is_agent {
         // An agent receives its ticket only through activation, so the secret
@@ -219,6 +255,8 @@ pub async fn create_ticket_request(
             created: Set(now),
             resolved_at: Set(Some(now)),
             deny_reason: Set(None),
+            operation_grant: Set(None),
+            operation_grant_label: Set(None),
         }
         .insert(db_conn)
         .await?;
@@ -252,6 +290,7 @@ pub async fn create_ticket_request(
             effective_uses,
             &params.description,
             TicketOrigin::RoleAccess,
+            (None, None),
         )
         .await?;
 
@@ -269,6 +308,8 @@ pub async fn create_ticket_request(
             created: Set(OffsetDateTime::now_utc()),
             resolved_at: Set(Some(OffsetDateTime::now_utc())),
             deny_reason: Set(None),
+            operation_grant: Set(None),
+            operation_grant_label: Set(None),
         };
         let request_model = request.insert(&txn).await?;
 
@@ -305,6 +346,8 @@ pub async fn create_ticket_request(
             created: Set(OffsetDateTime::now_utc()),
             resolved_at: Set(None),
             deny_reason: Set(None),
+            operation_grant: Set(operation_grant),
+            operation_grant_label: Set(operation_grant_label),
         };
         let txn = begin_write(db_conn).await?;
         let request_model = request.insert(&txn).await?;
@@ -318,6 +361,8 @@ pub async fn create_ticket_request(
             user_id = %request_model.user_id,
             target_id = %request_model.target_id,
             permanent = request_model.permanent,
+            operation_grant = request_model.operation_grant_label.as_deref().unwrap_or_default(),
+            operation_grant_lines = %request_model.operation_grant.as_deref().unwrap_or_default().escape_default(),
             "Ticket request requires administrator approval"
         );
 
@@ -372,6 +417,7 @@ async fn insert_self_service_ticket(
     uses: Option<i16>,
     description: &str,
     origin: TicketOrigin,
+    grant: (Option<String>, Option<String>),
 ) -> Result<(Uuid, Secret<String>), WarpgateError> {
     let secret = generate_ticket_secret();
     let ticket_id = Uuid::new_v4();
@@ -386,6 +432,8 @@ async fn insert_self_service_ticket(
         uses_left: Set(uses),
         description: Set(description.to_string()),
         origin: Set(origin),
+        operation_grant: Set(grant.0),
+        operation_grant_label: Set(grant.1),
     };
     ticket.insert(db_conn).await?;
 
@@ -427,6 +475,11 @@ pub async fn approve_ticket_request(
     }
 
     let permanent = permanent.unwrap_or(request.permanent);
+    if permanent && request.operation_grant.is_some() {
+        return Err(WarpgateError::InvalidRequest(
+            "A request for operations cannot be approved as permanent".into(),
+        ));
+    }
     if permanent
         && warpgate_db_entities::User::Entity::find_by_id(request.user_id)
             .one(db_conn)
@@ -460,6 +513,9 @@ pub enum ActivateTicketRequestError {
     /// role was removed after approval). Approval is not a standing grant.
     #[error("the requester may no longer request this target")]
     NoLongerEligible,
+    /// The target no longer offers the approved grant of named operations
+    #[error("{}", GrantRefusal::Changed.message())]
+    GrantChanged,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -515,7 +571,23 @@ pub async fn activate_ticket_request(
     let max_duration = target
         .ticket_max_duration_seconds
         .or(policy.ticket_max_duration_seconds);
-    let effective_duration = activation_duration(request.requested_duration_seconds, max_duration);
+    // Checked again inside the write transaction below; this only sizes the
+    // ticket's lifetime
+    let grant_max = match &request.operation_grant {
+        None => None,
+        Some(text) => Some(
+            operation_grants::recheck(
+                operation_grants::named_operations_of(&target).as_ref(),
+                text,
+                request.operation_grant_label.as_deref(),
+            )
+            .unwrap_or(0),
+        ),
+    };
+    let effective_duration = activation_duration(
+        request.requested_duration_seconds,
+        grant_cap(max_duration, grant_max),
+    );
 
     let created = OffsetDateTime::now_utc();
     let expiry = effective_duration
@@ -569,6 +641,24 @@ pub async fn activate_ticket_request(
         holds_role,
         requester_is_agent,
     );
+    // A grant is used only while it could still be asked for, and only as
+    // approved: the same bundle lines (or operation) on the target now
+    let grant_refusal = match &request.operation_grant {
+        None => None,
+        Some(text) => {
+            let ops = operation_grants::named_operations_of(&target_now);
+            if may_request_elevation(holds_role, ops.is_some()) {
+                operation_grants::recheck(
+                    ops.as_ref(),
+                    text,
+                    request.operation_grant_label.as_deref(),
+                )
+                .err()
+            } else {
+                Some(GrantRefusal::NotElevatable)
+            }
+        }
+    };
     if activation(
         request.user_id == user_id,
         request_status(&request.status),
@@ -584,9 +674,25 @@ pub async fn activate_ticket_request(
             username,
             target: target_now.name,
             requester_is_agent,
+            reason: "no_longer_eligible",
         }
         .emit();
         return Err(ActivateTicketRequestError::NoLongerEligible);
+    }
+    if let Some(refusal) = grant_refusal
+        && request.user_id == user_id
+    {
+        drop(txn);
+        AuditEvent::TicketActivationRefused {
+            request_id,
+            user_id,
+            username,
+            target: target_now.name,
+            requester_is_agent,
+            reason: refusal.code(),
+        }
+        .emit();
+        return Err(ActivateTicketRequestError::GrantChanged);
     }
 
     let (ticket_id, secret) = insert_self_service_ticket(
@@ -598,6 +704,10 @@ pub async fn activate_ticket_request(
         max_uses,
         &request.description,
         activated_ticket_origin(requester_is_agent, request.resolved_by_user_id.is_some()),
+        (
+            request.operation_grant.clone(),
+            request.operation_grant_label.clone(),
+        ),
     )
     .await?;
 

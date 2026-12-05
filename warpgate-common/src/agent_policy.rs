@@ -32,10 +32,13 @@ pub enum AgentEndpoint {
     SubmitReport,
     ListReports,
     GetReport,
+    /// What can be run or requested on one target (named operations and
+    /// bundles); the target is a query parameter
+    ListOperations,
 }
 
 impl AgentEndpoint {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::WhoAmI,
         Self::ListTargets,
         Self::ListRequests,
@@ -45,6 +48,7 @@ impl AgentEndpoint {
         Self::SubmitReport,
         Self::ListReports,
         Self::GetReport,
+        Self::ListOperations,
     ];
 
     /// Method and path template (relative to the user API mount) of the
@@ -60,6 +64,7 @@ impl AgentEndpoint {
             Self::SubmitReport => ("POST", "/agent/reports"),
             Self::ListReports => ("GET", "/agent/reports"),
             Self::GetReport => ("GET", "/agent/reports/{id}"),
+            Self::ListOperations => ("GET", "/agent/operations"),
         }
     }
 }
@@ -97,6 +102,7 @@ pub fn agent_endpoint(method: &str, path: &str) -> Option<AgentEndpoint> {
         ("GET", "reports", Some(id), None) if is_canonical_uuid(id) => {
             Some(AgentEndpoint::GetReport)
         }
+        ("GET", "operations", None, None) => Some(AgentEndpoint::ListOperations),
         _ => None,
     }
 }
@@ -391,6 +397,9 @@ mod tests {
             ("GET", "/@warpgate/admin/api/users".to_string()),
             ("GET", "/".to_string()),
             ("GET", "/@warpgate/api/agent/whoami?x".to_string()),
+            ("POST", "/@warpgate/api/agent/operations".to_string()),
+            ("GET", "/@warpgate/api/agent/operations/x".to_string()),
+            ("GET", "/@warpgate/api/agent/operations/".to_string()),
         ];
         for (method, path) in denied {
             assert_eq!(agent_endpoint(method, &path), None, "{method} {path}");

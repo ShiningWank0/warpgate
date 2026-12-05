@@ -16,6 +16,8 @@ fn any_request() -> ChatRequest {
         duration_seconds: kani::any(),
         max_duration_seconds: kani::any(),
         pending: kani::any(),
+        elevated: kani::any(),
+        elevated_allowed: kani::any(),
     }
 }
 
@@ -40,6 +42,7 @@ fn a_chat_decision_is_only_ever_the_narrow_case() {
         assert!(!r.permanent);
         assert!(!r.role_holders_only);
         assert!(r.pending);
+        assert!(!r.elevated || r.elevated_allowed);
         match r.duration_seconds {
             Some(duration) => {
                 assert!(duration > 0);

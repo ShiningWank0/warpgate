@@ -347,11 +347,31 @@ pub async fn authorize_and_spend_ticket(
 pub struct ValidatedTicket {
     authorization: TargetAuthorization,
     id: Uuid,
+    operation_grant: Option<TicketOperationGrant>,
+}
+
+/// The named operations a ticket grants beyond its target's own set, as
+/// stored on the ticket (docs/named-operations.md)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketOperationGrant {
+    pub ticket_id: Uuid,
+    /// One operation line per line (`warpgate_named_ops::Grant`)
+    pub text: String,
+    /// The bundle's name; `None` for one operation
+    pub label: Option<String>,
+    /// The ticket's expiry; the grant permits nothing after it, or at all
+    /// when the ticket has none
+    pub expiry: Option<OffsetDateTime>,
 }
 
 impl ValidatedTicket {
     pub const fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// What this ticket grants beyond its target's own named operations
+    pub fn operation_grant(&self) -> Option<TicketOperationGrant> {
+        self.operation_grant.clone()
     }
 
     pub const fn user_info(&self) -> &AuthStateUserInfo {
@@ -475,6 +495,15 @@ pub async fn validate_ticket(
         }
 
         Ok(Some(ValidatedTicket {
+            operation_grant: ticket
+                .operation_grant
+                .clone()
+                .map(|text| TicketOperationGrant {
+                    ticket_id: ticket.id,
+                    text,
+                    label: ticket.operation_grant_label.clone(),
+                    expiry: ticket.expiry,
+                }),
             id: ticket.id,
             authorization: TargetAuthorization {
                 user_info: (&user).into(),
@@ -609,6 +638,8 @@ mod tests {
             target_id: Set(target.id),
             uses_left: Set(uses_left),
             origin: Set(e::Ticket::TicketOrigin::AdminIssued),
+            operation_grant: Set(None),
+            operation_grant_label: Set(None),
             expiry: Set(None),
             created: Set(OffsetDateTime::now_utc()),
         }

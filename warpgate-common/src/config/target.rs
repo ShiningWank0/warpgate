@@ -69,6 +69,26 @@ pub struct SshNamedOperations {
     #[serde(default)]
     #[oai(default)]
     pub allow_change: Vec<String>,
+    /// Bundles a ticket may grant for its lifetime, in the format of
+    /// docs/named-operations.md. Empty by default
+    #[serde(default)]
+    #[oai(default)]
+    pub bundles: String,
+    /// Longest ticket that grants a bundle or an operation, in seconds
+    #[serde(default = "_default_max_elevation_seconds")]
+    #[oai(default = "_default_max_elevation_seconds")]
+    #[schemars(
+        default = "_default_max_elevation_seconds",
+        range(min = 60, max = 604800)
+    )]
+    pub max_elevation_seconds: i64,
+}
+
+/// 30 minutes
+pub const DEFAULT_MAX_ELEVATION_SECONDS: i64 = 1800;
+
+fn _default_max_elevation_seconds() -> i64 {
+    DEFAULT_MAX_ELEVATION_SECONDS
 }
 
 /// An allow-list of SSH channel and request kinds. A field left out of a

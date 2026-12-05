@@ -478,6 +478,8 @@ async fn request(db: &DatabaseConnection, user_id: UserId, target_id: TargetId) 
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        operation_grant: Set(None),
+        operation_grant_label: Set(None),
     }
     .insert(db)
     .await

@@ -14,6 +14,7 @@ use russh::keys::{PublicKey, PublicKeyBase64};
 use russh::server::ChannelOpenHandle;
 use russh::{ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Sig};
 use termcolor::Color;
+use time::OffsetDateTime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio::time::Instant;
@@ -42,12 +43,12 @@ use warpgate_core::recordings::{
 };
 use warpgate_core::{
     AdmittedTarget, ApprovedTarget, AuthorizedIdentity, ConfigProvider, Services,
-    TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_for_target,
-    authorize_for_target_by_name, validate_ticket,
+    TargetAuthorization, TargetSessionStart, TicketOperationGrant, WarpgateServerHandle,
+    authorize_for_target, authorize_for_target_by_name, validate_ticket,
 };
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
-use warpgate_named_ops::{Allowed, Catalog, decide};
+use warpgate_named_ops::{Allowed, Catalog, Grant, TicketGrant, decide};
 
 use super::channel_policy::{ChannelPolicyState, Refused};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
@@ -208,6 +209,10 @@ pub struct ServerSession {
     named_operations: Option<NamedGate>,
     /// Accepted operations until each has its one finished record
     named_running: NamedRunning,
+    /// What the ticket this session authenticated with grants beyond the
+    /// target's own named operations. Set only by the ticket path, consumed
+    /// when the target's gate is built
+    ticket_grant: Option<TicketOperationGrant>,
 }
 
 /// The named-operations gate of the selected target
@@ -219,36 +224,94 @@ struct NamedGate {
     /// Named operations are enforced only together with an exec-only
     /// channel policy; any other policy lets nothing run
     exec_only: bool,
+    /// The grant of this session's own ticket, and of no other
+    ticket: Option<SessionGrant>,
+}
+
+/// A ticket's grant as the gate holds it
+struct SessionGrant {
+    ticket_id: Uuid,
+    label: Option<String>,
+    /// `None` when the stored text does not parse: it grants nothing
+    grant: Option<Grant>,
+    /// The ticket's expiry; without one the grant permits nothing
+    expiry: Option<OffsetDateTime>,
+}
+
+impl SessionGrant {
+    fn live(&self, now: OffsetDateTime) -> bool {
+        self.expiry.is_some_and(|expiry| now < expiry)
+    }
+}
+
+/// An operation the gate accepted
+#[derive(Debug, PartialEq, Eq)]
+struct Accepted {
+    operation: String,
+    canonical: String,
+    /// `standing` or `ticket`
+    via: &'static str,
 }
 
 impl NamedGate {
-    fn for_target(target: &str, options: &TargetSSHOptions) -> Option<Self> {
+    fn for_target(
+        target: &str,
+        options: &TargetSSHOptions,
+        ticket: Option<TicketOperationGrant>,
+    ) -> Option<Self> {
         let config = options.named_operations.as_ref()?;
         Some(Self {
             target: target.to_owned(),
             catalog: Catalog::parse(&config.catalog).map_err(|e| e.to_string()),
             allow_change: config.allow_change.clone(),
             exec_only: options.channel_policy.grants().is_exec_only(),
+            ticket: ticket.map(|t| SessionGrant {
+                ticket_id: t.ticket_id,
+                label: t.label,
+                grant: Grant::parse(&t.text).ok(),
+                expiry: t.expiry,
+            }),
         })
     }
 
-    /// The accepted operation's name and canonical request, or the reason
-    /// for refusing
-    fn check(&self, request: &[u8]) -> Result<(String, String), &'static str> {
+    /// The accepted operation, or the reason for refusing. `now` decides
+    /// whether the ticket's grant still counts
+    fn check(&self, request: &[u8], now: OffsetDateTime) -> Result<Accepted, &'static str> {
         if !self.exec_only {
             return Err("channel_policy_not_exec_only");
         }
         let catalog = self.catalog.as_ref().map_err(|_| "catalog_invalid")?;
+        let ticket = self.ticket.as_ref().and_then(|t| {
+            t.grant.as_ref().map(|grant| TicketGrant {
+                grant,
+                live: t.live(now),
+            })
+        });
         let invocation = decide(
             catalog,
             request,
             &Allowed {
                 read: true,
                 granted: &self.allow_change,
+                ticket,
             },
         )
         .map_err(|refusal| refusal.reason())?;
-        Ok((invocation.operation.name.clone(), invocation.canonical()))
+        Ok(Accepted {
+            operation: invocation.operation.name.clone(),
+            canonical: invocation.canonical(),
+            via: invocation.via.as_str(),
+        })
+    }
+
+    /// For the audit: `none`, `live`, `expired` or `unreadable`
+    fn grant_state(&self, now: OffsetDateTime) -> &'static str {
+        match &self.ticket {
+            None => "none",
+            Some(t) if t.grant.is_none() => "unreadable",
+            Some(t) if t.live(now) => "live",
+            Some(_) => "expired",
+        }
     }
 }
 
@@ -352,7 +415,10 @@ impl StampedTargetSession {
 
 #[cfg(test)]
 mod named_gate_tests {
+    use time::OffsetDateTime;
+    use uuid::Uuid;
     use warpgate_common::{SshChannelPolicy, SshNamedOperations, TargetSSHOptions};
+    use warpgate_core::TicketOperationGrant;
 
     use super::NamedGate;
 
@@ -377,6 +443,8 @@ mod named_gate_tests {
         options.named_operations = Some(SshNamedOperations {
             catalog: catalog.into(),
             allow_change: allow_change.iter().map(|s| (*s).to_owned()).collect(),
+            bundles: String::new(),
+            max_elevation_seconds: 1800,
         });
         options
     }
@@ -385,20 +453,116 @@ mod named_gate_tests {
         NamedGate::for_target(
             "t",
             &options(SshChannelPolicy::exec_only(), SAMPLE, allow_change),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+    }
+
+    /// `check` without a ticket, as before tickets could grant anything
+    trait Check {
+        fn check_now(&self, request: &[u8]) -> Result<(String, String), &'static str>;
+    }
+
+    impl Check for NamedGate {
+        fn check_now(&self, request: &[u8]) -> Result<(String, String), &'static str> {
+            self.check(request, now())
+                .map(|a| (a.operation, a.canonical))
+        }
+    }
+
+    fn ticket(text: &str, expiry: Option<OffsetDateTime>) -> TicketOperationGrant {
+        TicketOperationGrant {
+            ticket_id: Uuid::new_v4(),
+            text: text.into(),
+            label: Some("package-update".into()),
+            expiry,
+        }
+    }
+
+    fn gate_with(grant: TicketOperationGrant) -> NamedGate {
+        NamedGate::for_target(
+            "t",
+            &options(SshChannelPolicy::exec_only(), SAMPLE, &["restart-unit"]),
+            Some(grant),
         )
         .unwrap()
     }
 
     #[test]
+    fn the_session_ticket_grants_its_operations_until_it_expires() {
+        let at = now();
+        let expiry = at + time::Duration::minutes(10);
+        let gate = gate_with(ticket(
+            "refresh-package-lists\nupgrade-package package=nginx",
+            Some(expiry),
+        ));
+        let accepted = gate.check(b"upgrade-package package=nginx", at).unwrap();
+        assert_eq!(accepted.via, "ticket");
+        assert_eq!(
+            gate.check(b"refresh-package-lists", at).unwrap().via,
+            "ticket"
+        );
+        assert_eq!(
+            gate.check(b"restart-unit unit=nginx.service", at)
+                .unwrap()
+                .via,
+            "standing"
+        );
+        assert_eq!(
+            gate.check(b"upgrade-package package=openssl", at),
+            Err("not_permitted")
+        );
+        assert_eq!(gate.grant_state(at), "live");
+        // At and after the expiry the grant permits nothing; the target's own
+        // set is unchanged
+        for later in [expiry, expiry + time::Duration::seconds(1)] {
+            assert_eq!(
+                gate.check(b"upgrade-package package=nginx", later),
+                Err("not_permitted")
+            );
+            assert_eq!(
+                gate.check(b"restart-unit unit=nginx.service", later)
+                    .unwrap()
+                    .via,
+                "standing"
+            );
+            assert_eq!(gate.grant_state(later), "expired");
+        }
+    }
+
+    #[test]
+    fn a_grant_without_expiry_or_unreadable_grants_nothing() {
+        let at = now();
+        let gate = gate_with(ticket("refresh-package-lists", None));
+        assert_eq!(
+            gate.check(b"refresh-package-lists", at),
+            Err("not_permitted")
+        );
+        let gate = gate_with(ticket(
+            "Not A Grant;",
+            Some(at + time::Duration::minutes(5)),
+        ));
+        assert_eq!(
+            gate.check(b"refresh-package-lists", at),
+            Err("not_permitted")
+        );
+        assert_eq!(gate.grant_state(at), "unreadable");
+    }
+
+    #[test]
     fn no_catalog_no_gate() {
         let options: TargetSSHOptions = plain();
-        assert!(NamedGate::for_target("t", &options).is_none());
+        assert!(NamedGate::for_target("t", &options, None).is_none());
     }
 
     #[test]
     fn accepted_requests_are_forwarded_in_canonical_form() {
         assert_eq!(
-            gate(&[]).check(b"unit-logs since=1h unit=nginx.service lines=5"),
+            gate(&[]).check_now(b"unit-logs since=1h unit=nginx.service lines=5"),
             Ok((
                 "unit-logs".into(),
                 "unit-logs unit=nginx.service lines=5 since=1h".into()
@@ -436,25 +600,25 @@ id",
             (b"restart-unit unit=nginx.service", "not_permitted"),
         ] {
             assert_eq!(
-                gate.check(request),
+                gate.check_now(request),
                 Err(reason),
                 "{}",
                 request.escape_ascii()
             );
         }
         let long = [b'a'; 4096];
-        assert_eq!(gate.check(&long), Err("too_long"));
+        assert_eq!(gate.check_now(&long), Err("too_long"));
     }
 
     #[test]
     fn a_change_operation_runs_only_when_allowed_by_name() {
         assert!(
             gate(&["restart-unit"])
-                .check(b"restart-unit unit=nginx.service")
+                .check_now(b"restart-unit unit=nginx.service")
                 .is_ok()
         );
         assert_eq!(
-            gate(&["restart-unit"]).check(b"upgrade-package package=openssh-server"),
+            gate(&["restart-unit"]).check_now(b"upgrade-package package=openssh-server"),
             Err("not_permitted")
         );
     }
@@ -463,21 +627,33 @@ id",
     fn anything_but_exec_only_lets_nothing_run() {
         let mut policy = SshChannelPolicy::exec_only();
         policy.sftp = true;
-        let gate = NamedGate::for_target("t", &options(policy, SAMPLE, &[])).unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("channel_policy_not_exec_only"));
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::unrestricted(), SAMPLE, &[]))
-                .unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("channel_policy_not_exec_only"));
+        let gate = NamedGate::for_target("t", &options(policy, SAMPLE, &[]), None).unwrap();
+        assert_eq!(
+            gate.check_now(b"uptime"),
+            Err("channel_policy_not_exec_only")
+        );
+        let gate = NamedGate::for_target(
+            "t",
+            &options(SshChannelPolicy::unrestricted(), SAMPLE, &[]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            gate.check_now(b"uptime"),
+            Err("channel_policy_not_exec_only")
+        );
     }
 
     #[test]
     fn a_broken_catalog_lets_nothing_run() {
         let broken = SAMPLE.replacen("class = read", "class = maybe", 1);
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::exec_only(), &broken, &[]))
-                .unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("catalog_invalid"));
+        let gate = NamedGate::for_target(
+            "t",
+            &options(SshChannelPolicy::exec_only(), &broken, &[]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(gate.check_now(b"uptime"), Err("catalog_invalid"));
     }
 }
 
@@ -551,6 +727,7 @@ impl ServerSession {
             channel_policy: ChannelPolicyState::Unknown,
             named_operations: None,
             named_running: NamedRunning::default(),
+            ticket_grant: None,
         };
 
         let mut so_rx = this.service_output.subscribe();
@@ -1044,11 +1221,26 @@ impl ServerSession {
             .unwrap_or_default();
         // An operation the gateway cannot tie to a channel could never get
         // its finished record, so it is not accepted
+        let now = OffsetDateTime::now_utc();
         let decision = gate
-            .check(request)
+            .check(request, now)
             .and_then(|accepted| channel_id.map(|_| accepted).ok_or("unknown_channel"));
+        let grant_ticket = gate
+            .ticket
+            .as_ref()
+            .map(|t| t.ticket_id.to_string())
+            .unwrap_or_default();
+        let grant_bundle = gate
+            .ticket
+            .as_ref()
+            .and_then(|t| t.label.clone())
+            .unwrap_or_default();
         match decision {
-            Ok((operation, canonical)) => {
+            Ok(Accepted {
+                operation,
+                canonical,
+                via,
+            }) => {
                 info!(
                     target: "audit",
                     _type = "SshNamedOperationRequested1",
@@ -1058,6 +1250,9 @@ impl ServerSession {
                     user = %user,
                     operation = %operation,
                     request = %canonical,
+                    via,
+                    ticket_id = %if via == "ticket" { grant_ticket.as_str() } else { "" },
+                    bundle = %if via == "ticket" { grant_bundle.as_str() } else { "" },
                     "Named operation requested"
                 );
                 if let Some(channel_id) = channel_id
@@ -1079,6 +1274,8 @@ impl ServerSession {
                     user = %user,
                     reason,
                     request = %shown,
+                    grant = gate.grant_state(now),
+                    ticket_id = %grant_ticket,
                     "Named operation refused"
                 );
                 None
@@ -3117,12 +3314,14 @@ impl ServerSession {
                 else {
                     return Ok(AuthResult::Rejected);
                 };
+                let grant = ticket.operation_grant();
                 let Some(authorization) = ticket
                     .spend_with_max_ttl(&self.services.db, self.ticket_max_ttl)
                     .await?
                 else {
                     return Ok(AuthResult::Rejected);
                 };
+                self.ticket_grant = grant;
                 info!(
                     "Authorized for {} with a ticket",
                     authorization.target().name
@@ -3162,7 +3361,12 @@ impl ServerSession {
             warn!("Selected target is not an SSH target");
             return Ok(());
         };
-        self.named_operations = NamedGate::for_target(&target_name, authorization.options());
+        // Only the grant of the ticket this session was opened with
+        self.named_operations = NamedGate::for_target(
+            &target_name,
+            authorization.options(),
+            self.ticket_grant.take(),
+        );
         self.channel_policy = ChannelPolicyState::Known {
             target: target_name,
             grants: authorization.options().channel_policy.grants(),

@@ -313,6 +313,8 @@ async fn request(
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        operation_grant: Set(None),
+        operation_grant_label: Set(None),
     }
     .insert(db)
     .await
@@ -1282,6 +1284,8 @@ async fn a_burst_larger_than_a_page_is_queued_once_and_the_scan_moves_on() {
             created: Set(now),
             resolved_at: Set(None),
             deny_reason: Set(None),
+            operation_grant: Set(None),
+            operation_grant_label: Set(None),
         }
         .insert(&db)
         .await

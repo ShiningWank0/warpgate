@@ -65,6 +65,8 @@ pub(crate) struct Settings {
     pub approvals_channel: String,
     pub chat_targets: HashSet<String>,
     pub chat_max_duration_seconds: u32,
+    /// Requests with a grant of named operations may be decided here too
+    pub chat_elevated: bool,
     /// Base of links into the admin interface, without a trailing slash.
     pub admin_url: Option<String>,
     pub proxy: Option<ProxyAddr>,
@@ -136,6 +138,7 @@ impl Settings {
             chat_targets: config.chat_approval.targets.iter().cloned().collect(),
             chat_max_duration_seconds: u32::try_from(max)
                 .map_err(|_| SettingsError::MaxDuration)?,
+            chat_elevated: config.chat_approval.elevated,
             admin_url,
             proxy,
             language: config.language,

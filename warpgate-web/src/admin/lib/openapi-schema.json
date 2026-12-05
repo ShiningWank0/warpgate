@@ -11176,6 +11176,17 @@
             "items": {
               "type": "string"
             }
+          },
+          "bundles": {
+            "type": "string",
+            "description": "Bundles a ticket may grant for its lifetime, in the format of\ndocs/named-operations.md. Empty by default",
+            "default": ""
+          },
+          "max_elevation_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest ticket that grants a bundle or an operation, in seconds",
+            "default": 1800
           }
         }
       },
@@ -12312,6 +12323,14 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "operation_grant": {
+            "type": "string",
+            "description": "Named operations the request asks for beyond the target's own set,\none `operation param=value,...` line per line. Empty for a plain\nrequest"
+          },
+          "operation_grant_label": {
+            "type": "string",
+            "description": "The bundle the operations come from; empty for one operation"
           }
         }
       },

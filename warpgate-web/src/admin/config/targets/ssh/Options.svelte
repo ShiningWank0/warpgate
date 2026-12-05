@@ -13,6 +13,7 @@
     import AsyncButton from 'common/AsyncButton.svelte'
     import CopyableTextArea from 'common/CopyableTextArea.svelte'
     import CopyButton from 'common/CopyButton.svelte'
+    import DurationInput from 'common/DurationInput.svelte'
     import { stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import SecretRefInput, {
@@ -181,7 +182,12 @@
 
     function setNamedOperations(enabled: boolean) {
         options.namedOperations = enabled
-            ? { catalog: '', allowChange: [] }
+            ? {
+                  catalog: '',
+                  allowChange: [],
+                  bundles: '',
+                  maxElevationSeconds: 1800,
+              }
             : undefined
     }
 
@@ -474,5 +480,22 @@
                 onchange={e => setAllowChange(e.currentTarget.value)}
             >
         </FormGroup>
+        <FormGroup floating label="Bundles a ticket may grant">
+            <textarea
+                class="form-control font-monospace"
+                style="height: 12rem"
+                disabled={!$adminPermissions.targetsEdit}
+                bind:value={options.namedOperations.bundles}
+            ></textarea>
+        </FormGroup>
+        <DurationInput
+            label="Longest ticket that grants operations"
+            seconds={options.namedOperations.maxElevationSeconds}
+            onChange={seconds => {
+                if (options.namedOperations && seconds) {
+                    options.namedOperations.maxElevationSeconds = seconds
+                }
+            }}
+        />
     {/if}
 </Section>

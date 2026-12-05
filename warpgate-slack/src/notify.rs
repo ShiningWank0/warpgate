@@ -200,6 +200,16 @@ pub async fn compose(
         ),
         fill(Msg::RequestLine.text(l), &[("id", &id)]),
     ];
+    if let Some(grant) = &request.operation_grant {
+        let summary = warpgate_core::operation_grants::grant_summary(
+            grant,
+            request.operation_grant_label.as_deref(),
+        );
+        lines.insert(
+            3,
+            fill(Msg::GrantLine.text(l), &[("ops", &inline(&summary, 600))]),
+        );
+    }
     if decided {
         let by = match request.resolved_by_user_id {
             Some(uid) => User::Entity::find_by_id(uid)

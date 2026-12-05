@@ -241,8 +241,25 @@ async fn deliver_due(
         } else {
             "temporary"
         };
+        // The grant's lines come from the target's catalog and bundles, and
+        // its values passed the catalog's types: no free text
+        let operations = request
+            .operation_grant
+            .as_deref()
+            .map(|grant| {
+                let summary = crate::operation_grants::grant_summary(
+                    grant,
+                    request.operation_grant_label.as_deref(),
+                );
+                let summary: String = warpgate_common::fork_names::one_line(&summary)
+                    .chars()
+                    .take(600)
+                    .collect();
+                format!("\nOperations: {summary}")
+            })
+            .unwrap_or_default();
         let message = format!(
-            "Warpgate {scope} access request\nUser: {user}\nTarget: {target}\nRequest: {request_id}"
+            "Warpgate {scope} access request\nUser: {user}\nTarget: {target}{operations}\nRequest: {request_id}"
         );
         let result = client
             .post(url.clone())

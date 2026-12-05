@@ -30,6 +30,12 @@ pub struct TicketRequestDetails {
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
     pub deny_reason: Option<String>,
+    /// Named operations the request asks for beyond the target's own set,
+    /// one `operation param=value,...` line per line. Empty for a plain
+    /// request
+    pub operation_grant: Option<String>,
+    /// The bundle the operations come from; empty for one operation
+    pub operation_grant_label: Option<String>,
 }
 
 pub async fn batch_resolve_ticket_request_names(
@@ -82,6 +88,8 @@ pub async fn batch_resolve_ticket_request_names(
             created: r.created,
             resolved_at: r.resolved_at,
             deny_reason: r.deny_reason,
+            operation_grant: r.operation_grant,
+            operation_grant_label: r.operation_grant_label,
         })
         .collect())
 }

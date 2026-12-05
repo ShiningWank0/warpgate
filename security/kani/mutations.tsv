@@ -73,3 +73,13 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(s
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
+operation_grants	warpgate-named-ops/src/decision.rs	    present && live && named && values_within	    present && named && values_within
+operation_grants	warpgate-named-ops/src/decision.rs	    present && live && named && values_within	    present && live && values_within
+operation_grants	warpgate-named-ops/src/decision.rs	    present && live && named && values_within	    present && live && named
+operation_grants	warpgate-named-ops/src/decision.rs	class_permits(class, read_allowed, standing || ticket)	class_permits(class, read_allowed, standing || ticket || read_allowed)
+operation_grants	warpgate-named-ops/src/decision.rs	                if !allowed.contains(value) {	                if false {
+operation_grants	warpgate-named-ops/src/decision.rs	        if !seen {	        if false {
+operation_grants	warpgate-common/src/ticket_request_policy.rs	    !elevated	    true
+operation_grants	warpgate-common/src/ticket_request_policy.rs	    holds_role && target_has_operations	    target_has_operations
+operation_grants	warpgate-common/src/ticket_request_policy.rs	        (Some(max), Some(grant)) => Some(if grant < max { grant } else { max }),	        (Some(max), Some(_)) => Some(max),
+operation_grants	warpgate-common/src/chat_approval_policy.rs	    if r.elevated && !r.elevated_allowed {	    if false {

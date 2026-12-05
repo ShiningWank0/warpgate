@@ -60,6 +60,7 @@ const fn refusal_code(refusal: ChatRefusal) -> &'static str {
         ChatRefusal::TargetNotListed => "target_not_listed",
         ChatRefusal::Permanent => "permanent",
         ChatRefusal::RoleHoldersOnly => "role_holders_only",
+        ChatRefusal::Elevated => "elevated",
         ChatRefusal::NoDuration => "no_duration",
         ChatRefusal::TooLong => "too_long",
         ChatRefusal::NotPending => "not_pending",
@@ -96,6 +97,8 @@ pub async fn chat_request(
             .and_then(duration_for_policy),
         max_duration_seconds: s.chat_max_duration_seconds,
         pending: request.status == TicketRequestStatus::Pending,
+        elevated: request.operation_grant.is_some(),
+        elevated_allowed: settings.is_some() && s.chat_elevated,
     })
 }
 

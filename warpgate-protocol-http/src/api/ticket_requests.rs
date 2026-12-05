@@ -8,6 +8,7 @@ use warpgate_common::{Secret, Target as TargetConfig, TargetId, UserId, Warpgate
 use warpgate_common_http::SessionAuthorization;
 use warpgate_common_http::auth::AuthenticatedRequestContext;
 use warpgate_common_http::errors::bad_request;
+use warpgate_core::operation_grants::GrantRefusal;
 use warpgate_core::ticket_requests::{
     ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
     activate_ticket_request, create_ticket_request,
@@ -209,6 +210,7 @@ impl Api {
                 permanent: body.permanent.unwrap_or_default(),
                 description: body.description.clone().unwrap_or_default(),
                 agents_auto_approve: ctx.services().config.lock().await.store.agents.auto_approve,
+                grant: None,
             },
         )
         .await;
@@ -224,6 +226,9 @@ impl Api {
             }
             Err(CreateTicketRequestError::TargetNotFound) => Ok(
                 CreateTicketRequestResponse::BadRequest(bad_request("Target not found")),
+            ),
+            Err(CreateTicketRequestError::Grant(refusal)) => Ok(
+                CreateTicketRequestResponse::BadRequest(bad_request(refusal.message())),
             ),
             Err(CreateTicketRequestError::Internal(e)) => Err(e),
         }
@@ -334,6 +339,11 @@ impl Api {
             Err(ActivateTicketRequestError::NoLongerEligible) => {
                 Ok(ActivateTicketRequestResponse::NoLongerEligible(Json(
                     "You can no longer request this target, so the approval cannot be used".into(),
+                )))
+            }
+            Err(ActivateTicketRequestError::GrantChanged) => {
+                Ok(ActivateTicketRequestResponse::NoLongerEligible(Json(
+                    GrantRefusal::Changed.message().into(),
                 )))
             }
             Err(ActivateTicketRequestError::Internal(e)) => Err(e),

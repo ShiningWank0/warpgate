@@ -44,6 +44,13 @@ pub struct Model {
     pub origin: TicketOrigin,
     pub expiry: Option<OffsetDateTime>,
     pub created: OffsetDateTime,
+    /// Named operations granted beyond the target's own set: one operation
+    /// line per line (`warpgate_named_ops::Grant`). `None`: nothing extra
+    #[sea_orm(column_type = "Text", nullable)]
+    pub operation_grant: Option<String>,
+    /// The bundle the grant was copied from; `None` for one operation
+    #[sea_orm(column_type = "Text", nullable)]
+    pub operation_grant_label: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

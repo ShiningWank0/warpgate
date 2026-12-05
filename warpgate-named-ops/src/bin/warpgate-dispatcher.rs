@@ -185,6 +185,7 @@ fn run(stage: Stage, context: &mut Context) -> Result<ExitCode, Failure> {
     let allowed = Allowed {
         read: true,
         granted: &granted,
+        ticket: None,
     };
 
     let invocation = decide(&catalog, &request, &allowed)

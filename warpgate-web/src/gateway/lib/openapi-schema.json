@@ -1687,6 +1687,61 @@
         "operationId": "agent_create_ticket_request"
       }
     },
+    "/agent/operations": {
+      "get": {
+        "summary": "What can be run or requested on one target: its named operations\n(`standing` ones run without a ticket grant) and its bundles. Only for\na target this agent may request.",
+        "parameters": [
+          {
+            "name": "target",
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOperations"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_operations"
+      }
+    },
     "/agent/ticket-requests/{id}": {
       "get": {
         "summary": "One of this agent's requests.",
@@ -2137,6 +2192,36 @@
           }
         }
       },
+      "AgentBundle": {
+        "type": "object",
+        "title": "AgentBundle",
+        "required": [
+          "name",
+          "description",
+          "max_duration_seconds",
+          "operations"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest ticket that may grant this bundle."
+          },
+          "operations": {
+            "type": "array",
+            "description": "`operation param=value,...` lines. A parameter not listed may take\nany value its type accepts.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AgentCredentialInfo": {
         "type": "object",
         "title": "AgentCredentialInfo",
@@ -2186,6 +2271,82 @@
           "server_time": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AgentOperation": {
+        "type": "object",
+        "title": "AgentOperation",
+        "required": [
+          "name",
+          "description",
+          "class",
+          "params",
+          "standing"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string",
+            "description": "`read` or `change`."
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentOperationParam"
+            }
+          },
+          "standing": {
+            "type": "boolean",
+            "description": "Runs without a ticket grant. Anything else needs a ticket that grants\nit: request a bundle that contains it, or the operation itself."
+          }
+        }
+      },
+      "AgentOperationParam": {
+        "type": "object",
+        "title": "AgentOperationParam",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "The type, as written in the catalog (`service`, `integer 1-500`, ...)."
+          }
+        }
+      },
+      "AgentOperations": {
+        "type": "object",
+        "title": "AgentOperations",
+        "required": [
+          "target",
+          "operations",
+          "bundles"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentOperation"
+            }
+          },
+          "bundles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentBundle"
+            }
           }
         }
       },
@@ -2324,7 +2485,8 @@
           "target",
           "status",
           "reason",
-          "created"
+          "created",
+          "operations"
         ],
         "properties": {
           "id": {
@@ -2354,6 +2516,17 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "bundle": {
+            "type": "string",
+            "description": "The bundle the request asks for, if it names one."
+          },
+          "operations": {
+            "type": "array",
+            "description": "The named operations the request asks for beyond the target's own\nset, one `operation param=value,...` line each. Empty for a plain\nrequest.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2516,6 +2689,14 @@
           "reason": {
             "type": "string",
             "description": "Why access is needed; shown to the approver."
+          },
+          "bundle": {
+            "type": "string",
+            "description": "A bundle of the target whose operations the ticket should grant.\nSuch a request always waits for a human."
+          },
+          "operation": {
+            "type": "string",
+            "description": "One named operation with all its arguments (`name key=value ...`)\nthe ticket should grant. Such a request always waits for a human."
           }
         }
       },
@@ -3637,6 +3818,14 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "operation_grant": {
+            "type": "string",
+            "description": "Named operations granted beyond the target's own set: one operation\nline per line (`warpgate_named_ops::Grant`). `None`: nothing extra"
+          },
+          "operation_grant_label": {
+            "type": "string",
+            "description": "The bundle the grant was copied from; `None` for one operation"
           }
         }
       },
