@@ -19,7 +19,7 @@ use warpgate_common::{AdminPermission, ChatLanguage};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{DiscordUserLink, Target, TicketRequest};
 
 use crate::http::is_snowflake;
@@ -243,6 +243,7 @@ async fn decide(
                 request_id,
                 Some(user_id),
                 Some("Denied from Discord".into()),
+                TicketRequestDeniedVia::Discord,
             )
             .await?
         }

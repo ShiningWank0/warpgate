@@ -208,7 +208,7 @@ Every command accepts `--json`.
 | `targets` | Lists requestable targets, their maximum duration and whether a human approves |
 | `requests` | Lists the agent's recent requests |
 | `request <target> --duration <d> --reason <text>` | Files a request |
-| `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied` |
+| `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied`; for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`) |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
 | `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file (never to standard output) |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
@@ -227,8 +227,9 @@ new request.
 ### Output and exit codes
 
 With `--json`, a command prints one JSON object: `{"ok": true, "data": …}` or
-`{"ok": false, "error": {"kind", "message", "hint", "request_id",
-"exit_code"}}`. For `ssh` the object goes to standard error, because standard
+`{"ok": false, "error": {"kind", "reason", "message", "hint", "request_id",
+"exit_code"}}`. `reason`, when present, is a stable code finer than `kind`
+(see below); `hint` says what the agent can do next. For `ssh` the object goes to standard error, because standard
 output belongs to the remote command; its `data` has `request`,
 `remote_exit_status` and `ticket_expires_at`.
 
@@ -238,8 +239,8 @@ output belongs to the remote command; its `data` has `request`,
 | 2 | | Invalid command line |
 | 3 | `config` | Missing or unsafe configuration (e.g. a credential file readable by others) |
 | 4 | `auth` | Credential unknown, expired, revoked or used from a disallowed address: ask for a new one |
-| 5 | `not_allowed` | Target not granted or unknown, not this agent's request, or self-service disabled |
-| 6 | `denied` | A human denied the request |
+| 5 | `not_allowed` | Target not granted or unknown, not this agent's request, or self-service disabled; or the gateway refused the SSH command (`reason` says why, see below) |
+| 6 | `denied` | A human denied the request; `reason` says where (see below) |
 | 7 | `expired` | Request already activated, or its target is gone: file a new request |
 | 8 | `timeout` | Still pending: a human must approve it; `wait` again |
 | 9 | `network` | Gateway unreachable or TLS failed |
@@ -249,6 +250,58 @@ output belongs to the remote command; its `data` has `request`,
 
 `ssh` otherwise exits with the remote command's status. A remote status can
 coincide with the codes above; use `--json` when the difference matters.
+
+`warpgate-agent --help` and the `--help` of each command summarise the
+codes and reasons for the agent.
+
+#### Where a request was denied
+
+A denial (exit 6) has one of these `reason`s. The agent API's request
+objects carry the same as `denied_via`.
+
+| `reason` | `denied_via` | Denied |
+| --- | --- | --- |
+| `denied_by_admin` | `admin` | In the Warpgate admin interface, or with the admin API |
+| `denied_in_slack` | `slack` | With the Deny button in Slack |
+| `denied_in_discord` | `discord` | With the Deny button in Discord |
+| `denied` | absent | Before the gateway recorded where (older requests) |
+
+`deny_reason` is the free text an administrator may enter in the admin
+interface. The chat buttons set only a fixed text (`Denied from Slack`,
+`Denied from Discord`); no text typed in chat reaches the agent.
+
+#### Why the gateway refused a command
+
+When the gateway refuses the command of `ssh` (exec), it writes one line to
+the channel's standard error and then fails the request. OpenSSH prints the
+line like any remote error output and exits with 255:
+
+```text
+warpgate: refused: operation_not_available: No such operation is available to you on this target.
+exec request failed on channel 0
+```
+
+`warpgate-agent ssh` passes ssh's standard error on unchanged. When ssh exits
+with 255 and its standard error has such a line, it reports `not_allowed`
+(exit 5) with the line's code as `reason`, instead of `ssh` (exit 12). The
+line is a fixed text per code: it contains nothing from the request, the
+target or the gateway's configuration.
+
+| `reason` | Refused because | What to do |
+| --- | --- | --- |
+| `channel_not_allowed` | The target's channel policy does not allow this kind of request | Do not retry; ask an administrator or use another target |
+| `operations_unavailable` | The target has named operations but cannot run them as set up (channel policy not exec-only, or a catalog that does not load) | Tell an administrator |
+| `malformed_request` | The target only runs named operations, and the command is not `operation key=value …` | Send an operation name and arguments, single spaces |
+| `request_too_long` | Longer than the gateway accepts (2048 bytes) | Shorten it |
+| `operation_not_available` | No such operation for this agent: not in the catalog, or a change operation that is not allowed | Use only the operations the operator listed |
+| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the operation's declaration | Give each argument once, with a value of its type |
+
+The connection spends the ticket, so any retry needs a new request. See
+[named operations](named-operations.md) for which codes are merged and why.
+A refusal line alone is not trusted: the remote command's own output could
+contain one, so it counts only when ssh exits with 255. Exit 255 without such
+a line stays `ssh` (exit 12): ssh could not connect or authenticate, or the
+ticket was refused at the SSH listener, where the gateway gives no reason.
 
 ### Example
 

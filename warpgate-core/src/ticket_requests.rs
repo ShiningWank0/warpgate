@@ -19,7 +19,7 @@ use warpgate_common::ticket_request_policy::{
 };
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::Ticket::TicketOrigin;
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest, begin_write};
 
 use crate::logging::AuditEvent;
@@ -219,6 +219,7 @@ pub async fn create_ticket_request(
             created: Set(now),
             resolved_at: Set(Some(now)),
             deny_reason: Set(None),
+            denied_via: Set(None),
         }
         .insert(db_conn)
         .await?;
@@ -269,6 +270,7 @@ pub async fn create_ticket_request(
             created: Set(OffsetDateTime::now_utc()),
             resolved_at: Set(Some(OffsetDateTime::now_utc())),
             deny_reason: Set(None),
+            denied_via: Set(None),
         };
         let request_model = request.insert(&txn).await?;
 
@@ -305,6 +307,7 @@ pub async fn create_ticket_request(
             created: Set(OffsetDateTime::now_utc()),
             resolved_at: Set(None),
             deny_reason: Set(None),
+            denied_via: Set(None),
         };
         let txn = begin_write(db_conn).await?;
         let request_model = request.insert(&txn).await?;
@@ -442,6 +445,7 @@ pub async fn approve_ticket_request(
         request,
         TicketRequestStatus::Approved,
         admin_user_id,
+        None,
         None,
         permanent,
     )
@@ -649,11 +653,13 @@ const fn activated_ticket_origin(requester_is_agent: bool, resolved_by_user: boo
     }
 }
 
+/// `via` records where the human denied it, for the requester to see
 pub async fn deny_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
     admin_user_id: Option<UserId>,
     reason: Option<String>,
+    via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let db_conn = db;
 
@@ -680,6 +686,7 @@ pub async fn deny_ticket_request(
         TicketRequestStatus::Denied,
         admin_user_id,
         reason,
+        Some(via),
         permanent,
     )
     .await
@@ -691,6 +698,7 @@ async fn resolve_ticket_request(
     status: TicketRequestStatus,
     admin_user_id: Option<UserId>,
     reason: Option<String>,
+    denied_via: Option<TicketRequestDeniedVia>,
     permanent: bool,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     // Activation also applies the current target and global duration caps.
@@ -716,6 +724,7 @@ async fn resolve_ticket_request(
             TicketRequest::Column::DenyReason,
             Expr::value(reason.clone()),
         )
+        .col_expr(TicketRequest::Column::DeniedVia, Expr::value(denied_via))
         .filter(TicketRequest::Column::Id.eq(request.id))
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
         .exec(db)
@@ -730,6 +739,7 @@ async fn resolve_ticket_request(
     request.resolved_by_user_id = admin_user_id;
     request.resolved_at = Some(now);
     request.deny_reason = reason;
+    request.denied_via = denied_via;
     info!(
         target: "audit",
         _type = "TicketApprovalDecided1",

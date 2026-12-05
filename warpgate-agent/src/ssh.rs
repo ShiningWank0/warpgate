@@ -8,10 +8,10 @@
 //! a dedicated known-hosts file: no trust on first use, no agent, no forwarding.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind as IoErrorKind, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use data_encoding::{BASE64, BASE64_NOPAD};
 use serde::Serialize;
@@ -247,20 +247,141 @@ pub fn command(program: &Path, session: &Session, remote_command: &[String]) -> 
 
 /// Runs ssh and returns the remote command's exit status.
 pub fn run(mut command: Command) -> Result<u8> {
-    let status = command.status().map_err(|e| {
+    command.stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|e| {
         AgentError::new(ErrorKind::Ssh, format!("cannot run ssh: {e}"))
             .hint("install the OpenSSH client or set WARPGATE_AGENT_SSH_PROGRAM")
     })?;
-    match status.code() {
-        Some(255) => Err(AgentError::new(
+    // ssh's standard error is passed on unchanged as it arrives; only the
+    // gateway's refusal line is looked for in it
+    let relay = child
+        .stderr
+        .take()
+        .map(|stderr| std::thread::spawn(move || relay_stderr(stderr, std::io::stderr())));
+    let status = child
+        .wait()
+        .map_err(|e| AgentError::new(ErrorKind::Ssh, format!("cannot wait for ssh: {e}")))?;
+    let refusal = relay.and_then(|relay| relay.join().ok()).flatten();
+    outcome(status.code(), refusal)
+}
+
+/// The result of an ssh run from its exit code and the gateway's refusal
+/// code, if its standard error had one
+fn outcome(code: Option<i32>, refusal: Option<String>) -> Result<u8> {
+    match (code, refusal) {
+        // ssh exits with 255 when the gateway fails the exec request. A
+        // refusal line alone is not trusted: the remote command's own output
+        // could contain one
+        (Some(255), Some(reason)) => Err(AgentError::new(
+            ErrorKind::NotAllowed,
+            format!("the gateway refused the command: {reason}"),
+        )
+        .hint(refusal_hint(&reason))
+        .reason(reason)),
+        (Some(255), None) => Err(AgentError::new(
             ErrorKind::Ssh,
             "ssh could not connect to or authenticate with the gateway",
         )
         .hint(
             "check WARPGATE_AGENT_SSH_HOST/PORT and the pinned host key; a ticket is spent on the first attempt, so file a new request",
         )),
-        Some(code) => Ok(u8::try_from(code).unwrap_or(1)),
-        None => Err(AgentError::new(ErrorKind::Ssh, "ssh was terminated by a signal")),
+        (Some(code), _) => Ok(u8::try_from(code).unwrap_or(1)),
+        (None, _) => Err(AgentError::new(ErrorKind::Ssh, "ssh was terminated by a signal")),
+    }
+}
+
+/// What the gateway's refusal lines start with (one line on the channel's
+/// stderr before it fails the request): `warpgate: refused: <code>: <sentence>`
+const REFUSAL_PREFIX: &[u8] = b"warpgate: refused: ";
+/// Longer lines are passed on but not looked at
+const MAX_SCANNED_LINE: usize = 256;
+const MAX_REASON_LEN: usize = 64;
+
+/// Copies `from` to `to` unchanged and returns the code of the first
+/// refusal line in it. Only a code of `[a-z_]` is taken; the rest of the
+/// line is not used
+fn relay_stderr(mut from: impl Read, mut to: impl Write) -> Option<String> {
+    let mut buffer = [0u8; 8192];
+    let mut line: Vec<u8> = Vec::with_capacity(MAX_SCANNED_LINE);
+    let mut too_long = false;
+    let mut found = None;
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == IoErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let chunk = buffer.get(..read).unwrap_or_default();
+        let _ = to.write_all(chunk);
+        let _ = to.flush();
+        for &byte in chunk {
+            if byte == b'\n' {
+                if !too_long && found.is_none() {
+                    found = refusal_code(&line);
+                }
+                line.clear();
+                too_long = false;
+            } else if line.len() < MAX_SCANNED_LINE {
+                line.push(byte);
+            } else {
+                too_long = true;
+            }
+        }
+    }
+    if !too_long && found.is_none() {
+        found = refusal_code(&line);
+    }
+    found
+}
+
+fn refusal_code(line: &[u8]) -> Option<String> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let rest = line.strip_prefix(REFUSAL_PREFIX)?;
+    let end = rest.iter().position(|&byte| byte == b':')?;
+    let (code, after) = rest.split_at(end);
+    let valid = !code.is_empty()
+        && code.len() <= MAX_REASON_LEN
+        && code
+            .iter()
+            .all(|&byte| byte.is_ascii_lowercase() || byte == b'_')
+        && after.starts_with(b": ");
+    valid.then(|| String::from_utf8_lossy(code).into_owned())
+}
+
+/// The reasons the gateway gives (warpgate-protocol-ssh's refusal_notice.rs)
+#[cfg(test)]
+pub const GATEWAY_REASONS: [&str; 9] = [
+    "channel_not_allowed",
+    "operations_unavailable",
+    "malformed_request",
+    "request_too_long",
+    "operation_not_available",
+    "unknown_argument",
+    "duplicate_argument",
+    "missing_argument",
+    "invalid_value",
+];
+
+/// What the agent can do about a refusal. Every refusal spends the ticket
+const fn refusal_hint(reason: &str) -> &'static str {
+    match reason.as_bytes() {
+        b"channel_not_allowed" => {
+            "this target does not allow this kind of SSH request; do not retry it, ask an administrator or use another target"
+        }
+        b"operations_unavailable" => {
+            "this target cannot run named operations as it is set up; do not retry, tell an administrator (warpgate-agent report)"
+        }
+        b"malformed_request" | b"request_too_long" => {
+            "this target only runs named operations: send `-- <operation> key=value ...` with single spaces, as the operator documented; a retry needs a new request"
+        }
+        b"operation_not_available" => {
+            "use only the operations the operator listed for this target; a change operation also has to be allowed by an administrator; a retry needs a new request"
+        }
+        b"unknown_argument" | b"duplicate_argument" | b"missing_argument" | b"invalid_value" => {
+            "give each of the operation's arguments exactly once, as key=value with a value of its type; a retry needs a new request"
+        }
+        _ => "the gateway refused the command; see the line above; a retry needs a new request",
     }
 }
 
@@ -277,6 +398,65 @@ fn exists(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refusal_line_is_found_and_everything_is_passed_on() {
+        let input = b"remote noise\nwarpgate: refused: channel_not_allowed: This target's channel policy does not allow this kind of request.\nexec request failed on channel 0\r\n";
+        let mut copied = Vec::new();
+        let found = relay_stderr(&input[..], &mut copied);
+        assert_eq!(found.as_deref(), Some("channel_not_allowed"));
+        assert_eq!(copied, input);
+        // The first refusal wins; a last line without a newline counts
+        let mut copied = Vec::new();
+        let found = relay_stderr(
+            &b"warpgate: refused: invalid_value: x.\nwarpgate: refused: missing_argument: y."[..],
+            &mut copied,
+        );
+        assert_eq!(found.as_deref(), Some("invalid_value"));
+    }
+
+    #[test]
+    fn only_a_well_formed_code_is_taken() {
+        for line in [
+            &b"warpgate: refused: "[..],
+            b"warpgate: refused: Channel_Not_Allowed: x.",
+            b"warpgate: refused: channel-not-allowed: x.",
+            b"warpgate: refused: channel_not_allowed x.",
+            b"warpgate: refused: channel_not_allowed:x.",
+            b"warpgate: refused: \x1b[31m: x.",
+            b" warpgate: refused: channel_not_allowed: x.",
+            b"warpgate: refused: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: x.",
+        ] {
+            assert_eq!(refusal_code(line), None, "{}", line.escape_ascii());
+        }
+        let mut long = b"warpgate: refused: channel_not_allowed: ".to_vec();
+        long.extend([b'x'; MAX_SCANNED_LINE]);
+        long.push(b'\n');
+        assert_eq!(relay_stderr(&long[..], std::io::sink()), None);
+    }
+
+    #[test]
+    fn a_refusal_counts_only_when_ssh_failed() {
+        let refused = outcome(Some(255), Some("operation_not_available".into())).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::NotAllowed);
+        assert_eq!(refused.exit_code, 5);
+        assert_eq!(refused.reason.as_deref(), Some("operation_not_available"));
+        assert!(refused.hint.is_some());
+        let unreachable = outcome(Some(255), None).unwrap_err();
+        assert_eq!(unreachable.kind, ErrorKind::Ssh);
+        assert!(unreachable.reason.is_none());
+        // The remote command printed something that looks like a refusal
+        assert_eq!(outcome(Some(3), Some("invalid_value".into())).unwrap(), 3);
+        assert_eq!(outcome(Some(0), None).unwrap(), 0);
+    }
+
+    #[test]
+    fn every_gateway_reason_has_its_own_hint() {
+        let fallback = refusal_hint("something_new");
+        for reason in GATEWAY_REASONS {
+            assert_ne!(refusal_hint(reason), fallback, "{reason}");
+        }
+    }
 
     const ED25519: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBUZoVIBr4mI4/W2WHLWW+UdB89RtMqfMq9KB/Ag6FHi comment";

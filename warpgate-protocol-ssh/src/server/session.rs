@@ -47,6 +47,7 @@ use warpgate_core::{
 };
 use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
+use warpgate_named_ops::decision::class_permits;
 use warpgate_named_ops::{Allowed, Catalog, decide};
 
 use super::channel_policy::{ChannelPolicyState, Refused};
@@ -56,6 +57,7 @@ use super::client_closer::ClientCloser;
 use super::event_intake::EventIntake;
 use super::exec_recording::is_scp_transfer;
 use super::named_running::{Ending, NamedRunning};
+use super::refusal_notice::{self, RefusalNotice};
 use super::russh_handler::ServerHandlerEvent;
 use super::service_output::ServiceOutput;
 use super::session_deadline::SessionDeadline;
@@ -233,22 +235,57 @@ impl NamedGate {
     }
 
     /// The accepted operation's name and canonical request, or the reason
-    /// for refusing
+    /// for refusing (the audit reason only)
+    #[cfg(test)]
     fn check(&self, request: &[u8]) -> Result<(String, String), &'static str> {
+        self.check_with_notice(request)
+            .map_err(|(reason, _)| reason)
+    }
+
+    /// The accepted operation's name and canonical request, or the audit
+    /// reason for refusing and the notice the client gets
+    fn check_with_notice(
+        &self,
+        request: &[u8],
+    ) -> Result<(String, String), (&'static str, &'static RefusalNotice)> {
         if !self.exec_only {
-            return Err("channel_policy_not_exec_only");
+            return Err((
+                "channel_policy_not_exec_only",
+                &refusal_notice::OPERATIONS_UNAVAILABLE,
+            ));
         }
-        let catalog = self.catalog.as_ref().map_err(|_| "catalog_invalid")?;
-        let invocation = decide(
-            catalog,
-            request,
-            &Allowed {
-                read: true,
-                granted: &self.allow_change,
-            },
-        )
-        .map_err(|refusal| refusal.reason())?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .map_err(|_| ("catalog_invalid", &refusal_notice::OPERATIONS_UNAVAILABLE))?;
+        let allowed = Allowed {
+            read: true,
+            granted: &self.allow_change,
+        };
+        let invocation = decide(catalog, request, &allowed).map_err(|refusal| {
+            let available = self.available(catalog, request, &allowed);
+            (
+                refusal.reason(),
+                refusal_notice::for_named_refusal(&refusal, available),
+            )
+        })?;
         Ok((invocation.operation.name.clone(), invocation.canonical()))
+    }
+
+    /// Whether the operation a request names exists and may run, whatever
+    /// its arguments. Only chooses the notice of a refusal; the decision is
+    /// `decide`'s alone
+    fn available(&self, catalog: &Catalog, request: &[u8], allowed: &Allowed<'_>) -> bool {
+        warpgate_named_ops::request::parse(request)
+            .ok()
+            .and_then(|parsed| catalog.operation(parsed.operation))
+            .is_some_and(|operation| {
+                class_permits(
+                    operation.class,
+                    allowed.read,
+                    allowed.granted.contains(&operation.name),
+                )
+            })
     }
 }
 
@@ -478,6 +515,86 @@ id",
             NamedGate::for_target("t", &options(SshChannelPolicy::exec_only(), &broken, &[]))
                 .unwrap();
         assert_eq!(gate.check(b"uptime"), Err("catalog_invalid"));
+    }
+
+    fn notice(gate: &NamedGate, request: &[u8]) -> &'static str {
+        match gate.check_with_notice(request) {
+            Err((_, notice)) => notice.code,
+            Ok(_) => "accepted",
+        }
+    }
+
+    #[test]
+    fn the_client_is_told_only_what_it_may_know() {
+        let gate = gate(&[]);
+        for (request, audit_reason, code) in [
+            (
+                &b"unit-status unit=a.service;id"[..],
+                "invalid_value",
+                "invalid_value",
+            ),
+            (b"unit-status", "missing_argument", "missing_argument"),
+            (
+                b"unit-status unit=a.service unit=b.service",
+                "duplicate_argument",
+                "duplicate_argument",
+            ),
+            (b"uptime extra=1", "unknown_argument", "unknown_argument"),
+            (b"sh -c id", "malformed", "malformed_request"),
+            (b"bash", "unknown_operation", "operation_not_available"),
+            // A change operation that is not allowed reads like one that
+            // does not exist, whatever is wrong with its arguments
+            (
+                b"restart-unit unit=nginx.service",
+                "not_permitted",
+                "operation_not_available",
+            ),
+            (
+                b"restart-unit",
+                "missing_argument",
+                "operation_not_available",
+            ),
+            (
+                b"restart-unit unit=--help",
+                "invalid_value",
+                "operation_not_available",
+            ),
+            (
+                b"restart-unit unit=a.service other=1",
+                "unknown_argument",
+                "operation_not_available",
+            ),
+        ] {
+            // The audit reason is unchanged; only the client's notice merges
+            assert_eq!(
+                gate.check(request),
+                Err(audit_reason),
+                "{}",
+                request.escape_ascii()
+            );
+            assert_eq!(notice(&gate, request), code, "{}", request.escape_ascii());
+        }
+        assert_eq!(notice(&gate, &[b'a'; 4096]), "request_too_long");
+        // Once allowed, the same operation gets the specific notices
+        let allowed = self::gate(&["restart-unit"]);
+        assert_eq!(notice(&allowed, b"restart-unit"), "missing_argument");
+        assert_eq!(
+            notice(&allowed, b"restart-unit unit=nginx.service"),
+            "accepted"
+        );
+    }
+
+    #[test]
+    fn a_target_that_cannot_run_operations_gives_one_notice() {
+        let broken = SAMPLE.replacen("class = read", "class = maybe", 1);
+        let gate =
+            NamedGate::for_target("t", &options(SshChannelPolicy::exec_only(), &broken, &[]))
+                .unwrap();
+        assert_eq!(notice(&gate, b"uptime"), "operations_unavailable");
+        let gate =
+            NamedGate::for_target("t", &options(SshChannelPolicy::unrestricted(), SAMPLE, &[]))
+                .unwrap();
+        assert_eq!(notice(&gate, b"uptime"), "operations_unavailable");
     }
 }
 
@@ -1028,13 +1145,14 @@ impl ServerSession {
         );
     }
 
-    /// The canonical request to forward, or `None` when the request is
-    /// refused. Both outcomes are audited
+    /// The canonical request to forward, or the notice for the client when
+    /// the request is refused. Both outcomes are audited. `None` when the
+    /// target has no named operations
     fn admit_named_operation(
         &mut self,
         channel: ServerChannelId,
         request: &[u8],
-    ) -> Option<String> {
+    ) -> Option<Result<String, &'static RefusalNotice>> {
         let gate = self.named_operations.as_ref()?;
         let channel_id = self.channels.uuid_for(channel);
         let user = self
@@ -1044,9 +1162,11 @@ impl ServerSession {
             .unwrap_or_default();
         // An operation the gateway cannot tie to a channel could never get
         // its finished record, so it is not accepted
-        let decision = gate
-            .check(request)
-            .and_then(|accepted| channel_id.map(|_| accepted).ok_or("unknown_channel"));
+        let decision = gate.check_with_notice(request).and_then(|accepted| {
+            channel_id
+                .map(|_| accepted)
+                .ok_or(("unknown_channel", &refusal_notice::OPERATIONS_UNAVAILABLE))
+        });
         match decision {
             Ok((operation, canonical)) => {
                 info!(
@@ -1065,9 +1185,9 @@ impl ServerSession {
                 {
                     self.record_named_finished(channel_id, &replaced, &Ending::Replaced);
                 }
-                Some(canonical)
+                Some(Ok(canonical))
             }
-            Err(reason) => {
+            Err((reason, notice)) => {
                 // Only printable ASCII of a bounded length reaches the log
                 let shown = request.get(..512).unwrap_or(request).escape_ascii();
                 warn!(
@@ -1081,7 +1201,7 @@ impl ServerSession {
                     request = %shown,
                     "Named operation refused"
                 );
-                None
+                Some(Err(notice))
             }
         }
     }
@@ -1616,7 +1736,9 @@ impl ServerSession {
             if let Err(refused) = self.channel_policy.admit(kind) {
                 let command = event.exec_command();
                 self.audit_channel_denied(channel, &refused, "client", command.as_deref());
-                event.refuse().await;
+                event
+                    .refuse_with(&refusal_notice::CHANNEL_NOT_ALLOWED)
+                    .await;
                 return Ok(());
             }
         }
@@ -1663,9 +1785,14 @@ impl ServerSession {
                 if self.named_operations.is_some() =>
             {
                 match self.admit_named_operation(channel, &data) {
-                    Some(canonical) => {
+                    Some(Ok(canonical)) => {
                         ServerHandlerEvent::ExecRequest(channel, Bytes::from(canonical), reply)
                     }
+                    Some(Err(notice)) => {
+                        let _ = reply.refuse_with(notice);
+                        return Ok(());
+                    }
+                    // Checked by the guard above
                     None => {
                         let _ = reply.send(false);
                         return Ok(());
