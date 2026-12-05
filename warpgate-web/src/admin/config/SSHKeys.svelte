@@ -17,6 +17,7 @@
     import { isSecretRef } from 'common/SecretRefInput.svelte'
     import ClientKeyModal from './ClientKeyModal.svelte'
     import GenerateClientKeyModal from './GenerateClientKeyModal.svelte'
+    import ReplaceKeyFlow from './ReplaceKeyFlow.svelte'
     import { type KeyEntry, keyEntries, SHARED_ENTRY_ID } from './sshKeyEntries'
 
     let error: string | undefined = $state()
@@ -126,6 +127,42 @@
 
     async function deleteHost(host: SSHKnownHost) {
         await run(() => api.deleteSshKnownHost(host))
+    }
+
+    // Fork: the replacement flow open for this target ID
+    let replacing: string | undefined = $state()
+    let testResult:
+        | { entryId: string; accepted: boolean; reason?: string }
+        | undefined = $state()
+
+    function keyLocationOf(target: Target): string | undefined {
+        return target.options.kind === 'Ssh' &&
+            target.options.auth.kind === 'PublicKey'
+            ? target.options.auth.keyLocation || undefined
+            : undefined
+    }
+
+    function startReplacing(target: Target) {
+        testResult = undefined
+        replacing = target.id
+    }
+
+    async function finishReplacing() {
+        replacing = undefined
+        await run(async () => {})
+    }
+
+    async function testKey(target: Target, key: SSHClientKey) {
+        error = undefined
+        testResult = undefined
+        try {
+            const result = await api.testSshClientKey({
+                testSSHClientKeyRequest: { targetId: target.id, keyId: key.id },
+            })
+            testResult = { entryId: `target-${target.id}`, ...result }
+        } catch (e) {
+            error = await stringifyError(e)
+        }
     }
 
     function entryName(entry: KeyEntry): string {
@@ -294,7 +331,60 @@
                     </Alert>
                 {/if}
                 <p>Add this public key to the target's authorized_keys file.</p>
-                {@render keyDetails(selected.key)}
+                {#if keyLocationOf(selected.target)}
+                    <p class="text-break" data-testid="key-location">
+                        Public key location:
+                        <code>{keyLocationOf(selected.target)}</code>
+                    </p>
+                {/if}
+                {#if replacing === selected.target.id}
+                    <ReplaceKeyFlow
+                        target={selected.target}
+                        currentKey={selected.key}
+                        keyLocation={keyLocationOf(selected.target)}
+                        done={finishReplacing}
+                    />
+                {:else}
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        {#if canMakeTargetKeys && !selected.target.provider}
+                            <Button
+                                color="secondary"
+                                outline
+                                on:click={() =>
+                                    selected?.kind === 'target' &&
+                                    startReplacing(selected.target)}
+                            >
+                                Replace key
+                            </Button>
+                        {/if}
+                        {#if $adminPermissions.targetsEdit}
+                            <AsyncButton
+                                color="secondary"
+                                outline
+                                type="button"
+                                click={() =>
+                                    selected?.kind === 'target' &&
+                                    testKey(selected.target, selected.key)}
+                            >
+                                Test connection
+                            </AsyncButton>
+                        {/if}
+                    </div>
+                    {#if testResult && testResult.entryId === selected.id}
+                        <Alert
+                            color={testResult.accepted ? 'success' : 'danger'}
+                        >
+                            {#if testResult.accepted}
+                                The target accepted this key.
+                            {:else}
+                                The target did not accept this key:
+                                {testResult.reason}
+                            {/if}
+                        </Alert>
+                    {/if}
+                    <!-- Hidden while replacing: the flow shows the keys -->
+                    {@render keyDetails(selected.key)}
+                {/if}
             {:else if selected?.kind === 'unused'}
                 <h4>{selected.key.label}</h4>
                 <p class="text-muted">No target uses this key.</p>
