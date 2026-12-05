@@ -45,4 +45,7 @@ jobs:
 
       - run: node --test fork-i18n/test.js
 
+      # The documentation page shows static text only (no instance data)
+      - run: node --test fork-docs/test.js
+
       - run: node fork-i18n/check.js
