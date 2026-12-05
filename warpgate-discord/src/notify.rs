@@ -17,10 +17,11 @@ use warpgate_common::ChatLanguage;
 use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
+use warpgate_common::request_weight::RequestWeight;
+use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Target, Ticket,
-    TicketRequest, User,
+    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Ticket, TicketRequest, User,
 };
 
 use crate::interactions::chat_request;
@@ -357,27 +358,45 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
         .map(|base| format!("<{base}#{fragment}>"))
 }
 
+/// The requester, whether it is an agent, the subject line and the name of
+/// what is asked for, and whether the request is heavy
 async fn names(
     bot: &Bot,
     l: ChatLanguage,
     request: &TicketRequest::Model,
-) -> Result<(String, bool, String), sea_orm::DbErr> {
+) -> Result<(String, bool, String, String, RequestWeight), sea_orm::DbErr> {
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
+    let subject = request_subject(&bot.db, request).await?;
+    let weight = request_weight(&bot.db, &subject).await?;
+    let (line, name) = match &subject {
+        RequestSubject::Role(role) => {
+            let name = inline(&role.name, 100);
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Target(target) => {
+            let name = inline(target, 100);
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+        RequestSubject::Gone if request.role_id.is_some() => {
+            let name = Msg::DeletedRole.text(l).to_string();
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Gone => {
+            let name = Msg::DeletedTarget.text(l).to_string();
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+    };
     Ok((
         user.as_ref().map_or_else(
             || Msg::DeletedUser.text(l).into(),
             |u| inline(&u.username, 100),
         ),
         user.is_some_and(|u| u.is_agent),
-        target.map_or_else(
-            || Msg::DeletedTarget.text(l).into(),
-            |t| inline(&t.name, 100),
-        ),
+        line,
+        name,
+        weight,
     ))
 }
 
@@ -413,7 +432,7 @@ pub(crate) async fn compose(
             let Some(request) = TicketRequest::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let (user, is_agent, target) = names(bot, l, &request).await?;
+            let (user, is_agent, subject_line, target, weight) = names(bot, l, &request).await?;
             let who = if is_agent {
                 fill(Msg::Agent.text(l), &[("user", &user)])
             } else {
@@ -426,15 +445,19 @@ pub(crate) async fn compose(
             let mut thread_name = None;
             match kind {
                 KIND_REQUEST => {
+                    // Heavy access is said first, before anything else
+                    if let Some(marker) = weight.marker(l) {
+                        lines.push(format!("**{marker}**"));
+                    }
                     lines.push(fill(Msg::RequestTitle.text(l), &[("who", &who)]));
-                    lines.push(fill(Msg::TargetLine.text(l), &[("target", &target)]));
+                    lines.push(subject_line);
                     lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
                     lines.push(fill(
                         Msg::ReasonLine.text(l),
                         &[("reason", &inline(&request.description, 300))],
                     ));
                     lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
-                    match check_chat_request(chat_request(bot, Some(s), &request).await?) {
+                    match check_chat_request(chat_request(Some(s), &request)) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,

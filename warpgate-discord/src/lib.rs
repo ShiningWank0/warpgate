@@ -61,8 +61,6 @@ pub(crate) struct Settings {
     pub periodic_checks_channel: Option<String>,
     pub vulnerabilities_channel: Option<String>,
     pub work_logs_channel: Option<String>,
-    pub chat_targets: HashSet<String>,
-    pub chat_max_duration_seconds: u32,
     pub alert_events: HashSet<String>,
     pub record_thread_comments: bool,
     /// Base of links into the admin interface, without a trailing slash.
@@ -81,8 +79,6 @@ pub(crate) enum SettingsError {
     NoChannel(&'static str),
     #[error("discord.admin_url must be an https:// URL")]
     AdminUrl,
-    #[error("discord.chat_approval.max_duration must be between 1 second and 7 days")]
-    MaxDuration,
 }
 
 impl Settings {
@@ -128,10 +124,6 @@ impl Settings {
             }
             (None, _) => None,
         };
-        let max = config.chat_approval.max_duration.as_secs();
-        if max == 0 || max > 7 * 24 * 60 * 60 {
-            return Err(SettingsError::MaxDuration);
-        }
         Ok(Self {
             approvals_channel,
             alerts_channel: kind(&c.alerts, p.alerts, "alerts")?,
@@ -146,31 +138,11 @@ impl Settings {
                 "vulnerabilities",
             )?,
             work_logs_channel: kind(&c.work_logs, p.work_logs, "work_logs")?,
-            chat_targets: config.chat_approval.targets.iter().cloned().collect(),
-            chat_max_duration_seconds: u32::try_from(max)
-                .map_err(|_| SettingsError::MaxDuration)?,
             alert_events: config.alert_events.iter().cloned().collect(),
             record_thread_comments: config.record_thread_comments,
             admin_url,
             language: config.language,
         })
-    }
-
-    /// Nothing configured: no channels, no chat approval.
-    pub fn disabled() -> Self {
-        Self {
-            approvals_channel: None,
-            alerts_channel: None,
-            periodic_checks_channel: None,
-            vulnerabilities_channel: None,
-            work_logs_channel: None,
-            chat_targets: HashSet::new(),
-            chat_max_duration_seconds: 0,
-            alert_events: HashSet::new(),
-            record_thread_comments: false,
-            admin_url: None,
-            language: ChatLanguage::En,
-        }
     }
 
     pub fn intents(&self) -> u64 {

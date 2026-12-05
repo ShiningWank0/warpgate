@@ -54,8 +54,6 @@ impl Integration {
                 "posts.periodic_checks",
                 "posts.vulnerabilities",
                 "posts.work_logs",
-                "chat_approval.targets",
-                "chat_approval.max_duration",
                 "alert_events",
                 "record_thread_comments",
             ],
@@ -73,8 +71,6 @@ impl Integration {
                 "posts.periodic_checks",
                 "posts.vulnerabilities",
                 "posts.work_logs",
-                "chat_approval.targets",
-                "chat_approval.max_duration",
                 "alert_events",
                 "proxy",
             ],
@@ -88,10 +84,6 @@ impl Integration {
         }
     }
 }
-
-/// Settings that widen what can be decided from the chat. Changing them
-/// asks for more than changing the rest (see the admin API).
-pub const DECISION_KEYS: &[&str] = &["chat_approval.targets", "chat_approval.max_duration"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenSlot {
@@ -258,8 +250,8 @@ mod tests {
         let saved = json!({
             "channels": {"approvals": "C0WEB"},
             "proxy": null,
-            "chat_approval": {"max_duration": "10m"},
-            // Not a key the admin interface saves: ignored
+            // Not keys the admin interface saves (any more): ignored
+            "chat_approval": {"targets": ["db"]},
             "bot_token": "xoxb-not-taken",
         });
         let merged = overlay(Integration::Slack, &file, &saved).unwrap();
@@ -267,7 +259,7 @@ mod tests {
         assert_eq!(merged.team_id.as_deref(), Some("T0FILE"));
         // A saved "no proxy" wins over the file's proxy
         assert_eq!(merged.proxy, None);
-        assert_eq!(merged.chat_approval.max_duration.as_secs(), 600);
+        assert!(merged.chat_approval.targets.is_empty());
         assert_eq!(
             merged.bot_token.as_deref(),
             Some("secret://vault/kv/slack#bot")
@@ -275,7 +267,7 @@ mod tests {
         assert!(merged.enabled);
         assert_eq!(
             saved_keys(Integration::Slack, &saved),
-            vec!["channels.approvals", "chat_approval.max_duration", "proxy"]
+            vec!["channels.approvals", "proxy"]
         );
     }
 
@@ -288,7 +280,7 @@ mod tests {
             overlay(
                 Integration::Discord,
                 &file,
-                &json!({"chat_approval": {"max_duration": "soon"}})
+                &json!({"posts": {"alerts": "yes"}})
             )
             .is_err()
         );

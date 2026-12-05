@@ -78,7 +78,9 @@ pub const fn max_duration(role_max: Option<i64>, global_max: Option<i64>) -> Opt
 pub enum DurationError {
     NotPositive,
     BelowMinimum,
-    AboveMaximum { max: i64 },
+    AboveMaximum {
+        max: i64,
+    },
     /// No duration was asked for and none is configured: a grant always ends
     Missing,
 }

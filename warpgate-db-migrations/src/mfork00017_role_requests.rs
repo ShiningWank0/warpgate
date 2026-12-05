@@ -133,9 +133,7 @@ impl MigrationTrait for Migration {
                 .alter_table(
                     Table::alter()
                         .table(TicketRequests::Table)
-                        .modify_column(
-                            ColumnDef::new(TicketRequests::TargetId).uuid().not_null(),
-                        )
+                        .modify_column(ColumnDef::new(TicketRequests::TargetId).uuid().not_null())
                         .to_owned(),
                 )
                 .await?;
@@ -189,7 +187,11 @@ async fn rebuild_sqlite(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
             .col(ColumnDef::new(T::UserId).uuid().not_null())
             .col(ColumnDef::new(T::TargetId).uuid().null())
             .col(ColumnDef::new(T::RoleId).uuid().null())
-            .col(ColumnDef::new(T::RequestedDurationSeconds).big_integer().null())
+            .col(
+                ColumnDef::new(T::RequestedDurationSeconds)
+                    .big_integer()
+                    .null(),
+            )
             .col(ColumnDef::new(T::Description).text().not_null())
             .col(ColumnDef::new(T::Status).string_len(16).not_null())
             .col(ColumnDef::new(T::ResolvedByUserId).uuid().null())
@@ -199,7 +201,11 @@ async fn rebuild_sqlite(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                     .timestamp_with_time_zone()
                     .not_null(),
             )
-            .col(ColumnDef::new(T::ResolvedAt).timestamp_with_time_zone().null())
+            .col(
+                ColumnDef::new(T::ResolvedAt)
+                    .timestamp_with_time_zone()
+                    .null(),
+            )
             .col(ColumnDef::new(T::DenyReason).text().null())
             .col(
                 ColumnDef::new(T::Permanent)

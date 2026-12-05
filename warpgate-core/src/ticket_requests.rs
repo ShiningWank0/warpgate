@@ -16,6 +16,7 @@ use sea_orm::{
 use time::{Duration, OffsetDateTime};
 use tracing::*;
 use uuid::Uuid;
+use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::ticket_request_policy::{
     Assignment, DurationError, RoleRequestRefusal, grant_duration, granted_expiry, max_duration,
     may_approve_role, may_request_role, requested_duration,
@@ -132,9 +133,11 @@ pub async fn create_ticket_request(
     let policy = Parameters::Entity::get(db).await?;
 
     let role = Role::Entity::find()
-        .filter(Role::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(
-            params.role_name.trim(),
-        )))
+        .filter(
+            Role::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(
+                params.role_name.trim(),
+            )),
+        )
         .one(db)
         .await?;
     let row = match &role {
@@ -314,6 +317,17 @@ pub async fn request_subject(
     Ok(RequestSubject::Gone)
 }
 
+/// Whether the request asks for heavy access: a role that allows any
+/// command, or shows secrets unmasked. Requests for a target, and for a
+/// role that is gone, are not heavy.
+pub async fn request_weight(
+    _db: &impl ConnectionTrait,
+    _subject: &RequestSubject,
+) -> Result<RequestWeight, sea_orm::DbErr> {
+    // TODO(S1): read the role's command and masking settings
+    Ok(RequestWeight::default())
+}
+
 /// Approves a pending request for a role and grants the role until the
 /// grant ends. `Ok(None)` when the request is not pending (any more)
 pub async fn approve_ticket_request(
@@ -393,9 +407,9 @@ pub async fn approve_ticket_request(
         .one(&txn)
         .await?;
     let assignment = match &existing {
-        Some(a) if a.active() => a
-            .expires_at
-            .map_or(Assignment::Standing, |t| Assignment::Until(t.unix_timestamp())),
+        Some(a) if a.active() => a.expires_at.map_or(Assignment::Standing, |t| {
+            Assignment::Until(t.unix_timestamp())
+        }),
         _ => Assignment::Inactive,
     };
     let assignment_changed = granted_expiry(assignment, ends.unix_timestamp()).is_some();

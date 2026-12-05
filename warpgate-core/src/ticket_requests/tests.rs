@@ -1,6 +1,8 @@
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel};
 use serde_json::json;
-use warpgate_db_entities::{TargetRoleAssignment, Ticket, TicketRequestNotification, UserRoleAssignment};
+use warpgate_db_entities::{
+    TargetRoleAssignment, Ticket, TicketRequestNotification, UserRoleAssignment,
+};
 
 use super::*;
 use crate::resources::roles::{self, RoleDataRequest};
@@ -63,12 +65,7 @@ async fn role_with_target(db: &DatabaseConnection, name: &str) -> (Role::Model, 
     (role, target.id.0)
 }
 
-async fn requestable(
-    db: &DatabaseConnection,
-    role: RoleId,
-    max: Option<i64>,
-    by: Option<RoleId>,
-) {
+async fn requestable(db: &DatabaseConnection, role: RoleId, max: Option<i64>, by: Option<RoleId>) {
     RequestableRole::ActiveModel {
         role_id: Set(role),
         max_duration_seconds: Set(max),
@@ -79,7 +76,12 @@ async fn requestable(
     .unwrap();
 }
 
-async fn assign(db: &DatabaseConnection, user: UserId, role: RoleId, expires: Option<OffsetDateTime>) {
+async fn assign(
+    db: &DatabaseConnection,
+    user: UserId,
+    role: RoleId,
+    expires: Option<OffsetDateTime>,
+) {
     UserRoleAssignment::ActiveModel {
         user_id: Set(user),
         role_id: Set(role),
@@ -540,4 +542,3 @@ fn grant_end_is_total_and_exact() {
         }
     }
 }
-

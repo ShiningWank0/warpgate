@@ -21,7 +21,7 @@ use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde_json::Value;
 use time::OffsetDateTime;
 use warpgate_common::{AdminPermission, DiscordConfig, SlackConfig, StoredSecret, WarpgateError};
-use warpgate_core::chat_settings::{self, DECISION_KEYS, Integration, TokenSlot};
+use warpgate_core::chat_settings::{self, Integration, TokenSlot};
 use warpgate_core::logging::AuditEvent;
 use warpgate_db_entities::ChatIntegrationSettings;
 
@@ -324,15 +324,6 @@ async fn update<C: Chat>(
             return bad(e);
         }
     }
-    let touches_decisions = body
-        .values
-        .keys()
-        .chain(body.reset.iter())
-        .any(|k| DECISION_KEYS.contains(&k.as_str()));
-    if touches_decisions {
-        admin.require(AdminPermission::AdminRolesManage)?;
-    }
-
     let services = admin.services();
     let (file, external_host) = {
         let config = services.config.lock().await;

@@ -27,12 +27,12 @@ use warpgate_common::chat_approval_policy::{
 };
 use warpgate_common::chat_text::fill;
 use warpgate_common::slack_ids::{is_app_id, is_channel_id, is_team_id, is_user_id};
-use warpgate_common::{AdminPermission, ChatLanguage};
+use warpgate_common::{AdminPermission, ChatLanguage, WarpgateError};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
-use warpgate_db_entities::{SlackPost, SlackUserLink, Target, TicketRequest};
+use warpgate_db_entities::{SlackPost, SlackUserLink, TicketRequest};
 
 use crate::api::is_message_ts;
 use crate::lang::{self, Msg};
@@ -95,6 +95,10 @@ pub enum Refusal {
     WrongChannel,
     WrongMessage,
     NoSuchRequest,
+    /// The approval itself refused: the role is no longer requestable, the
+    /// requester no longer meets its requirement, or the request is for a
+    /// target
+    CannotApprove,
     Policy(ChatRefusal),
 }
 
@@ -107,13 +111,11 @@ impl Refusal {
             Self::WrongChannel => "wrong_channel",
             Self::WrongMessage => "wrong_message",
             Self::NoSuchRequest => "no_such_request",
+            Self::CannotApprove => "cannot_approve",
             Self::Policy(r) => match r {
                 ChatRefusal::Disabled => "disabled",
-                ChatRefusal::TargetNotListed => "target_not_listed",
                 ChatRefusal::Permanent => "permanent",
-                ChatRefusal::RoleHoldersOnly => "role_holders_only",
                 ChatRefusal::NoDuration => "no_duration",
-                ChatRefusal::TooLong => "too_long",
                 ChatRefusal::NotPending => "not_pending",
                 ChatRefusal::UnlinkedDecider => "unlinked",
                 ChatRefusal::NoPermission => "no_permission",
@@ -125,30 +127,19 @@ impl Refusal {
 
 /// The request side of the chat policy for a stored request, under the
 /// settings in force now (`None`: integration off or invalid, so disabled).
-pub async fn chat_request(
-    bot: &Bot,
+pub const fn chat_request(
     settings: Option<&Settings>,
     request: &TicketRequest::Model,
-) -> Result<ChatRequest, sea_orm::DbErr> {
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
-    Ok(ChatRequest {
-        chat_approval_enabled: settings.is_some_and(|s| !s.chat_targets.is_empty()),
-        target_listed: target
-            .as_ref()
-            .is_some_and(|t| settings.is_some_and(|s| s.chat_targets.contains(&t.name))),
+) -> ChatRequest {
+    ChatRequest {
+        chat_approval_enabled: settings.is_some(),
         permanent: request.permanent,
-        // A missing target counts as limited, which refuses
-        role_holders_only: target
-            .as_ref()
-            .is_none_or(|t| t.ticket_requests_role_holders_only),
-        duration_seconds: request
-            .requested_duration_seconds
-            .and_then(duration_for_policy),
-        max_duration_seconds: settings.map_or(0, |s| s.chat_max_duration_seconds),
-        pending: request.status == TicketRequestStatus::Pending,
-    })
+        duration_seconds: match request.requested_duration_seconds {
+            Some(seconds) => duration_for_policy(seconds),
+            None => None,
+        },
+        pending: matches!(request.status, TicketRequestStatus::Pending),
+    }
 }
 
 /// The parts of a block_actions payload the checks look at, each validated
@@ -369,8 +360,7 @@ async fn decide(
         },
     };
     let user_id = link.as_ref().map(|l| l.user_id);
-    if let Err(refusal) = check_chat_decision(chat_request(bot, settings, &request).await?, decider)
-    {
+    if let Err(refusal) = check_chat_decision(chat_request(settings, &request), decider) {
         return refuse(Refusal::Policy(refusal), Some(request_id), user_id);
     }
     let Some(user_id) = user_id else {
@@ -382,9 +372,13 @@ async fn decide(
     };
 
     let decided = match action {
-        Action::Approve => {
-            approve_ticket_request(&bot.db, request_id, Some(user_id), Some(false)).await?
-        }
+        Action::Approve => match approve_ticket_request(&bot.db, request_id, Some(user_id)).await {
+            Ok(decided) => decided,
+            Err(WarpgateError::InvalidRequest(_)) => {
+                return refuse(Refusal::CannotApprove, Some(request_id), Some(user_id));
+            }
+            Err(e) => return Err(e),
+        },
         Action::Deny => {
             deny_ticket_request(
                 &bot.db,
