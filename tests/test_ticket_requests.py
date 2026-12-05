@@ -186,12 +186,14 @@ class TestTicketRequests:
 
             resp = session.get(f"{url}/@warpgate/api/ticket-requests/{request_id}")
             assert resp.status_code == 200
-            assert resp.json()["status"] == "Approved"
-            assert resp.json()["grant_expires_at"] is not None
+            assert resp.json()["request"]["status"] == "Approved"
 
+            # The list shows when the grant ends
             resp = session.get(f"{url}/@warpgate/api/ticket-requests")
             assert resp.status_code == 200
-            assert any(r["role_name"] == role.name for r in resp.json())
+            mine = [r for r in resp.json() if r["id"] == request_id]
+            assert mine[0]["role_name"] == role.name
+            assert mine[0]["grant_expires_at"] is not None
 
             # Now held, so no longer offered and not requestable again
             assert str(role.id) not in self._listed_role_ids(session, url)
