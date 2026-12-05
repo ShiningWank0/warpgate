@@ -149,8 +149,9 @@ class _Gateway:
 
     def logged(self, agent, event):
         with admin_client(self.url) as api:
+            # The session is a column of the entry, not one of its values
             return [
-                entry.values
+                {**entry.values, "session": str(entry.session_id)}
                 for entry in api.get_logs(
                     sdk.GetLogsRequest(username=agent["username"], limit=200)
                 )
