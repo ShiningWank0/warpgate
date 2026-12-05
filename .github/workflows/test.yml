@@ -48,6 +48,8 @@ jobs:
         with:
           path: warpgate-web/.openapi-generator-cli
           key: openapi-generator-cli-${{ hashFiles('.github/scripts/openapi-generator-jar.sh') }}
+          # The jar is checked after every restore, so an older entry may serve
+          restore-keys: openapi-generator-cli-
 
       - name: Check or fetch the openapi-generator jar
         run: .github/scripts/openapi-generator-jar.sh

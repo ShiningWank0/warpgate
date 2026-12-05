@@ -12,11 +12,17 @@
 # removed and the script fails.
 set -euo pipefail
 
-# The generator version in openapitools.json, and the SHA-1 Maven Central
-# publishes for its jar (openapi-generator-cli-7.7.0.jar.sha1; Maven Central
-# publishes no SHA-256 for this version). Change both together.
+# The generator version in openapitools.json and two checksums of its jar,
+# both enforced:
+# - sha1: the publisher's value, from Maven Central's
+#   openapi-generator-cli-7.7.0.jar.sha1 (Maven Central publishes no SHA-256
+#   for this version);
+# - sha256: taken from the jar that matched that SHA-1 (as fetched from
+#   Maven Central by this script in CI).
+# Change all three together.
 version=7.7.0
 sha1=41f26774ba0dbed788613a9c3062ddc6b9fcfdad
+sha256=3a757276c31d249a4f06a14651b1ff1f1a5cf46e110a70adcc4a6a2834f85561
 
 base_url=${OPENAPI_GENERATOR_JAR_BASE_URL:-https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli}
 attempts=${OPENAPI_GENERATOR_JAR_ATTEMPTS:-5}
@@ -36,10 +42,11 @@ fi
 jar="$web/${storage#./}/$version.jar"
 
 check() {
-    local actual
-    actual=$(sha1sum "$1" | cut -d' ' -f1)
-    if [ "$actual" != "$sha1" ]; then
-        echo "::error::$1 has SHA-1 $actual, expected $sha1 (Maven Central's checksum for $version)"
+    local actual1 actual256
+    actual1=$(sha1sum "$1" | cut -d' ' -f1)
+    actual256=$(sha256sum "$1" | cut -d' ' -f1)
+    if [ "$actual1" != "$sha1" ] || [ "$actual256" != "$sha256" ]; then
+        echo "::error::$1 has SHA-1 $actual1 and SHA-256 $actual256, expected $sha1 (Maven Central's checksum for $version) and $sha256"
         rm -f "$1"
         return 1
     fi
@@ -68,4 +75,4 @@ else
     mv "$partial" "$jar"
     echo "openapi-generator-cli $version: downloaded from Maven Central"
 fi
-echo "openapi-generator-cli $version: SHA-1 $sha1 matches; SHA-256 $(sha256sum "$jar" | cut -d' ' -f1)"
+echo "openapi-generator-cli $version: SHA-1 $sha1 and SHA-256 $sha256 match"
