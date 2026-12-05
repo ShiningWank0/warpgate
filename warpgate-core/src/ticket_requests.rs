@@ -18,6 +18,7 @@ use warpgate_common::ticket_request_policy::{
     resolved_duration,
 };
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
+use warpgate_db_entities::Ticket::TicketOrigin;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest, begin_write};
 
@@ -250,6 +251,7 @@ pub async fn create_ticket_request(
             expiry,
             effective_uses,
             &params.description,
+            TicketOrigin::RoleAccess,
         )
         .await?;
 
@@ -360,6 +362,7 @@ pub(crate) fn ticket_expiry(
         .ok_or(DurationOutOfRange)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_self_service_ticket(
     db_conn: &impl ConnectionTrait,
     user_id: UserId,
@@ -368,6 +371,7 @@ async fn insert_self_service_ticket(
     expiry: Option<OffsetDateTime>,
     uses: Option<i16>,
     description: &str,
+    origin: TicketOrigin,
 ) -> Result<(Uuid, Secret<String>), WarpgateError> {
     let secret = generate_ticket_secret();
     let ticket_id = Uuid::new_v4();
@@ -381,7 +385,7 @@ async fn insert_self_service_ticket(
         expiry: Set(expiry),
         uses_left: Set(uses),
         description: Set(description.to_string()),
-        self_service: Set(true),
+        origin: Set(origin),
     };
     ticket.insert(db_conn).await?;
 
@@ -527,8 +531,7 @@ pub async fn activate_ticket_request(
     let username = warpgate_db_entities::User::Entity::find_by_id(user_id)
         .one(db_conn)
         .await?
-        .map(|user| user.username)
-        .unwrap_or_default();
+        .map_or_default(|user| user.username);
 
     let txn = begin_write(db_conn).await?;
 
@@ -594,6 +597,7 @@ pub async fn activate_ticket_request(
         expiry,
         max_uses,
         &request.description,
+        activated_ticket_origin(requester_is_agent, request.resolved_by_user_id.is_some()),
     )
     .await?;
 
@@ -630,6 +634,19 @@ pub async fn activate_ticket_request(
         target,
         secret,
     })
+}
+
+/// The origin of a ticket minted when an approved request is activated. An
+/// agent's request with no resolving user was approved automatically for its
+/// role access (`agents.auto_approve`), or with the admin token, which records
+/// no user either; m00104 classifies such tickets the same way. Its ticket
+/// then needs role access for as long as it is used.
+const fn activated_ticket_origin(requester_is_agent: bool, resolved_by_user: bool) -> TicketOrigin {
+    if requester_is_agent && !resolved_by_user {
+        TicketOrigin::RoleAccess
+    } else {
+        TicketOrigin::AdminApproved
+    }
 }
 
 pub async fn deny_ticket_request(

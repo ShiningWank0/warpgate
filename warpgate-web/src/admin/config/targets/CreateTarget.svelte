@@ -185,7 +185,7 @@
 </script>
 
 <PermissionGate
-    perm="adminRolesManage"
+    perm="targetsCreate"
     message="You have no permission to manage targets."
 >
     <div class="container-max-md">

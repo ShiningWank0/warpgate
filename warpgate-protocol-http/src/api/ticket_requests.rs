@@ -108,6 +108,7 @@ struct CreatedRequest {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum CreateTicketRequestResponse {
     #[oai(status = 201)]
     Created(Json<CreatedRequest>),
@@ -140,6 +141,7 @@ enum GetMyTicketsResponse {
 }
 
 #[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
 enum ActivateTicketRequestResponse {
     #[oai(status = 200)]
     Ok(Json<ActivatedTicketModel>),
@@ -251,8 +253,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             views.push(TicketRequestModel {
                 id: req.id,
                 user_id: req.user_id,
@@ -350,7 +351,7 @@ impl Api {
         // Only show self-service tickets — admin-created tickets are not visible to the user
         let tickets = Ticket::Entity::find()
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .order_by_desc(Ticket::Column::Created)
             .all(db)
             .await?;
@@ -361,8 +362,7 @@ impl Api {
                 .find_related(Target::Entity)
                 .one(db)
                 .await?
-                .map(|t| t.name)
-                .unwrap_or_default();
+                .map_or_default(|t| t.name);
             result.push(MyTicketModel {
                 id: ticket.id,
                 target_name,
@@ -392,7 +392,7 @@ impl Api {
         // Users can only delete their own self-service tickets, not admin-issued ones
         let Some(ticket) = Ticket::Entity::find_by_id(id.0)
             .filter(Ticket::Column::UserId.eq(user_model.id))
-            .filter(Ticket::Column::SelfService.eq(true))
+            .filter(Ticket::Column::Origin.ne(Ticket::TicketOrigin::AdminIssued))
             .one(db)
             .await?
         else {

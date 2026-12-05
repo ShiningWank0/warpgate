@@ -3,6 +3,7 @@ mod channel_registry;
 mod channel_writer;
 pub(crate) mod client_closer;
 mod event_intake;
+mod exec_recording;
 mod named_running;
 mod russh_handler;
 mod service_output;

@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-agent"
-version = "0.31.0"
+version = "0.31.1"
 description = "Command-line client for Warpgate agent accounts"
 edition = "2024"
 license = "Apache-2.0"

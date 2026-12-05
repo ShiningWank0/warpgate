@@ -11,6 +11,25 @@ use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 
 use crate::begin_write;
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy, EnumIter, DeriveActiveEnum)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+pub enum TicketOrigin {
+    #[sea_orm(string_value = "admin_issued")]
+    AdminIssued,
+    /// Requested via self-service
+    #[sea_orm(string_value = "admin_approved")]
+    AdminApproved,
+    /// Requested via self-service and autoapproved
+    #[sea_orm(string_value = "role_access")]
+    RoleAccess,
+}
+
+impl TicketOrigin {
+    pub fn is_self_service(self) -> bool {
+        self != Self::AdminIssued
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "tickets")]
 pub struct Model {
@@ -22,7 +41,7 @@ pub struct Model {
     pub description: String,
     pub target_id: TargetId,
     pub uses_left: Option<i16>,
-    pub self_service: bool,
+    pub origin: TicketOrigin,
     pub expiry: Option<OffsetDateTime>,
     pub created: OffsetDateTime,
 }

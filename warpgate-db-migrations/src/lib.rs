@@ -114,7 +114,7 @@ mod m00103_ldap_object_uuid_type;
 mod m00101_ticket_notification_outbox;
 mod m00102_permanent_access_requests;
 // Later fork migrations use the `mfork` prefix so their names cannot collide
-// with upstream's `mNNNNN_` series. They run after every other migration.
+// with upstream's `mNNNNN_` series.
 mod mfork00001_ticket_requests_role_holders_only;
 mod mfork00002_agent_accounts;
 mod mfork00003_agent_reports;
@@ -122,6 +122,11 @@ mod mfork00004_discord;
 mod mfork00005_appearance_marks;
 mod mfork00006_ui_languages;
 mod mfork00007_ticket_default_duration;
+// Upstream migrations merged after the `mfork` series above. They come last,
+// so a fresh database applies them in the same order as one the fork had
+// already migrated.
+mod m00104_ticket_origin;
+mod m00105_sso_credential_subject;
 
 pub(crate) mod helpers;
 
@@ -244,6 +249,9 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00005_appearance_marks::Migration),
             Box::new(mfork00006_ui_languages::Migration),
             Box::new(mfork00007_ticket_default_duration::Migration),
+            // Upstream migrations merged after the fork's (see above)
+            Box::new(m00104_ticket_origin::Migration),
+            Box::new(m00105_sso_credential_subject::Migration),
         ]
     }
 }
@@ -414,6 +422,9 @@ mod tests {
         "m00103_ldap_object_uuid_type",
     ];
 
+    /// Upstream migrations merged with v0.31.1, after the fork's `mfork*` ones
+    const UPSTREAM_V0311: [&str; 2] = ["m00104_ticket_origin", "m00105_sso_credential_subject"];
+
     /// The migration list the fork shipped before it merged upstream v0.31.0
     /// (no `mfork*` migration existed then)
     struct ForkBeforeV0310;
@@ -423,7 +434,9 @@ mod tests {
             Migrator::migrations()
                 .into_iter()
                 .filter(|m| {
-                    !UPSTREAM_AFTER_FORK.contains(&m.name()) && !m.name().starts_with("mfork")
+                    !UPSTREAM_AFTER_FORK.contains(&m.name())
+                        && !UPSTREAM_V0311.contains(&m.name())
+                        && !m.name().starts_with("mfork")
                 })
                 .collect()
         }
@@ -455,14 +468,69 @@ mod tests {
             .iter()
             .map(|m| m.name().to_owned())
             .collect();
-        let mut expected: Vec<String> = UPSTREAM_AFTER_FORK.map(String::from).to_vec();
-        expected.extend(
-            Migrator::migrations()
-                .iter()
-                .map(|m| m.name().to_owned())
-                .filter(|name| name.starts_with("mfork")),
-        );
+        let expected: Vec<String> = Migrator::migrations()
+            .iter()
+            .map(|m| m.name().to_owned())
+            .filter(|name| {
+                UPSTREAM_AFTER_FORK.contains(&name.as_str())
+                    || UPSTREAM_V0311.contains(&name.as_str())
+                    || name.starts_with("mfork")
+            })
+            .collect();
         assert_eq!(pending, expected);
+
+        migrate_database(&db).await.unwrap();
+        assert!(
+            Migrator::get_pending_migrations(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            Migrator::get_applied_migrations(&db).await.unwrap().len(),
+            Migrator::migrations().len()
+        );
+    }
+
+    /// The migration list the fork shipped before it merged upstream v0.31.1:
+    /// every `mfork*` migration applied, upstream's m00104/m00105 not yet
+    struct ForkBeforeV0311;
+
+    impl MigratorTrait for ForkBeforeV0311 {
+        fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+            Migrator::migrations()
+                .into_iter()
+                .filter(|m| !UPSTREAM_V0311.contains(&m.name()))
+                .collect()
+        }
+    }
+
+    /// A database migrated by the fork before v0.31.1 picks up exactly
+    /// upstream's m00104/m00105 and ends with every migration applied.
+    #[tokio::test]
+    async fn fork_database_before_v0311_takes_the_new_upstream_migrations() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("fork.sqlite3"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+
+        let tx = db.begin().await.unwrap();
+        ForkBeforeV0311::up(&tx, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let pending: Vec<String> = Migrator::get_pending_migrations(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.name().to_owned())
+            .collect();
+        assert_eq!(pending, UPSTREAM_V0311.map(String::from).to_vec());
 
         migrate_database(&db).await.unwrap();
         assert!(

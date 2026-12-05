@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-fork.2-6-gaa68049f-modified"
+    "version": "v0.31.0-fork.2-25-ge9f0af81-modified"
   },
   "servers": [
     {
@@ -3848,8 +3848,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3910,8 +3930,28 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5944,6 +5984,51 @@
         "operationId": "get_gitops_history"
       }
     },
+    "/gitops/history/{id}/plan": {
+      "get": {
+        "summary": "What a recorded sync changed or was refused, without the unchanged\nresources",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlannedChange"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_gitops_sync_plan"
+      }
+    },
     "/gitops/history/latest": {
       "get": {
         "responses": {
@@ -7894,8 +7979,7 @@
         "type": "object",
         "title": "ExistingSsoCredential",
         "required": [
-          "id",
-          "email"
+          "id"
         ],
         "properties": {
           "id": {
@@ -7906,6 +7990,9 @@
             "type": "string"
           },
           "email": {
+            "type": "string"
+          },
+          "subject": {
             "type": "string"
           }
         }
@@ -8748,15 +8835,19 @@
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
-        "required": [
-          "email"
-        ],
         "properties": {
           "provider": {
             "type": "string"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
           }
         }
       },
@@ -9401,6 +9492,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The resource's row, when it had one at planning time"
           },
           "action": {
             "$ref": "#/components/schemas/PlanAction"

@@ -538,7 +538,7 @@ impl DetailApi {
 
         if ldap_server_id.is_none() {
             return Ok(AutoLinkUserToLdapResponse::BadRequest(bad_request(
-                format!("No LDAP user found with username: {username}",),
+                format!("No LDAP user found with username: {username}"),
             )));
         }
 
