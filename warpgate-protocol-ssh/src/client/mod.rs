@@ -30,15 +30,17 @@ use tracing::*;
 use uuid::Uuid;
 use warpgate_aws::AwsError;
 use warpgate_common::{
-    SSHTargetAuth, TargetId, TargetOptionsVariant, TargetSSHOptions, UserFacingReason,
-    UserSessionId, WarpgateError, io_connect_reason,
+    SSHTargetAuth, SshClientKeyId, TargetId, TargetOptionsVariant, TargetSSHOptions,
+    UserFacingReason, UserSessionId, WarpgateError, io_connect_reason,
 };
 use warpgate_core::{AdmittedTarget, ConfigProvider, Services};
 
 use self::handler::ClientHandlerEvent;
 use super::{ChannelOperation, DirectTCPIPParams};
 use crate::server::client_closer::ClientCloser;
-use crate::{ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys};
+use crate::{
+    ForwardedStreamlocalParams, ForwardedTcpIpParams, load_client_keys, load_one_client_key,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
@@ -312,6 +314,16 @@ pub enum RCCommand {
         chain: Vec<TargetSSHOptions>,
         requested_by: String,
     },
+    /// Fork: connects through `chain` and authenticates to the last hop
+    /// with exactly the stored key `key_id`, which only counts if the target
+    /// accepts the key itself (no fallback to other keys, no
+    /// keyboard-interactive). The last hop's own auth setting is replaced.
+    /// `Connected` means the key works; disconnect afterwards.
+    TestClientKey {
+        chain: Vec<TargetSSHOptions>,
+        key_id: SshClientKeyId,
+        requested_by: String,
+    },
     Channel(Uuid, ChannelOperation),
     ForwardTCPIP(String, u32),
     CancelTCPIPForward(String, u32),
@@ -353,6 +365,8 @@ struct Connector {
     services: Services,
     /// Who to name in a certificate key ID when `id` is not a session.
     requested_by: Option<String>,
+    /// Fork: the one key a `TestClientKey` command tries
+    test_key: Option<SshClientKeyId>,
 }
 
 pub struct RemoteClient {
@@ -676,6 +690,21 @@ impl RemoteClient {
                     connector.connect_chain(chain, true).await.map(|_| None)
                 });
             }
+            RCCommand::TestClientKey {
+                mut chain,
+                key_id,
+                requested_by,
+            } => {
+                let mut connector = self.connector(Some(requested_by));
+                connector.test_key = Some(key_id);
+                if let Some(last) = chain.last_mut() {
+                    last.auth = SSHTargetAuth::PublicKey(warpgate_common::SshTargetPublicKeyAuth {
+                        key_id: Some(key_id),
+                        ..Default::default()
+                    });
+                }
+                self.spawn_connection(async move { connector.connect_chain(chain, false).await });
+            }
             RCCommand::Channel(ch, op) => {
                 self.apply_channel_op(ch, op, reply).await?;
             }
@@ -706,6 +735,7 @@ impl RemoteClient {
             tx: self.tx.clone(),
             services: self.services.clone(),
             requested_by,
+            test_key: None,
         }
     }
 
@@ -1027,6 +1057,55 @@ impl Connector {
         )
     }
 
+    /// Fork: one stored key, accepted only if the target accepts that key:
+    /// a success, or a partial success (the key passed and the target asks
+    /// for a further factor). No other key and no keyboard-interactive is
+    /// tried, so a target that lets anyone in by another method does not make
+    /// an unregistered key look good.
+    async fn authenticate_with_test_key(
+        &self,
+        session: &mut Handle<ClientHandler>,
+        username: &str,
+        key_id: SshClientKeyId,
+        allow_insecure_algos: bool,
+    ) -> Result<(), ConnectionError> {
+        let key = Arc::new(
+            load_one_client_key(&self.services.db, key_id, &*self.services.secret_backends).await?,
+        );
+        let best_hash = session.best_supported_rsa_hash().await?.flatten();
+        let mut hashes = vec![best_hash];
+        if key.key_data().is_rsa() && allow_insecure_algos && best_hash.is_some() {
+            hashes.push(None);
+        }
+        for hash in hashes {
+            if key.key_data().is_rsa() && hash.is_none() && !allow_insecure_algos {
+                continue;
+            }
+            let response = session
+                .authenticate_publickey(
+                    username.to_string(),
+                    PrivateKeyWithHashAlg::new(key.clone(), hash),
+                )
+                .await?;
+            if matches!(
+                response,
+                AuthResult::Success
+                    | AuthResult::Failure {
+                        partial_success: true,
+                        ..
+                    }
+            ) {
+                debug!(username, "The SSH target accepted the tested key");
+                return Ok(());
+            }
+        }
+        error!("The SSH target did not accept the tested key");
+        let _ = session
+            .disconnect(russh::Disconnect::ByApplication, "", "")
+            .await;
+        Err(ConnectionError::Authentication)
+    }
+
     async fn authenticate_session(
         &self,
         session: &mut Handle<ClientHandler>,
@@ -1035,6 +1114,14 @@ impl Connector {
         auth: &SSHTargetAuth,
         allow_insecure_algos: bool,
     ) -> Result<(), ConnectionError> {
+        if let (Some(test_key), SSHTargetAuth::PublicKey(selected)) = (self.test_key, auth)
+            && selected.key_id == Some(test_key)
+        {
+            return self
+                .authenticate_with_test_key(session, username, test_key, allow_insecure_algos)
+                .await;
+        }
+
         let mut auth_result = false;
         let mut auth_error_msg: Option<String> = None;
         match auth {

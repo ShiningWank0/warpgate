@@ -225,6 +225,14 @@ pub struct SshTargetPublicKeyAuth {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub key_id: Option<SshClientKeyId>,
+    /// Fork: where the admin registered the public key on the target, such as
+    /// a path to an `authorized_keys` file. A note for the admin only:
+    /// Warpgate never reads or writes that place, and never passes this text
+    /// to a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[oai(validator(max_length = 512))]
+    #[schemars(length(max = 512))]
+    pub key_location: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]

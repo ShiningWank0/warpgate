@@ -20,7 +20,7 @@ use super::common::audited;
 pub struct Api;
 
 #[derive(Serialize, Object)]
-pub(crate) struct SSHClientKey {
+pub struct SSHClientKey {
     pub id: SshClientKeyId,
     pub label: String,
     pub kind: String,

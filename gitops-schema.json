@@ -519,6 +519,14 @@
             "string",
             "null"
           ]
+        },
+        "key_location": {
+          "description": "Fork: where the admin registered the public key on the target, such as\na path to an `authorized_keys` file. A note for the admin only:\nWarpgate never reads or writes that place, and never passes this text\nto a command.",
+          "maxLength": 512,
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"

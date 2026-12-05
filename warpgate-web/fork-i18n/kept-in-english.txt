@@ -53,3 +53,4 @@ MySQL
 PostgreSQL
 RDP
 VNC
+~/.ssh/authorized_keys
