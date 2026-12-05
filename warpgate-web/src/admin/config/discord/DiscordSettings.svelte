@@ -13,16 +13,40 @@
             label: 'Approvals channel ID',
             kind: 'text',
         },
+        {
+            key: 'posts.alerts',
+            label: 'Post alerts',
+            kind: 'post',
+            channel: 'channels.alerts',
+        },
         { key: 'channels.alerts', label: 'Alerts channel ID', kind: 'text' },
+        {
+            key: 'posts.periodic_checks',
+            label: 'Post periodic checks',
+            kind: 'post',
+            channel: 'channels.periodic_checks',
+        },
         {
             key: 'channels.periodic_checks',
             label: 'Periodic checks channel ID',
             kind: 'text',
         },
         {
+            key: 'posts.vulnerabilities',
+            label: 'Post vulnerabilities',
+            kind: 'post',
+            channel: 'channels.vulnerabilities',
+        },
+        {
             key: 'channels.vulnerabilities',
             label: 'Vulnerabilities channel ID',
             kind: 'text',
+        },
+        {
+            key: 'posts.work_logs',
+            label: 'Post work logs',
+            kind: 'post',
+            channel: 'channels.work_logs',
         },
         {
             key: 'channels.work_logs',

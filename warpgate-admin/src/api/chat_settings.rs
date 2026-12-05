@@ -501,6 +501,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
+        file.channels.approvals = Some("100000000000000000".into());
         file.channels.alerts = Some("not-a-channel".into());
         let refused = check_saved::<Discord>(&file, &json!({}), None).unwrap_err();
         assert!(refused.contains("alerts"), "{refused}");
@@ -526,6 +527,66 @@ mod tests {
             check_saved::<Discord>(
                 &file,
                 &json!({"channels": {"alerts": "100000000000000001"}}),
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_kind_switched_on_needs_its_channel() {
+        let mut discord = DiscordConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        discord.channels.approvals = Some("100000000000000000".into());
+        assert!(check_saved::<Discord>(&discord, &json!({}), None).is_ok());
+        let refused = check_saved::<Discord>(&discord, &json!({"posts": {"alerts": true}}), None)
+            .unwrap_err();
+        assert!(refused.contains("channels.alerts"), "{refused}");
+        // Switched off with its channel set, or on with one: fine
+        assert!(
+            check_saved::<Discord>(
+                &discord,
+                &json!({"channels": {"alerts": "100000000000000001"}, "posts": {"alerts": false}}),
+                None
+            )
+            .is_ok()
+        );
+        // Enabled without an approvals channel: refused
+        discord.channels.approvals = None;
+        let refused = check_saved::<Discord>(&discord, &json!({}), None).unwrap_err();
+        assert!(refused.contains("channels.approvals"), "{refused}");
+
+        let mut slack = SlackConfig {
+            enabled: true,
+            team_id: Some("T0FILE".into()),
+            ..Default::default()
+        };
+        slack.channels.approvals = Some("C0FILE".into());
+        assert!(check_saved::<Slack>(&slack, &json!({}), None).is_ok());
+        for kind in ["alerts", "periodic_checks", "vulnerabilities", "work_logs"] {
+            let refused =
+                check_saved::<Slack>(&slack, &json!({"posts": {kind: true}}), None).unwrap_err();
+            assert!(refused.contains(&format!("channels.{kind}")), "{refused}");
+            assert!(
+                check_saved::<Slack>(
+                    &slack,
+                    &json!({"posts": {kind: true}, "channels": {kind: "C0KIND"}}),
+                    None
+                )
+                .is_ok()
+            );
+            assert!(
+                check_saved::<Slack>(&slack, &json!({"channels": {kind: "not-a-channel"}}), None)
+                    .is_err()
+            );
+        }
+        // While switched off, a switch may wait for its channel
+        assert!(
+            check_saved::<Slack>(
+                &slack,
+                &json!({"enabled": false, "posts": {"alerts": true}}),
                 None
             )
             .is_ok()

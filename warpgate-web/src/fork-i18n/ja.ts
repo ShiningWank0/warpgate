@@ -461,6 +461,10 @@ const ja: Record<string, string> = {
     'Periodic checks channel ID': '定期チェック用チャンネル ID',
     'Vulnerabilities channel ID': '脆弱性用チャンネル ID',
     'Work logs channel ID': '作業ログ用チャンネル ID',
+    'Post alerts': 'アラートを投稿',
+    'Post periodic checks': '定期チェックを投稿',
+    'Post vulnerabilities': '脆弱性を投稿',
+    'Post work logs': '作業ログを投稿',
     'Targets decided in Discord': 'Discord で承認・却下できるターゲット',
     'Longest duration decided in Discord':
         'Discord で承認・却下できる最長の期間',

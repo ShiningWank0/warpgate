@@ -33,13 +33,13 @@ use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migrati
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, ChatIntegrationSettings, SlackPost, SlackUserLink, Target, TicketRequest, User,
-    UserAdminRoleAssignment,
+    AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, SlackPost, SlackUserLink, Target,
+    TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::net::{Net, ProxyAddr, TestNet};
 use crate::press::{APPROVE_ACTION, DENY_ACTION};
-use crate::{Bot, api, notify};
+use crate::{Bot, api, notices, notify};
 
 const BOT_TOKEN: &str = "xoxb-test-bot-token";
 const APP_TOKEN: &str = "xapp-test-app-token";
@@ -1633,4 +1633,213 @@ fn tokens_are_checked() {
         TokenKind::Bot,
         &format!("xoxb-{}", "a".repeat(600))
     ));
+}
+
+// --- Alerts and report notices (output only) --------------------------------
+
+const ALERTS: &str = "C0ALERTS";
+const PERIODIC: &str = "C0PERIODIC";
+const VULNS: &str = "C0VULNS";
+const BODY: &str = "SECRET-REPORT-BODY";
+
+async fn audit(db: &DatabaseConnection, event: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(id),
+        text: Set("Agent credential refused outside the agent API".into()),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": event, "username": "agent-ci", "target_name": "db-replica"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn report(db: &DatabaseConnection, kind: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(id),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set(kind.into()),
+        severity: Set("high".into()),
+        title: Set(format!("{kind} <!here> title")),
+        target_id: Set(None),
+        target_name: Set(Some("db-replica".into())),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set(format!("{BODY} {kind}")),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+/// The posts to `channel` whose text mentions `id`.
+async fn posts_about(api: &FakeApi, channel: &str, id: Uuid) -> usize {
+    api.calls("chat.postMessage")
+        .await
+        .iter()
+        .filter(|c| c.body["channel"] == channel && c.body.to_string().contains(&id.to_string()))
+        .count()
+}
+
+#[tokio::test]
+async fn alerts_and_reports_each_to_their_channel_switchable_without_replay() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    config.channels.periodic_checks = Some(PERIODIC.into());
+    config.channels.vulnerabilities = Some(VULNS.into());
+    // Switched off although its channel is set
+    config.posts.vulnerabilities = Some(false);
+    // No channel and no switch: off
+    assert_eq!(config.channels.work_logs, None);
+    let bot = bot_with(&db, &net, config);
+    let set = |edit: fn(&mut SlackConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.slack) }
+    };
+
+    // Positions start now
+    notify::run_once(&bot).await.unwrap();
+    let alert = audit(&db, "AgentRequestRefused1").await;
+    let not_listed = audit(&db, "TicketRequestCreated1").await;
+    let periodic = report(&db, "periodic_check").await;
+    let vuln_while_off = report(&db, "vulnerability").await;
+    let work_log = report(&db, "work_log").await;
+    notify::run_once(&bot).await.unwrap();
+
+    assert_eq!(posts_about(&fake, ALERTS, alert).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, not_listed).await, 0);
+    assert_eq!(posts_about(&fake, PERIODIC, periodic).await, 1);
+    for id in [vuln_while_off, work_log] {
+        let anywhere = fake
+            .calls("chat.postMessage")
+            .await
+            .iter()
+            .filter(|c| c.body.to_string().contains(&id.to_string()))
+            .count();
+        assert_eq!(anywhere, 0, "a switched-off kind posted");
+    }
+    for call in fake.calls("chat.postMessage").await {
+        let text = call.body.to_string();
+        // Never a report body, nothing that pings, no buttons
+        assert!(!text.contains(BODY), "{text}");
+        assert!(!text.contains("<!here>"), "{text}");
+        assert!(!text.contains("\"actions\""), "{text}");
+        assert_eq!(call.body["unfurl_links"], json!(false));
+        assert_eq!(call.auth, format!("Bearer {BOT_TOKEN}"));
+    }
+    let report_post = fake
+        .calls("chat.postMessage")
+        .await
+        .into_iter()
+        .find(|c| c.body["channel"] == PERIODIC)
+        .unwrap()
+        .body;
+    assert_eq!(
+        report_post["text"],
+        json!(format!("Warpgate: agent report {periodic}"))
+    );
+    let text = report_post.to_string();
+    for expected in [
+        "Severity: high",
+        "Agent: agent-ci",
+        "Target: db-replica",
+        "#/status/agent-reports/",
+    ] {
+        assert!(text.contains(expected), "{expected} missing: {text}");
+    }
+
+    // Alerts switched off: nothing posted, and switching them on again
+    // does not post what happened meanwhile
+    set(|c| c.posts.alerts = Some(false)).await;
+    notify::run_once(&bot).await.unwrap();
+    let alert_while_off = audit(&db, "AgentRequestRefused1").await;
+    notify::run_once(&bot).await.unwrap();
+    set(|c| {
+        c.posts.alerts = None;
+        c.posts.vulnerabilities = Some(true);
+    })
+    .await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(posts_about(&fake, ALERTS, alert_while_off).await, 0);
+    assert_eq!(posts_about(&fake, VULNS, vuln_while_off).await, 0);
+    // What happens from then on is posted, once
+    let alert_after = audit(&db, "AgentRequestRefused1").await;
+    let vuln_after = report(&db, "vulnerability").await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(posts_about(&fake, ALERTS, alert_after).await, 1);
+    assert_eq!(posts_about(&fake, VULNS, vuln_after).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, alert).await, 1);
+    assert_eq!(posts_about(&fake, PERIODIC, periodic).await, 1);
+
+    // The whole integration off: on again, nothing from meanwhile is posted,
+    // also no ticket request
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    set(|c| c.enabled = false).await;
+    notify::run_once(&bot).await.unwrap();
+    let alert_disabled = audit(&db, "AgentRequestRefused1").await;
+    let request_disabled = request(&db, agent, listed).await;
+    notices::integration_off(&db).await.unwrap();
+    set(|c| c.enabled = true).await;
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(posts_about(&fake, ALERTS, alert_disabled).await, 0);
+    assert_eq!(posts_about(&fake, CHANNEL, request_disabled).await, 0);
+    let request_after = request(&db, agent, listed).await;
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(posts_about(&fake, CHANNEL, request_after).await, 1);
+}
+
+#[test]
+fn a_switched_on_kind_needs_its_channel() {
+    use crate::Settings;
+    for edit in [
+        (|c: &mut SlackConfig| c.posts.alerts = Some(true)) as fn(&mut SlackConfig),
+        |c| c.posts.periodic_checks = Some(true),
+        |c| c.posts.vulnerabilities = Some(true),
+        |c| c.posts.work_logs = Some(true),
+        |c| c.channels.alerts = Some("#alerts".into()),
+    ] {
+        let mut c = slack_config(None);
+        edit(&mut c);
+        assert!(Settings::from_config(&c, None).is_err());
+    }
+    // Unset switches follow the channel; an explicit off wins
+    let mut c = slack_config(None);
+    c.channels.alerts = Some(ALERTS.into());
+    c.channels.work_logs = Some("C0WORK".into());
+    c.posts.work_logs = Some(false);
+    let s = Settings::from_config(&c, None).unwrap();
+    assert_eq!(s.notices.alerts_channel.as_deref(), Some(ALERTS));
+    assert_eq!(s.notices.work_logs_channel, None);
+    assert_eq!(s.notices.periodic_checks_channel, None);
+    // Switched off, a switch may wait for its channel
+    c.enabled = false;
+    c.posts.periodic_checks = Some(true);
+    assert_eq!(crate::check(&c, None), Ok(()));
 }
