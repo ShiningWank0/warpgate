@@ -454,9 +454,8 @@ fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
     ip.map_or_else(|| "<unknown>".to_string(), ToString::to_string)
 }
 
-/// A permanent grant logs no `expires_at` field
-fn rfc3339(time: Option<OffsetDateTime>) -> Option<String> {
-    time.map(|time| time.format(&Rfc3339).unwrap_or_else(|_| time.to_string()))
+fn rfc3339(time: OffsetDateTime) -> String {
+    time.format(&Rfc3339).unwrap_or_else(|_| time.to_string())
 }
 
 impl AuditEvent {
@@ -548,7 +547,7 @@ impl AuditEvent {
                     grantee_username = %grantee_username,
                     role_id = %role_id,
                     role_name = %role_name,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                         related_users = %format_related_ids(&[*grantee_id, *actor_user_id]),
                     ?related_access_roles,
                     "Granted access role"
@@ -630,7 +629,7 @@ impl AuditEvent {
                     grantee_username = %grantee_username,
                     role_id = %role_id,
                     role_name = %role_name,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                     revocation_cleared,
                     related_users = %format_related_ids(&[*grantee_id, *actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
@@ -1212,7 +1211,7 @@ impl AuditEvent {
                     credential_name = %label,
                     user_id = %user_id,
                     username = %username,
-                    expires_at = rfc3339(Some(*expires_at)),
+                    expires_at = rfc3339(*expires_at),
                     source_restricted = *source_restricted,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created agent credential"
@@ -1364,7 +1363,7 @@ impl AuditEvent {
                     target: "audit",
                     _type = "AgentReportsPurged1",
                     count = *count,
-                    older_than = rfc3339(Some(*older_than)),
+                    older_than = rfc3339(*older_than),
                     "Deleted agent reports past their retention"
                 );
             }

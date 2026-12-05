@@ -56,6 +56,7 @@ impl TransportCredential {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum KubernetesIdentity {
     User {
         user: User,

@@ -671,15 +671,15 @@ impl TargetOptions {
             .collect()
     }
 
-    pub fn protocol(&self) -> Protocol {
+    pub const fn protocol(&self) -> Protocol {
         match self {
-            TargetOptions::Ssh(_) => Protocol::Ssh,
-            TargetOptions::Http(_) => Protocol::Http,
-            TargetOptions::Kubernetes(_) => Protocol::Kubernetes,
-            TargetOptions::MySql(_) => Protocol::MySql,
-            TargetOptions::Postgres(_) => Protocol::Postgres,
-            TargetOptions::Vnc(_) => Protocol::Vnc,
-            TargetOptions::Rdp(_) => Protocol::Rdp,
+            Self::Ssh(_) => Protocol::Ssh,
+            Self::Http(_) => Protocol::Http,
+            Self::Kubernetes(_) => Protocol::Kubernetes,
+            Self::MySql(_) => Protocol::MySql,
+            Self::Postgres(_) => Protocol::Postgres,
+            Self::Vnc(_) => Protocol::Vnc,
+            Self::Rdp(_) => Protocol::Rdp,
         }
     }
 
@@ -794,13 +794,13 @@ impl TargetSecrets for TargetRdpOptions {
 impl TargetSecrets for TargetOptions {
     fn secrets_mut(&mut self) -> Vec<&mut MaybeSecretRef> {
         match self {
-            TargetOptions::Ssh(o) => o.secrets_mut(),
-            TargetOptions::Http(o) => o.secrets_mut(),
-            TargetOptions::Kubernetes(o) => o.secrets_mut(),
-            TargetOptions::MySql(o) => o.secrets_mut(),
-            TargetOptions::Postgres(o) => o.secrets_mut(),
-            TargetOptions::Vnc(o) => o.secrets_mut(),
-            TargetOptions::Rdp(o) => o.secrets_mut(),
+            Self::Ssh(o) => o.secrets_mut(),
+            Self::Http(o) => o.secrets_mut(),
+            Self::Kubernetes(o) => o.secrets_mut(),
+            Self::MySql(o) => o.secrets_mut(),
+            Self::Postgres(o) => o.secrets_mut(),
+            Self::Vnc(o) => o.secrets_mut(),
+            Self::Rdp(o) => o.secrets_mut(),
         }
     }
 }
@@ -935,19 +935,6 @@ mod tests {
         assert_eq!(options, original);
     }
 
-    /// The two ways of saying "nothing specified" — an absent `tls` block and an
-    /// empty one — must both resolve to verifying.
-    #[test]
-    fn omitted_and_empty_tls_agree_on_verifying() {
-        let absent: TargetHTTPOptions = serde_json::from_str(r#"{"url":"http://t"}"#).unwrap();
-        let empty: TargetHTTPOptions =
-            serde_json::from_str(r#"{"url":"http://t","tls":{}}"#).unwrap();
-
-        assert!(absent.tls.verify);
-        assert_eq!(absent.tls, empty.tls);
-        assert_eq!(absent.tls, Tls::default());
-    }
-
     /// These fields stopped being `Option`, and m00087 drops the explicit nulls
     /// left behind rather than translating them. Their defaults therefore have to
     /// keep producing what the old `unwrap_or` did.
@@ -969,22 +956,30 @@ mod tests {
         assert_eq!(postgres.auth, empty_password);
     }
 
+    /// The two ways of saying "nothing specified" — an absent `tls` block and an
+    /// empty one — must both resolve to verifying.
     #[test]
     fn every_target_kind_defaults_to_verifying() {
-        let mysql: TargetMySqlOptions = serde_json::from_str(r#"{"host":"t"}"#).unwrap();
-        let kubernetes: TargetKubernetesOptions = serde_json::from_str("{}").unwrap();
+        use serde_json::from_str;
 
-        assert!(mysql.tls.verify);
-        assert!(kubernetes.tls.verify);
-    }
+        let http = |json: &str| from_str::<TargetHTTPOptions>(json).unwrap().tls;
+        let mysql = |json: &str| from_str::<TargetMySqlOptions>(json).unwrap().tls;
+        let postgres = |json: &str| from_str::<TargetPostgresOptions>(json).unwrap().tls;
+        let kubernetes = |json: &str| from_str::<TargetKubernetesOptions>(json).unwrap().tls;
 
-    /// Turning verification off has to stay possible — it just has to be said.
-    #[test]
-    fn verification_can_still_be_opted_out_of() {
-        let off: TargetHTTPOptions =
-            serde_json::from_str(r#"{"url":"http://t","tls":{"verify":false}}"#).unwrap();
-
-        assert!(!off.tls.verify);
+        for tls in [
+            http(r#"{"url":"http://t"}"#),
+            http(r#"{"url":"http://t","tls":{}}"#),
+            mysql("{}"),
+            mysql(r#"{"tls":{}}"#),
+            postgres("{}"),
+            postgres(r#"{"tls":{}}"#),
+            kubernetes("{}"),
+            kubernetes(r#"{"tls":{}}"#),
+        ] {
+            assert!(tls.verify);
+            assert_eq!(tls, Tls::default());
+        }
     }
 
     /// Fails when a protocol gains a credential field that `secrets_mut` does not

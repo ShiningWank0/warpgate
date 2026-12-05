@@ -113,6 +113,7 @@ const ja: Record<string, string> = {
     Save: '保存',
     // admin/SsoCredentialModal.svelte
     'E-mail': 'メールアドレス',
+    'Subject (sub)': 'サブジェクト (sub)',
     "You don't have any SSO providers configured. Add them to your config file first.":
         'SSO プロバイダーが設定されていません。先に設定ファイルに追加してください。',
     'SSO provider': 'SSO プロバイダー',
@@ -246,6 +247,16 @@ const ja: Record<string, string> = {
     'Supports GitHub, Gitea, Forgejo, GitLab and Bitbucket. For Azure DevOps, use Basic authentication with any username and this secret as the password.':
         'GitHub、Gitea、Forgejo、GitLab、Bitbucket に対応しています。Azure DevOps では、任意のユーザー名と、パスワードとしてこのシークレットを指定した Basic 認証を使用してください。',
     'Export unmanaged': '管理外をエクスポート',
+    'Copy the secret before saving':
+        '保存する前にシークレットをコピーしてください。',
+    'The export contains the credentials of every unmanaged target and SSH client key in plain text. Download it?':
+        'エクスポートには、管理外のすべてのターゲットと SSH クライアント鍵の認証情報が平文で含まれます。ダウンロードしますか？',
+    // admin/config/GitopsSourceCheck.svelte
+    Fetched: '取得済み',
+    'from {0}:': '（{0}）：',
+    '{0} pending changes.': '保留中の変更が {0} 件あります。',
+    'Review and sync': '確認して同期',
+    'nothing to apply.': '適用する変更はありません。',
     // admin/config/Manage.svelte
     Targets: 'ターゲット',
     'Target groups': 'ターゲットグループ',
@@ -1242,6 +1253,7 @@ const ja: Record<string, string> = {
         'GitOps の設定でソースを指定してください',
     Configure: '設定',
     'Dry run': 'ドライラン',
+    'Dry run a file': 'ファイルをドライラン',
     'This sync would delete more than half ({0}) of all managed objects. Sync anyway?':
         'この同期では、管理対象オブジェクトの半数以上（{0} 件）が削除されます。それでも同期しますか？',
     // admin/status/KubernetesExchange.svelte

@@ -115,12 +115,16 @@ fn redact_headers(headers: &http::HeaderMap) -> http::HeaderMap {
     redacted
 }
 
+fn is_request_header_auth_header(name: &http::HeaderName) -> bool {
+    name.as_str().starts_with("x-remote-")
+}
+
 /// The client's headers that may go upstream. `Impersonate-*` is never among
 /// them: see [`upstream_impersonation_headers`].
 fn forwardable_request_headers(client_headers: &http::HeaderMap) -> http::HeaderMap {
     let mut headers = http::HeaderMap::new();
     for (name, value) in client_headers {
-        if is_impersonation_header(name.as_str()) {
+        if is_impersonation_header(name.as_str()) || is_request_header_auth_header(name) {
             continue;
         }
         // Still forward Accept-Encoding to allow for chunked encoding
@@ -260,15 +264,14 @@ pub async fn handle_api_request(
         return Err(unauthorized());
     }
 
-    let (user_session_id, log_span) = {
-        // The user info is already on the session: it is set when the session is
-        // registered, before its authorization is resolved.
-        let handle = handle.lock().await;
-        (
-            handle.user_session_id(),
-            span_for_request(req, ctx.services(), Some(&*handle)).await?,
-        )
-    };
+    let user_session_id = handle.lock().await.user_session_id();
+    let log_span = span_for_request(
+        req,
+        ctx.services(),
+        Some(user_session_id),
+        Some(admitted.user_info().username.as_str()),
+    )
+    .await;
 
     async {
         let response = async {
@@ -1003,7 +1006,7 @@ fn requested_websocket_protocols(headers: &http::HeaderMap) -> Vec<String> {
     headers
         .get(http::header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
-        .map(|value| {
+        .map_or_default(|value| {
             value
                 .split(',')
                 .map(str::trim)
@@ -1011,7 +1014,6 @@ fn requested_websocket_protocols(headers: &http::HeaderMap) -> Vec<String> {
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1629,9 +1631,13 @@ mod tests {
         );
         client.append("x-custom", "a".parse().unwrap());
         client.append("x-custom", "b".parse().unwrap());
+        client.insert("X-Remote-User", "system:admin".parse().unwrap());
+        client.insert("x-remote-group", "system:masters".parse().unwrap());
+        client.insert("x-remote-extra-scopes", "all".parse().unwrap());
 
         let headers = forwardable_request_headers(&client);
         assert!(!headers.keys().any(|k| is_impersonation_header(k.as_str())));
+        assert!(!headers.keys().any(|k| k.as_str().starts_with("x-remote-")));
         assert_eq!(headers.get("accept").unwrap(), "application/json");
         assert_eq!(headers.get_all("x-custom").iter().count(), 2);
 

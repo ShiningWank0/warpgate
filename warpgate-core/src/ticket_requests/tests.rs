@@ -504,6 +504,7 @@ fn ticket_expiry_is_total_and_exact() {
 
 mod agents {
     use sea_orm::{ActiveModelTrait, IntoActiveModel, PaginatorTrait};
+    use warpgate_db_entities::Ticket::TicketOrigin;
     use warpgate_db_entities::{Role, TargetRoleAssignment, UserRoleAssignment};
 
     use super::*;
@@ -716,6 +717,68 @@ mod agents {
             .await
             .unwrap();
         assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
+    }
+
+    async fn origin(db: &DatabaseConnection, ticket_id: Option<Uuid>) -> TicketOrigin {
+        Ticket::Entity::find_by_id(ticket_id.unwrap())
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .origin
+    }
+
+    /// A ticket that exists because the agent's role let its request be
+    /// approved automatically needs that role while it is used, like a
+    /// human's automatically approved ticket. One that a named administrator
+    /// approved does not.
+    #[tokio::test]
+    async fn an_automatically_approved_agent_ticket_needs_its_role() {
+        let db = db().await;
+        policy(&db).await;
+        let provider = Arc::new(ConfigProviderEnum::Database(DatabaseConfigProvider::new(
+            &db,
+        )));
+        let bot = agent(&db, "agent-bot").await;
+        let approver = requester(&db, "approver").await;
+        let automatic = ssh_target(&db, "automatic", false).await;
+        let reviewed = ssh_target(&db, "reviewed", true).await;
+        grant(&db, bot, automatic).await;
+        grant(&db, bot, reviewed).await;
+
+        let auto = create_ticket_request(
+            &db,
+            &provider,
+            params(bot, "automatic", Some(300), false, true),
+        )
+        .await
+        .unwrap();
+        let auto = activate_ticket_request(&db, auto.request.id, bot)
+            .await
+            .unwrap();
+        assert_eq!(
+            origin(&db, auto.request.ticket_id).await,
+            TicketOrigin::RoleAccess
+        );
+
+        let pending = create_ticket_request(
+            &db,
+            &provider,
+            params(bot, "reviewed", Some(300), false, true),
+        )
+        .await
+        .unwrap();
+        approve_ticket_request(&db, pending.request.id, Some(approver), None)
+            .await
+            .unwrap()
+            .unwrap();
+        let reviewed = activate_ticket_request(&db, pending.request.id, bot)
+            .await
+            .unwrap();
+        assert_eq!(
+            origin(&db, reviewed.request.ticket_id).await,
+            TicketOrigin::AdminApproved
+        );
     }
 }
 
