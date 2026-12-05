@@ -115,6 +115,13 @@
 
     let allAdminRoles: AdminRole[] = $state([])
     let adminRoleIsAllowed: Record<string, boolean> = $state({})
+    // The name as loaded: the form field may be edited before saving.
+    let loadedUsername: string | undefined = $state()
+    // The server refuses these on oneself too; the page just does not offer them.
+    const isSelf = $derived(
+        loadedUsername !== undefined &&
+            loadedUsername === $serverInfo?.username,
+    )
 
     const initPromise = init()
 
@@ -126,6 +133,7 @@
             return
         }
         user.credentialPolicy ??= {}
+        loadedUsername = user.username
 
         allRoles = await api.getRoles()
         userRoles = await api.getUserRoles(user)
@@ -160,7 +168,12 @@
             return
         }
         if (confirm(`Delete user ${user.username}?`)) {
-            await api.deleteUser(user)
+            try {
+                await api.deleteUser(user)
+            } catch (err) {
+                error = await stringifyError(err)
+                return
+            }
             replace('/manage/users')
         }
     }
@@ -291,18 +304,28 @@
         if (!user) {
             return
         }
-        if (adminRoleIsAllowed[role.id]) {
-            await api.deleteUserAdminRole({
-                id: user.id,
-                roleId: role.id,
-            })
-            adminRoleIsAllowed = { ...adminRoleIsAllowed, [role.id]: false }
-        } else {
-            await api.addUserAdminRole({
-                id: user.id,
-                roleId: role.id,
-            })
-            adminRoleIsAllowed = { ...adminRoleIsAllowed, [role.id]: true }
+        try {
+            if (adminRoleIsAllowed[role.id]) {
+                await api.deleteUserAdminRole({
+                    id: user.id,
+                    roleId: role.id,
+                })
+                adminRoleIsAllowed = { ...adminRoleIsAllowed, [role.id]: false }
+            } else {
+                await api.addUserAdminRole({
+                    id: user.id,
+                    roleId: role.id,
+                })
+                adminRoleIsAllowed = { ...adminRoleIsAllowed, [role.id]: true }
+            }
+            error = null
+        } catch (err) {
+            error = await stringifyError(err)
+            // Show the assignments as they are, not as the switch was flipped
+            const allowedAdmins = await api.getUserAdminRoles({ id: user.id })
+            adminRoleIsAllowed = Object.fromEntries(
+                allowedAdmins.map(r => [r.id, true]),
+            )
         }
     }
 
@@ -330,6 +353,12 @@
         {#if user}
             {#if error}
                 <Alert color="danger">{error}</Alert>
+            {/if}
+            {#if isSelf}
+                <Alert color="info">
+                    You cannot delete your own user or remove your own admin
+                    roles. Another administrator can.
+                </Alert>
             {/if}
 
             <PageSummaryBar
@@ -553,7 +582,8 @@
                                     class="mb-0 me-2"
                                     type="switch"
                                     on:change={() => toggleAdminRole(role)}
-                                    disabled={!$adminPermissions.adminRolesManage}
+                                    disabled={!$adminPermissions.adminRolesManage ||
+                                        (isSelf && adminRoleIsAllowed[role.id])}
                                     checked={adminRoleIsAllowed[role.id]}
                                 />
                                 <div>
@@ -618,7 +648,7 @@
                 <AsyncButton
                     color="danger"
                     click={remove}
-                    disabled={!$adminPermissions.usersDelete}
+                    disabled={!$adminPermissions.usersDelete || isSelf}
                 >
                     Remove
                 </AsyncButton>

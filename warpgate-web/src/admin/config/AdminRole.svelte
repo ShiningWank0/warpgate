@@ -6,6 +6,7 @@
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
     import Loadable from 'common/Loadable.svelte'
     import { setCurrentSidebarSubtitle } from 'common/sidebarState.svelte'
+    import { serverInfo } from 'gateway/lib/store'
     import * as rx from 'rxjs'
     import { link, replace } from 'svelte-spa-router'
     import {
@@ -27,10 +28,26 @@
     const initPromise = init()
 
     let disabled = $state(false)
+    let holderNames: string[] = $state([])
+    // Permissions as saved: one's own role may gain permissions but not lose any
+    let savedGranted: Set<AdminRolePermissionKey> = $state(new Set())
+    // The server refuses these on one's own role too; the page just does not offer them.
+    const heldBySelf = $derived(
+        $serverInfo?.username !== undefined &&
+            holderNames.includes($serverInfo.username),
+    )
+
+    function granted(r: AdminRole): Set<AdminRolePermissionKey> {
+        return new Set(ADMIN_PERMISSIONS.filter(p => r[p.key]).map(p => p.key))
+    }
 
     async function init() {
         role = await api.getAdminRole({ id: params.id })
         disabled = role.builtin || !$adminPermissions.adminRolesManage
+        savedGranted = granted(role)
+        holderNames = (await api.getAdminRoleUsers({ id: params.id })).map(
+            u => u.username,
+        )
         return role
     }
 
@@ -128,6 +145,8 @@
                 id: params.id,
                 adminRoleDataRequest: role,
             })
+            savedGranted = granted(role)
+            error = null
         } catch (err) {
             error = await stringifyError(err)
         }
@@ -136,7 +155,12 @@
     async function remove() {
         if (!role) return
         if (confirm(`Delete admin role ${role.name}?`)) {
-            await api.deleteAdminRole(role)
+            try {
+                await api.deleteAdminRole(role)
+            } catch (err) {
+                error = await stringifyError(err)
+                return
+            }
             replace('/manage/admin-roles')
         }
     }
@@ -151,6 +175,13 @@
                     <div class="text-muted">admin role</div>
                 </div>
             </div>
+
+            {#if heldBySelf && !disabled}
+                <Alert color="info">
+                    You hold this admin role, so you cannot delete it or take
+                    permissions away from it. Another administrator can.
+                </Alert>
+            {/if}
 
             <FormGroup floating label="Name">
                 <Input bind:value={role.name} {disabled} />
@@ -171,7 +202,8 @@
                                     class="form-check-input"
                                     type="checkbox"
                                     bind:checked={role[key]}
-                                    {disabled}
+                                    disabled={disabled ||
+                                        (heldBySelf && savedGranted.has(key))}
                                     onchange={e => {
                                         const checked = (
                                             e.target as HTMLInputElement
@@ -236,7 +268,7 @@
 
                 <AsyncButton
                     class="ms-2"
-                    {disabled}
+                    disabled={disabled || heldBySelf}
                     color="danger"
                     click={remove}
                 >
