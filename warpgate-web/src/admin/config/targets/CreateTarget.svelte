@@ -205,7 +205,8 @@
                     authorized_keys file.
                 </p>
                 <p class="text-muted">
-                    {created.key.label} ({created.key.kind})
+                    {created.key.label}
+                    ({created.key.kind})
                 </p>
                 <CopyableTextArea
                     label="Public key"
@@ -283,7 +284,8 @@
                                 <option value="">Shared keys</option>
                                 {#each clientKeys as key (key.id)}
                                     <option value={key.id}>
-                                        {key.label} ({key.kind})
+                                        {key.label}
+                                        ({key.kind})
                                     </option>
                                 {/each}
                             </select>
