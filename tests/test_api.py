@@ -123,6 +123,30 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="get_slack_user_links",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.get_slack_user_links_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_slack_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.create_slack_user_link_with_http_info(
+            sdk.NewSlackUserLink(
+                slack_team_id="T0TEST",
+                slack_user_id=f"U{uuid4().hex[:10].upper()}",
+                user_id=r["user_id"],
+            )
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="delete_slack_user_link",
+        permission="admin_roles_manage",
+        call=lambda api, r: api.delete_slack_user_link_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_discord_comments",
         permission="sessions_view",
         call=lambda api, r: api.get_discord_comments_with_http_info(
