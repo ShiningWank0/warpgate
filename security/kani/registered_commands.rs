@@ -42,47 +42,51 @@ fn no_safe_byte_is_special_to_a_shell() {
 ///
 /// The line is exactly `'e1' 'e2'`, and no element contains a quote, a space
 /// or any other byte special to a shell, so a POSIX shell reads the elements
-/// back as its words. (The tests also read the line back with `quoted_words`;
-/// here the layout is checked byte by byte, which keeps the solver fast.)
+/// back as its words. The shape is fixed (two elements of two arbitrary
+/// bytes): symbolic lengths made the solver run past its limit. The tests
+/// read lines of other shapes back with `quoted_words`, and the harness
+/// below covers empty elements.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(4)]
 fn the_command_line_reads_back_as_the_argv() {
     let first: [u8; 2] = kani::any();
     let second: [u8; 2] = kani::any();
-    let first_len: usize = kani::any();
-    let second_len: usize = kani::any();
-    let argc: usize = kani::any();
-    kani::assume(first_len <= 2 && second_len <= 2 && argc >= 1 && argc <= 2);
-    let all: [&[u8]; 2] = [&first[..first_len], &second[..second_len]];
-    let argv = &all[..argc];
+    let argv: [&[u8]; 2] = [&first, &second];
 
-    let result = command_line(argv);
-    kani::cover!(argc == 2 && result.is_some(), "two words");
-    kani::cover!(result.is_none() && first_len > 0, "a refused byte");
+    let result = command_line(&argv);
+    kani::cover!(result.is_some(), "two words");
+    kani::cover!(result.is_none() && is_safe_byte(first[0]), "a refused byte");
     match result {
         Some(line) => {
-            let mut at = 0;
-            for (index, element) in argv.iter().enumerate() {
-                assert!(!element.is_empty());
-                if index > 0 {
-                    assert_eq!(line[at], b' ');
-                    at += 1;
-                }
-                assert_eq!(line[at], b'\'');
-                for (offset, byte) in element.iter().enumerate() {
-                    assert!(is_safe_byte(*byte));
-                    assert!(!is_shell_special(*byte));
-                    assert_eq!(line[at + 1 + offset], *byte);
-                }
-                assert_eq!(line[at + 1 + element.len()], b'\'');
-                at += element.len() + 2;
+            for byte in first.iter().chain(second.iter()) {
+                assert!(is_safe_byte(*byte));
+                assert!(!is_shell_special(*byte));
             }
-            assert_eq!(at, line.len());
+            assert_eq!(line.len(), 9);
+            let expected = [
+                b'\'', first[0], first[1], b'\'', b' ', b'\'', second[0], second[1], b'\'',
+            ];
+            for (index, byte) in expected.iter().enumerate() {
+                assert_eq!(line[index], *byte);
+            }
         }
-        None => assert!(argv
-            .iter()
-            .any(|element| element.is_empty() || element.iter().any(|b| !is_safe_byte(*b)))),
+        None => assert!(first.iter().chain(second.iter()).any(|b| !is_safe_byte(*b))),
     }
+}
+
+/// An empty element would vanish from the shell's words or shift the
+/// others, so no line is built with one
+#[kani::proof]
+#[kani::unwind(4)]
+fn an_empty_element_is_refused() {
+    let byte: u8 = kani::any();
+    let one = [byte];
+    let empty: &[u8] = &[];
+    let argv: [&[u8]; 2] = if kani::any() { [empty, &one] } else { [&one, empty] };
+    assert!(command_line(&argv).is_none());
+    assert!(command_line(&[empty]).is_none());
+    assert!(command_line(&[]).is_none());
+    kani::cover!(is_safe_byte(byte), "the other element is fine");
 }
 
 /// docs/registered-commands.md「宣言した引数はちょうど 1 回ずつ必要です。重複、不足、
