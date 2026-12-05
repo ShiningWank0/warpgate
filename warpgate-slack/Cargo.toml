@@ -1,0 +1,36 @@
+[package]
+name = "warpgate-slack"
+version = "0.31.1"
+description = "Slack integration for Warpgate: ticket requests posted to one channel and decided with buttons, over an outbound Socket Mode connection"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+futures.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+sea-orm.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+warpgate-common = { path = "../warpgate-common" }
+warpgate-core = { path = "../warpgate-core" }
+warpgate-db-entities = { path = "../warpgate-db-entities" }
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
+tokio-rustls.workspace = true
+warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }
+
+[features]
+postgres = ["sea-orm/sqlx-postgres"]
+mysql = ["sea-orm/sqlx-mysql"]
+sqlite = ["sea-orm/sqlx-sqlite"]

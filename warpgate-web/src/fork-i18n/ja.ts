@@ -431,6 +431,16 @@ const ja: Record<string, string> = {
     Unlink: '紐付けを解除',
     'No Discord accounts are linked.':
         '紐付けられた Discord アカウントはありません。',
+    // admin/config/slack/SlackLinks.svelte
+    slack: 'Slack',
+    'You have no permission to manage Slack links.':
+        'Slack の紐付けを管理する権限がありません。',
+    'Slack workspace ID (T…)': 'Slack ワークスペース ID（T…）',
+    'Slack workspace ID': 'Slack ワークスペース ID',
+    'Slack user ID (U…)': 'Slack ユーザー ID（U…）',
+    'Slack user ID': 'Slack ユーザー ID',
+    'No Slack accounts are linked.':
+        '紐付けられた Slack アカウントはありません。',
     // admin/config/ldap/CreateLdapServer.svelte
     'add an LDAP server': 'LDAP サーバーを追加',
     'Discovered Base DNs:': '検出されたベース DN：',

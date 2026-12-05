@@ -39,6 +39,7 @@ mod roles;
 pub mod session_approvals;
 mod sessions_detail;
 pub mod sessions_list;
+mod slack;
 mod ssh_connection_test;
 mod ssh_keys;
 mod sso_credentials;
@@ -102,7 +103,7 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        (secret_backends::Api, gitops::Api, discord::Api),
+        (secret_backends::Api, gitops::Api, discord::Api, slack::Api),
         (appearance_marks::Api, fork_target_keys::Api),
     )
 }

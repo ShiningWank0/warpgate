@@ -1,0 +1,195 @@
+# Slack 連携
+
+Warpgate の中で動く Slack アプリが、チケット申請を Slack の 1 つのチャンネルに投稿します。条件を満たす申請は、Slack のボタンで承認・却下できます。
+
+- **Slack は「見る場所・押す場所」です。** 記録の正本は Warpgate にあり、Slack が消えても申請と判断の記録は Warpgate に残ります。
+- **Warpgate を外部に公開しません。** Slack の Socket Mode を使い、Warpgate から Slack へ外向きの WebSocket を張るだけです。Slack から Warpgate への受信用 URL(Request URL)は作りません。ボタンの押下も、この外向きの接続で受け取ります。[^socket-mode]
+- **外向きの通信先は Slack だけです。** Web API は `https://slack.com/api/` にだけ送ります。WebSocket は、Slack が返した URL が `wss://`、ポート 443、ホスト名が `.slack.com` で終わる場合にだけ接続します。それ以外の URL は拒否してログに残します。
+- **既定では無効です。** 設定ファイルで `slack.enabled: true` にしたときだけ動きます。Slack が落ちていても、トークンが無くても、Warpgate 本体と管理画面での承認には影響しません(問題はログに出て、連携だけが止まります)。
+- 既存の Incoming Webhook による通知(`WARPGATE_TICKET_APPROVAL_SLACK_WEBHOOK`)はそのまま残ります。この連携とは別物です。
+
+## 何が投稿されるか
+
+投稿先は `slack.channels.approvals` の 1 チャンネルだけです。
+
+| 種類 | 内容 |
+| --- | --- |
+| 申請 | 申請者(エージェントには「(agent)」と表示)、ターゲット、時間、理由、申請 ID、管理画面へのリンク。Slack で決定できる申請にだけ「Approve」「Deny」ボタンが付く。付かない申請には「管理画面で決定してください」と理由を添える |
+| 決定 | 申請が決まると(Slack でも管理画面でも)、同じメッセージを `chat.update` で書き換える。結果、決定した人、却下理由を載せ、ボタンは外す[^chat-update] |
+
+- 有効にした時点より前の申請は投稿しません。
+- 申請 1 件につき 1 回だけ投稿します。再起動しても、複数ノードでも重複しません。
+- チケットの秘密値は Slack に送りません。
+- 警報や報告の投稿は、この版にはありません。
+
+エージェントや利用者が書いた文字列(理由、ユーザー名、ターゲット名)は、次のように扱います。
+
+- 書式を解釈しない `plain_text` の欄にだけ入れる
+- `&` `<` `>` はエスケープし、`@` と `://` は見えない文字で分断する(メンションやリンクにならない)[^formatting]
+- 改行や見えない制御文字は取り除き、長さの上限で切る
+- 通知に出る代替テキスト(`text`)には、Warpgate が決めた文言と申請 ID だけを入れる
+- リンクのプレビュー(unfurl)は出さない[^post-message]
+
+## ボタンの押下を受け付ける条件(既定はすべて不可)
+
+押された時点で、次の **すべて** を満たす場合だけ決定します。どれか 1 つでも欠ければ断ります。
+
+1. Slack からの `block_actions` で、Warpgate のボタン 1 つだけを押したものである。アプリ ID(`api_app_id`)が、接続時に Slack が伝えたこのアプリの ID と一致する[^block-actions][^socket-mode]
+2. ワークスペース(`team.id`)が `slack.team_id` と一致する
+3. チャンネル(`container.channel_id`)が `slack.channels.approvals` と一致する
+4. メッセージ(`container.message_ts`)が、Warpgate がその申請のために投稿したメッセージそのものである
+5. 押した人の Slack アカウント(ワークスペース ID とユーザー ID の組)を、管理者が Warpgate のユーザーに紐づけている(本人の自己申告では紐づけられない)
+6. Discord と同じ判定 `check_chat_decision` を通る。つまり、次のすべてを満たす
+   - ターゲットが `slack.chat_approval.targets` に載っている
+   - 一時的な申請である(恒久アクセスは不可)
+   - ロール保持者限定のターゲットではない
+   - 申請時間が `slack.chat_approval.max_duration` 以内(既定 1 時間、最大 7 日)
+   - 申請がまだ決まっていない
+   - 紐づけ先のユーザーが申請を決定する権限(管理ロールの「Ticket requests manage」)を持っている
+   - そのユーザーが申請者本人ではない
+
+この判定は I/O のない関数 `warpgate_common::chat_approval_policy::check_chat_decision` にまとめてあり、Kani がすべての入力について性質を確認しています(`security/kani/chat_approval.rs`)。Slack 連携はこの関数をそのまま使います。
+
+決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。
+
+断った押下は、押した人にだけ見えるメッセージ(`chat.postEphemeral`)で短く理由を返します。[^ephemeral] ただし、別のワークスペースからの押下には返事をしません(このアプリのトークンでは届かないため)。
+
+**Slack で文字を打って承認・却下する手段はありません。** アプリはメッセージを読む権限を持たず、スレッドの内容も記録しません。押下への返事に `response_url`(`hooks.slack.com`)は使いません。
+
+監査ログには次のものが残ります。
+
+- `TicketApprovalDecided1`: 決定した Warpgate ユーザー
+- `SlackTicketDecision1`: 押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
+- `SlackTicketDecisionRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`unlinked`、`own_request` など)
+
+## 1. Slack アプリを作る
+
+1. <https://api.slack.com/apps> で「Create New App」を押し、名前と、使うワークスペースを選んで作成します。[^app-settings]
+2. 「OAuth & Permissions」の「Bot Token Scopes」に **`chat:write` だけ** を追加します。[^app-settings][^chat-write] メッセージを読むスコープ(`channels:history` など)や `chat:write.public` は付けません。
+3. 「Socket Mode」を開き、「Enable Socket Mode」をオンにします。オンにすると、イベントとボタンの押下は WebSocket だけで届き、Request URL は不要になります(入力もできません)。[^socket-mode]
+4. 途中で App-Level Token の作成を求められます(「Basic Information」の「App-Level Tokens」からも作れます)。スコープは **`connections:write`** だけを付けます。`xapp-` で始まるトークンが発行されます。[^socket-mode][^connections-write][^tokens]
+5. 「Interactivity & Shortcuts」をオンにします。Socket Mode を使う場合、Request URL は要りません。(Slack の文書は、Socket Mode のときにこの切り替えが必要かどうかを明記していません。オンにしておいてください。)
+6. 「OAuth & Permissions」の「Install to Workspace」でワークスペースにインストールします。同じ画面に `xoxb-` で始まる bot のトークンが表示されます。[^app-settings][^tokens] スコープを変えたら、インストールし直します。
+
+## 2. チャンネルを用意する
+
+1. 承認用のチャンネルを 1 つ作ります。決定してよい人だけが入れる非公開チャンネルにするのが安全です。
+2. そのチャンネルで `/invite @<アプリ名>` を実行し、アプリを招待します。`chat:write` だけのアプリは、招待されたチャンネルにしか投稿できません。[^app-settings][^post-message]
+3. ID を控えます。
+   - チャンネル ID(`C…` または `G…`)と ワークスペース ID(`T…`): ブラウザで Slack を開いたときの URL `https://app.slack.com/client/<ワークスペース ID>/<チャンネル ID>` に出ます。[^formatting]
+   - 人のユーザー ID(`U…`): プロフィールの「…」メニューから「メンバー ID をコピー」で取れます。[^formatting]
+
+## 3. トークンを置く
+
+トークンは設定ファイルにもリポジトリにも書きません。次のどちらかで渡します。
+
+- **環境変数**
+  - `WARPGATE_SLACK_BOT_TOKEN`: bot のトークン(`xoxb-…`)
+  - `WARPGATE_SLACK_APP_TOKEN`: App-Level Token(`xapp-…`)
+  - systemd なら、権限 `0600` の `EnvironmentFile` に書くか、`LoadCredential` を使います。
+- **秘密値のバックエンド**(Vault / OpenBao)
+  - `slack.bot_token` / `slack.app_token` に `secret://<backend>/<mount>/<path>#<field>` 形式の参照を書きます。
+  - 参照以外(トークンそのもの)を書くと、連携は起動しません。
+
+トークンはログにも、Slack に送る本文にも、管理 API の応答にも出しません。Web API には `Authorization` ヘッダーでだけ送ります。
+
+## 4. 設定する
+
+```yaml
+external_host: gateway.example.net   # リンクの基点(または slack.admin_url)
+slack:
+  enabled: true
+  # bot_token: "secret://vault/kv/warpgate/slack#bot"   # 環境変数を使うなら書かない
+  # app_token: "secret://vault/kv/warpgate/slack#app"
+  team_id: T0123ABCD                 # ワークスペース ID
+  channels:
+    approvals: C0123ABCD             # 承認用チャンネルの ID(1 つだけ)
+  chat_approval:
+    targets: ["db-replica-readonly"] # Slack で決定してよいターゲット。空なら Slack では決定できない
+    max_duration: 1h
+  # proxy: http://127.0.0.1:3128     # 下の「プロキシ経由で動かす」を参照
+```
+
+- `slack.admin_url` を書かなければ、`https://<external_host>/@warpgate/admin` をリンクの基点に使います。
+- `team_id`、`channels.approvals`、`chat_approval` の変更は、Warpgate が設定ファイルを読み直した時点から、再起動なしで効きます。ボタンの判定は押された時点の設定で行います。
+- トークンと `proxy` は起動時にだけ読みます。変えたら再起動してください。
+- `chat_approval` は `discord.chat_approval` とは別に設定します。
+- この設定は、管理画面ではなく設定ファイルにあります。管理画面のセッションが乗っ取られても、Slack で決定できる範囲を広げられないようにするためです。
+
+## 5. Slack アカウントを紐づける
+
+管理画面の「Manage」→「Slack」で、ワークスペース ID、Slack のユーザー ID、Warpgate のユーザーを紐づけます。
+
+- 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
+- 同じユーザー ID でも、ワークスペースが違えば別のアカウントとして扱います。
+- エージェントは紐づけられません。
+- 紐づけと解除は、監査ログに `SlackUserLinked1` / `SlackUserUnlinked1` として残ります。
+
+## 6. プロキシ経由で動かす
+
+Warpgate を動かすマシンから直接インターネットに出られないようにし、通信先を絞った HTTP プロキシだけを通す構成にできます。
+
+```yaml
+slack:
+  proxy: http://127.0.0.1:3128
+```
+
+- `proxy` を書くと、Web API も WebSocket も、**すべて** このプロキシに `CONNECT` で接続を頼みます。プロキシが断ったり止まっていたりしても、直接の接続には切り替えません(失敗としてログに出し、間を空けて再試行します)。
+- 書かなければ直接接続します。`HTTPS_PROXY` などの環境変数は、どちらの場合も使いません。
+- 書けるのは `http://ホスト:ポート` だけです(認証情報、パス、`https://`、`socks5://` は不可)。
+
+プロキシで許可する必要がある接続先は次のとおりです。すべてポート 443 です。
+
+| 接続先 | 用途 |
+| --- | --- |
+| `slack.com` | Web API(`apps.connections.open`、`chat.postMessage`、`chat.update`、`chat.postEphemeral`) |
+| `wss.slack.com` と `wss-*.slack.com`(例: `wss-primary.slack.com`) | Socket Mode の WebSocket |
+
+正規表現で書くなら、許可するホスト名は次の 2 つです。
+
+```text
+^slack\.com$
+^wss(-[a-z0-9-]+)?\.slack\.com$
+```
+
+WebSocket の URL は固定ではなく、接続のたびに `apps.connections.open` で受け取ります。[^socket-mode][^connections-open] 文書の例には `wss.slack.com`、`wss-primary.slack.com`、`wss-111.slack.com` などがありますが、Slack はホスト名の決まった形を約束していません。プロキシのログに拒否されたホスト名が出たら、それが一覧を広げる合図です(Warpgate 側は `.slack.com` 配下以外には繋ぎません)。
+
+## 動作の詳細
+
+- **接続**
+  - `apps.connections.open` に App-Level Token を `Authorization` ヘッダーで送り、WebSocket の URL を受け取ります。トークンを POST の本文に入れると Slack はエラーを返します。[^connections-open]
+  - 受け取った URL を確かめ(`wss://`、ポート 443、`.slack.com` 配下)、接続します。URL には一時的なチケットが含まれるため、ログには出しません。
+  - 接続直後に Slack が送る `hello` から、このアプリの ID を受け取ります。[^socket-mode]
+  - Slack からの各メッセージ(envelope)には、処理より先に `envelope_id` だけを返して受領を伝えます。[^socket-mode] Slack の文書は、ボタンの押下などへの応答を 3 秒以内に求めています。[^ack]
+  - Slack は数時間ごとに接続を更新し、その前に `disconnect` を送ります。受け取ったらすぐ新しい URL を取り直して接続します。`link_disabled`(Socket Mode がオフにされた)のときは、5 分おきに試します。[^socket-mode]
+  - 30 秒ごとに WebSocket の ping を送り、2 分間なにも届かなければ接続を捨てて繋ぎ直します。失敗が続くときは、最大 60 秒まで間隔を広げます。
+  - 接続が切れている間に押されたボタンは届かないことがあります。[^socket-mode] 押した人には Slack 側でエラーが出るので、押し直してもらいます。管理画面での決定はいつでもできます。
+- **投稿**
+  - Warpgate の申請の表を数秒ごとに走査し、新しい申請を投稿します。Slack で決定されたときは、すぐにメッセージを更新します。
+  - 投稿に失敗したら間隔を空けて再試行し、20 回で諦めます。Slack の速度制限(HTTP 429)には、`Retry-After` の秒数だけ待って従います。[^rate-limits]
+- **複数ノード**
+  - 投稿は取り合いになっても 1 回だけです。
+  - Socket Mode の接続はノードごとに張られ、Slack はどの接続に届けるかを決めません。[^socket-mode] どのノードで受けても同じ判定をしますが、`slack.enabled` は 1 ノードだけで有効にするのが分かりやすいです。
+
+## 限界
+
+- **通信先を Slack に絞っても、1 つのワークスペースに絞ったことにはなりません。** プロキシの許可は `slack.com` 単位なので、同じ通信路で別のワークスペースのトークンも使えます。ワークスペースの限定は、Warpgate の判定(`team_id`)と、トークンの管理で行います。
+- **Slack 側のアカウント管理には依存します。** 紐づけた Slack アカウントが乗っ取られれば、その人の権限で(上の条件の範囲内で)決定されます。Slack のワークスペースで 2 要素認証を必須にし、承認チャンネルの参加者を絞ってください。対象を `chat_approval.targets` と `max_duration` で狭く保つのが基本の防御です。
+- Slack の文書は、Socket Mode の受領期限や ping/pong の扱いを明記していません。上の動作は、文書と Slack 公式 SDK の記述から決めたものです。
+- 本物の Slack に対する動作は、自動テストでは確かめていません。テストは Slack を模したサーバー(Web API、Socket Mode、CONNECT プロキシ)で行っています。
+
+## 出典(Slack 公式文書、2026-12-05 に確認)
+
+[^socket-mode]: Socket Mode の有効化、App-Level Token、`apps.connections.open`、URL が固定でないこと、`hello`、envelope と `envelope_id` での受領、`disconnect`(`warning` / `refresh_requested` / `link_disabled`)、数時間ごとの更新、最大 10 接続とどの接続に届くかが決まらないこと、Socket Mode をオンにするまでイベントを失いうること、Request URL が不要になること。<https://docs.slack.dev/apis/events-api/using-socket-mode>
+[^connections-open]: `apps.connections.open`: App-Level Token を `Authorization` ヘッダーで送る(POST の引数にするとエラー)、応答の `url`。<https://docs.slack.dev/reference/methods/apps.connections.open>
+[^connections-write]: `connections:write`: App-Level Token 用で、`apps.connections.open` を呼べるようにするスコープ。<https://docs.slack.dev/reference/scopes/connections.write>
+[^tokens]: bot のトークンは `xoxb-`、App-Level Token は `xapp-` で始まる。<https://docs.slack.dev/authentication/tokens>
+[^chat-write]: `chat:write` で `chat.postMessage`、`chat.update`、`chat.postEphemeral` を使える。<https://docs.slack.dev/reference/scopes/chat.write>
+[^post-message]: `chat.postMessage`: 新しいアプリは最初からすべての公開チャンネルに投稿できるわけではない(`chat:write.public` が要る)、`unfurl_links` / `unfurl_media`、応答の `ts`。<https://docs.slack.dev/reference/methods/chat.postMessage>
+[^chat-update]: `chat.update`: `channel` と `ts` でアプリ自身のメッセージを更新する。`blocks` を渡すと置き換わる。<https://docs.slack.dev/reference/methods/chat.update>
+[^ephemeral]: `chat.postEphemeral`: 指定した人にだけ見えるメッセージ。その人がチャンネルにいる必要がある。<https://docs.slack.dev/reference/methods/chat.postEphemeral>
+[^block-actions]: `block_actions` の内容(`team.id`、`user.id`、`api_app_id`、`container.channel_id`、`container.message_ts`、`actions[]`)。<https://docs.slack.dev/reference/interaction-payloads/block_actions-payload>
+[^ack]: 押下などを受け取ったら 3 秒以内に受領を返す(HTTP の場合の記述)。<https://docs.slack.dev/interactivity/handling-user-interaction>
+[^formatting]: `&` `<` `>` のエスケープ、メンションの書き方、メンバー ID のコピー、チャンネル URL の形。<https://docs.slack.dev/messaging/formatting-message-text>
+[^app-settings]: アプリの作成、Bot Token Scopes への追加、Install to Workspace、トークンの表示場所、`/invite` でアプリをチャンネルに招待する、アプリは既定では公開チャンネルに投稿できない。<https://docs.slack.dev/app-management/quickstart-app-settings>
+[^rate-limits]: 速度制限、HTTP 429 と `Retry-After`、`chat.postMessage` はおおむねチャンネルごとに毎秒 1 件。<https://docs.slack.dev/apis/web-api/rate-limits>

@@ -245,6 +245,11 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         let services = services.clone();
         async move { warpgate_discord::spawn(&services).await }
     });
+    // The same for Slack
+    tokio::spawn({
+        let services = services.clone();
+        async move { warpgate_slack::spawn(&services).await }
+    });
 
     tokio::spawn({
         let services = services.clone();

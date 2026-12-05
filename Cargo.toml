@@ -14,6 +14,7 @@ members = [
     "warpgate-core",
     "warpgate-desktop-auth",
     "warpgate-discord",
+    "warpgate-slack",
     "warpgate-gitops",
     "warpgate-resources",
     "warpgate-db-migrations",

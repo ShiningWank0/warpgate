@@ -6221,6 +6221,121 @@
         "operationId": "get_discord_comments"
       }
     },
+    "/slack/user-links": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SlackUserLinkView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_slack_user_links"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSlackUserLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackUserLinkView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_slack_user_link"
+      }
+    },
+    "/slack/user-links/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_slack_user_link"
+      }
+    },
     "/appearance-marks": {
       "get": {
         "responses": {
@@ -8832,6 +8947,29 @@
           }
         }
       },
+      "NewSlackUserLink": {
+        "type": "object",
+        "title": "NewSlackUserLink",
+        "required": [
+          "slack_team_id",
+          "slack_user_id",
+          "user_id"
+        ],
+        "properties": {
+          "slack_team_id": {
+            "type": "string",
+            "description": "The Slack workspace (team) ID, such as `T0123ABCD`."
+          },
+          "slack_user_id": {
+            "type": "string",
+            "description": "The person's Slack member ID in that workspace, such as `U0123ABCD`."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "NewSsoCredential": {
         "type": "object",
         "title": "NewSsoCredential",
@@ -10645,6 +10783,41 @@
           },
           "status": {
             "$ref": "#/components/schemas/ApprovalRequestStatus"
+          }
+        }
+      },
+      "SlackUserLinkView": {
+        "type": "object",
+        "title": "SlackUserLinkView",
+        "required": [
+          "id",
+          "slack_team_id",
+          "slack_user_id",
+          "user_id",
+          "username",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slack_team_id": {
+            "type": "string"
+          },
+          "slack_user_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

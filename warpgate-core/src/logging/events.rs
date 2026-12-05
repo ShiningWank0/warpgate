@@ -448,6 +448,38 @@ pub enum AuditEvent {
         username: String,
         actor_user_id: Option<UserId>,
     },
+    /// A ticket request was approved or denied with a Slack button. The
+    /// regular `TicketApprovalDecided1` names the same Warpgate user.
+    SlackTicketDecision {
+        request_id: Uuid,
+        approved: bool,
+        slack_team_id: String,
+        slack_user_id: String,
+        user_id: UserId,
+    },
+    /// A Slack button press was refused; `reason` says why. Fields that did
+    /// not arrive in a valid form are empty.
+    SlackTicketDecisionRefused {
+        request_id: Option<Uuid>,
+        slack_team_id: Option<String>,
+        slack_user_id: Option<String>,
+        user_id: Option<UserId>,
+        reason: String,
+    },
+    SlackUserLinked {
+        slack_team_id: String,
+        slack_user_id: String,
+        user_id: UserId,
+        username: String,
+        actor_user_id: Option<UserId>,
+    },
+    SlackUserUnlinked {
+        slack_team_id: String,
+        slack_user_id: String,
+        user_id: UserId,
+        username: String,
+        actor_user_id: Option<UserId>,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1440,6 +1472,89 @@ impl AuditEvent {
                     actor_user_id = actor_user_id.map(|id| id.to_string()),
                     related_users = %format_related_ids(&related),
                     "Unlinked a Discord account from a user"
+                );
+            }
+            Self::SlackTicketDecision {
+                request_id,
+                approved,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SlackTicketDecision1",
+                    request_id = %request_id,
+                    approved = *approved,
+                    via = "slack",
+                    slack_team_id = %slack_team_id,
+                    slack_user_id = %slack_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Ticket request decided from Slack"
+                );
+            }
+            Self::SlackTicketDecisionRefused {
+                request_id,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "SlackTicketDecisionRefused1",
+                    request_id = request_id.map(|id| id.to_string()),
+                    via = "slack",
+                    slack_team_id = slack_team_id.as_deref(),
+                    slack_user_id = slack_user_id.as_deref(),
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Slack button press refused"
+                );
+            }
+            Self::SlackUserLinked {
+                slack_team_id,
+                slack_user_id,
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                let related: Vec<UserId> =
+                    std::iter::once(*user_id).chain(*actor_user_id).collect();
+                info!(
+                    target: "audit",
+                    _type = "SlackUserLinked1",
+                    slack_team_id = %slack_team_id,
+                    slack_user_id = %slack_user_id,
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    "Linked a Slack account to a user"
+                );
+            }
+            Self::SlackUserUnlinked {
+                slack_team_id,
+                slack_user_id,
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                let related: Vec<UserId> =
+                    std::iter::once(*user_id).chain(*actor_user_id).collect();
+                info!(
+                    target: "audit",
+                    _type = "SlackUserUnlinked1",
+                    slack_team_id = %slack_team_id,
+                    slack_user_id = %slack_user_id,
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    "Unlinked a Slack account from a user"
                 );
             }
         }
