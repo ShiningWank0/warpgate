@@ -42,6 +42,26 @@ def _ssh_target_at(name, port, key_id=None, key_location=None):
     return request
 
 
+def _trust_host_key(api, target_id, port):
+    """Trusts the host key the target's sshd presents, as an admin does on
+    the target's page"""
+    key = api.check_ssh_host_key(sdk.CheckSshHostKeyRequest(target_id=target_id))
+    known = api.get_ssh_known_hosts()
+    if any(
+        h.host == "localhost" and h.port == port and h.key_base64 == key.remote_key_base64
+        for h in known
+    ):
+        return
+    api.add_ssh_known_host(
+        sdk.AddSshKnownHostRequest(
+            host="localhost",
+            port=port,
+            key_type=key.remote_key_type,
+            key_base64=key.remote_key_base64,
+        )
+    )
+
+
 class Test:
     def test_needs_both_target_and_key_permissions(
         self, shared_wg: WarpgateProcess, admin_client: sdk.DefaultApi
@@ -204,11 +224,17 @@ class Test:
         # Stored and returned as given: a note, never interpreted
         assert stored.options.actual_instance.auth.actual_instance.key_location == location
 
-        with pytest.raises(sdk.ApiException) as e:
-            admin_client.create_target(
-                _ssh_target_at(f"t-{uuid4()}", 22, key_location="x" * 513)
-            )
-        assert e.value.status == 400
+        # Sent as raw JSON: the SDK refuses the long value before sending it,
+        # and the limit to test is the server's
+        body = _ssh_target_at(f"t-{uuid4()}", 22, key_location="x").to_dict()
+        body["options"]["auth"]["key_location"] = "x" * 513
+        response = requests.post(
+            f"https://localhost:{shared_wg.http_port}/@warpgate/admin/api/targets",
+            json=body,
+            headers={"X-Warpgate-Token": "token-value"},
+            verify=False,
+        )
+        assert response.status_code == 400
 
     def test_users_without_an_admin_role_never_see_the_key_location(
         self, shared_wg: WarpgateProcess, admin_client: sdk.DefaultApi
@@ -266,10 +292,16 @@ class Test:
                     target.id,
                     _ssh_target_at(name, port, old.id, "/root/.ssh/authorized_keys"),
                 )
+                _trust_host_key(admin_client, target.id, port)
             return admin_client.test_ssh_client_key(
                 sdk.TestSSHClientKeyRequest(target_id=target.id, key_id=key.id)
             )
 
+        # Until the host key is trusted, no key is tried
+        untrusted = test(old)
+        assert untrusted.accepted is False
+        assert "not trusted" in untrusted.reason
+        _trust_host_key(admin_client, target.id, old_only)
         assert test(old).accepted is True
 
         new = admin_client.create_target_ssh_replacement_key(target.id)
