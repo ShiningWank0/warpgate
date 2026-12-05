@@ -133,6 +133,8 @@ mod mfork00008_slack;
 mod mfork00009_chat_integration_settings;
 mod mfork00010_slack_outbox;
 mod mfork00011_ticket_request_denied_via;
+mod mfork00013_role_command_permission;
+mod mfork00014_registered_commands;
 mod mfork00017_role_requests;
 mod mfork00018_requestable_roles;
 
@@ -265,6 +267,8 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00009_chat_integration_settings::Migration),
             Box::new(mfork00010_slack_outbox::Migration),
             Box::new(mfork00011_ticket_request_denied_via::Migration),
+            Box::new(mfork00013_role_command_permission::Migration),
+            Box::new(mfork00014_registered_commands::Migration),
             Box::new(mfork00017_role_requests::Migration),
             Box::new(mfork00018_requestable_roles::Migration),
         ]
@@ -508,11 +512,13 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 6] = [
+    const FORK_AFTER_V0311: [&str; 8] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
         "mfork00011_ticket_request_denied_via",
+        "mfork00013_role_command_permission",
+        "mfork00014_registered_commands",
         "mfork00017_role_requests",
         "mfork00018_requestable_roles",
     ];
@@ -576,6 +582,92 @@ mod tests {
         assert_eq!(
             Migrator::get_applied_migrations(&db).await.unwrap().len(),
             Migrator::migrations().len()
+        );
+    }
+
+    /// Roles that exist when command permissions arrive keep today's
+    /// behaviour (any command, secrets masked); a role added later starts
+    /// with no commands.
+    #[tokio::test]
+    async fn existing_roles_keep_any_command() {
+        use sea_orm::{ConnectionTrait, Statement};
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("roles.sqlite3"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+        let tx = db.begin().await.unwrap();
+        ForkV0311::up(&tx, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let insert = |id: &str, name: &str| {
+            Statement::from_string(
+                db.get_database_backend(),
+                format!(
+                    "INSERT INTO roles (id, name, description, is_default) \
+                     VALUES (X'{id}', '{name}', '', false)"
+                ),
+            )
+        };
+        db.execute_raw(insert("00000000000000000000000000000001", "before"))
+            .await
+            .unwrap();
+        // A role on a target that had named operations gets no commands
+        db.execute_raw(insert("00000000000000000000000000000003", "operations"))
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO targets (id, name, kind, options) VALUES \
+             (X'0000000000000000000000000000000a', 'ops', 'Ssh', \
+             '{\"ssh\": {\"host\": \"h\", \"named_operations\": {\"catalog\": \"\"}}}'); \
+             INSERT INTO target_roles (target_id, role_id) VALUES \
+             (X'0000000000000000000000000000000a', X'00000000000000000000000000000003')",
+        )
+        .await
+        .unwrap();
+        migrate_database(&db).await.unwrap();
+        let options = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT options FROM targets WHERE name = 'ops'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<serde_json::Value>("", "options")
+            .unwrap();
+        assert_eq!(options, serde_json::json!({"ssh": {"host": "h"}}));
+        db.execute_raw(insert("00000000000000000000000000000002", "after"))
+            .await
+            .unwrap();
+        let rows = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT name, any_command, secrets_unmasked FROM roles \
+                 WHERE name IN ('before', 'after', 'operations') ORDER BY name",
+            ))
+            .await
+            .unwrap();
+        let read = |row: &sea_orm::QueryResult| {
+            (
+                row.try_get::<String>("", "name").unwrap(),
+                row.try_get::<bool>("", "any_command").unwrap(),
+                row.try_get::<bool>("", "secrets_unmasked").unwrap(),
+            )
+        };
+        assert_eq!(
+            rows.iter().map(read).collect::<Vec<_>>(),
+            [
+                ("after".to_owned(), false, false),
+                ("before".to_owned(), true, false),
+                ("operations".to_owned(), false, false),
+            ]
         );
     }
 

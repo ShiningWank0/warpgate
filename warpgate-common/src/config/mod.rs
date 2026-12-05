@@ -258,6 +258,11 @@ pub struct Role {
     pub description: String,
     pub is_default: bool,
     pub provider: Option<ProviderId>,
+    /// Any command may run on the role's targets; otherwise only the
+    /// registered commands assigned to the role
+    pub any_command: bool,
+    /// Secrets in the output of the role's sessions are not masked
+    pub secrets_unmasked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Object)]

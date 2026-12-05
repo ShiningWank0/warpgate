@@ -44,6 +44,16 @@ def assert_401():
     assert e.value.status == 401
 
 
+def _registered_command_data() -> sdk.RegisteredCommandData:
+    return sdk.RegisteredCommandData(
+        name=f"cmd-{uuid4().hex[:12]}",
+        description="",
+        program="/usr/bin/uptime",
+        args="",
+        params="",
+    )
+
+
 def _ssh_target_request(name: str) -> sdk.TargetDataRequest:
     return sdk.TargetDataRequest(
         name=name,
@@ -291,6 +301,48 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="release_role",
         permission="config_edit",
         call=lambda api, r: api.release_role_with_http_info(r["role_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_registered_commands",
+        permission=None,
+        call=lambda api, r: api.get_registered_commands_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_registered_command",
+        permission="access_roles_edit",
+        call=lambda api, r: api.create_registered_command_with_http_info(
+            _registered_command_data(),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_registered_command",
+        permission="access_roles_edit",
+        call=lambda api, r: api.update_registered_command_with_http_info(
+            r["command_id"],
+            _registered_command_data(),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_role_commands",
+        permission=None,
+        call=lambda api, r: api.get_role_commands_with_http_info(r["role_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_role_commands",
+        permission="access_roles_edit",
+        call=lambda api, r: api.update_role_commands_with_http_info(
+            r["role_id"],
+            sdk.RoleCommandsView(
+                any_command=False,
+                secrets_unmasked=False,
+                command_ids=[r["command_id"]],
+            ),
+        ),
         expected_statuses={200},
     ),
     AdminApiTestCase(
@@ -1190,6 +1242,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="delete_registered_command",
+        permission="access_roles_edit",
+        call=lambda api, r: api.delete_registered_command_with_http_info(
+            r["command_id"]
+        ),
+        expected_statuses={204},
+    ),
+    AdminApiTestCase(
         id="delete_role",
         permission="access_roles_delete",
         call=lambda api, r: api.delete_role_with_http_info(r["role_id"]),
@@ -1416,6 +1476,9 @@ def api_test_resources(
     resources: Dict[str, object] = {}
     resources["role_id"] = ac.create_role(
         sdk.RoleDataRequest(name=f"role-{uuid4()}")
+    ).id
+    resources["command_id"] = ac.create_registered_command(
+        _registered_command_data()
     ).id
     resources["admin_role_id"] = _create_admin_role(
         ac,

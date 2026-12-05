@@ -320,12 +320,17 @@ pub async fn request_subject(
 /// Whether the request asks for heavy access: a role that allows any
 /// command, or shows secrets unmasked. Requests for a target, and for a
 /// role that is gone, are not heavy.
-pub async fn request_weight(
-    _db: &impl ConnectionTrait,
-    _subject: &RequestSubject,
-) -> Result<RequestWeight, sea_orm::DbErr> {
-    // TODO(S1): read the role's command and masking settings
-    Ok(RequestWeight::default())
+pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
+    match subject {
+        RequestSubject::Role(role) => RequestWeight {
+            any_command: role.any_command,
+            secrets_unmasked: role.secrets_unmasked,
+        },
+        RequestSubject::Target(_) | RequestSubject::Gone => RequestWeight {
+            any_command: false,
+            secrets_unmasked: false,
+        },
+    }
 }
 
 /// Approves a pending request for a role and grants the role until the

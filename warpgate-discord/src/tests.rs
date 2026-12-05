@@ -265,6 +265,16 @@ async fn link(db: &DatabaseConnection, discord: &str, user_id: UserId) {
 
 /// A requestable role `name`, with ticket requests switched on
 async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
+    heavy_target(db, name, false, false).await
+}
+
+/// A requestable role that may allow any command or show secrets unmasked
+async fn heavy_target(
+    db: &DatabaseConnection,
+    name: &str,
+    any_command: bool,
+    secrets_unmasked: bool,
+) -> RoleId {
     let id = RoleId(Uuid::new_v4());
     Role::ActiveModel {
         id: Set(id),
@@ -272,6 +282,8 @@ async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
         description: Set(String::new()),
         is_default: Set(false),
         provider: Set(None),
+        any_command: Set(any_command),
+        secrets_unmasked: Set(secrets_unmasked),
     }
     .insert(db)
     .await
@@ -1527,4 +1539,55 @@ fn approvals_are_required_and_switched_on_kinds_need_a_channel() {
     config.posts.alerts = None;
     let s = Settings::from_config(&config, None).unwrap();
     assert_eq!(s.alerts_channel.as_deref(), Some("200"));
+}
+
+/// A request for a role that allows any command or shows secrets unmasked
+/// says so on the post's first line, in the configured language.
+#[tokio::test]
+async fn a_heavy_request_says_so_first() {
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let plain = target(&db, "db-replica").await;
+    let any = heavy_target(&db, "root", true, false).await;
+    let both = heavy_target(&db, "break-glass", true, true).await;
+    let plain_request = request(&db, agent, plain, 600, false).await;
+    let any_request = request(&db, agent, any, 600, false).await;
+    let both_request = request(&db, agent, both, 600, false).await;
+    let rest = Url::parse("http://127.0.0.1:9/").unwrap();
+
+    let first_line = |bot: Arc<Bot>, id: Uuid| async move {
+        let s = bot.settings().await.unwrap();
+        let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        post.body["content"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let bot = bot_with(&db, rest.clone(), discord_config());
+    assert!(
+        first_line(bot.clone(), plain_request)
+            .await
+            .starts_with("**Access request**")
+    );
+    assert_eq!(
+        first_line(bot.clone(), any_request).await,
+        "**⚠️ Heavy request: any command**"
+    );
+    assert_eq!(
+        first_line(bot, both_request).await,
+        "**⚠️ Heavy request: any command, secrets not masked**"
+    );
+    let mut ja = discord_config();
+    ja.language = ChatLanguage::Ja;
+    let bot = bot_with(&db, rest, ja);
+    assert_eq!(
+        first_line(bot, both_request).await,
+        "**⚠️ 重い申請：任意のコマンド・シークレットのマスクなし**"
+    );
 }

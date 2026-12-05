@@ -166,7 +166,7 @@ pub async fn compose(
         .one(&bot.db)
         .await?;
     let subject = request_subject(&bot.db, &request).await?;
-    let weight = request_weight(&bot.db, &subject).await?;
+    let weight = request_weight(&subject);
     // The language in force now: a message updated after a reload is
     // written in the new language
     let l = s.language;

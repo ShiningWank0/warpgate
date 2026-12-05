@@ -772,6 +772,8 @@ mod tests {
                 description: sea_orm::Set(String::new()),
                 is_default: sea_orm::Set(false),
                 provider: sea_orm::Set(None),
+                any_command: sea_orm::Set(true),
+                secrets_unmasked: sea_orm::Set(false),
             },
             &db,
         )

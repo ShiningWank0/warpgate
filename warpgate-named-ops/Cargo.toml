@@ -5,9 +5,5 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# No dependencies on purpose: the dispatcher runs on every target and links
-# statically without effort.
-
-[[bin]]
-name = "warpgate-dispatcher"
-path = "src/bin/warpgate-dispatcher.rs"
+# No dependencies on purpose: the decision code is loaded as is by the Kani
+# proofs.

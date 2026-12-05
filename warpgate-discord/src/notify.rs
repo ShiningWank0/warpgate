@@ -369,7 +369,7 @@ async fn names(
         .one(&bot.db)
         .await?;
     let subject = request_subject(&bot.db, request).await?;
-    let weight = request_weight(&bot.db, &subject).await?;
+    let weight = request_weight(&subject);
     let (line, name) = match &subject {
         RequestSubject::Role(role) => {
             let name = inline(&role.name, 100);

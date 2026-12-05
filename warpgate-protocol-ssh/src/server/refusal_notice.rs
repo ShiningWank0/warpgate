@@ -7,13 +7,13 @@
 //! why the request is not failed instead):
 //!
 //! ```text
-//! warpgate: refused: operation_not_available: No such operation is available to you on this target.
+//! warpgate: refused: command_not_available: No such command is available to you on this target.
 //! ```
 //!
 //! Every notice is a fixed string. Nothing from the client's request, the
 //! target or the configuration goes into it, and the codes do not tell apart
-//! what the client is not entitled to know (an operation that does not exist
-//! and one that is not granted give the same code). The audit events keep
+//! what the client is not entitled to know (a command that does not exist
+//! and one the user's roles do not assign give the same code). The audit events keep
 //! their own, finer reasons.
 
 use warpgate_named_ops::Refusal;
@@ -42,18 +42,30 @@ pub const CHANNEL_NOT_ALLOWED: RefusalNotice = RefusalNotice {
     sentence: "This target's channel policy does not allow this kind of request.",
 };
 
-/// Named operations cannot run on this target at all: its channel policy
-/// allows more than exec, its catalog does not load, or the gateway could not
-/// tie the request to a channel. The cases are not told apart: they are the
-/// target's settings, and the agent can do nothing about any of them
-pub const OPERATIONS_UNAVAILABLE: RefusalNotice = RefusalNotice {
-    code: "operations_unavailable",
-    sentence: "Named operations cannot run on this target as it is set up; an administrator must fix it.",
+/// The user's roles for the target allow only registered commands, and this
+/// is a shell, terminal, subsystem or forwarding request
+pub const COMMANDS_ONLY: RefusalNotice = RefusalNotice {
+    code: "registered_commands_only",
+    sentence: "Only registered commands can run on this target for you.",
+};
+
+/// The user no longer holds a role that includes the target (it was revoked
+/// or it expired after the session started)
+pub const NO_ACCESS: RefusalNotice = RefusalNotice {
+    code: "no_access",
+    sentence: "You no longer have access to this target.",
+};
+
+/// The gateway could not look up the user's access (a database error), or
+/// could not tie the request to a channel
+pub const CHECK_FAILED: RefusalNotice = RefusalNotice {
+    code: "check_failed",
+    sentence: "The gateway could not check this request; try again later.",
 };
 
 pub const MALFORMED_REQUEST: RefusalNotice = RefusalNotice {
     code: "malformed_request",
-    sentence: "The request must be an operation name and key=value arguments, separated by single spaces.",
+    sentence: "The request must be a command name and key=value arguments, separated by single spaces.",
 };
 
 pub const REQUEST_TOO_LONG: RefusalNotice = RefusalNotice {
@@ -61,17 +73,16 @@ pub const REQUEST_TOO_LONG: RefusalNotice = RefusalNotice {
     sentence: "The request is longer than the gateway accepts.",
 };
 
-/// The operation is not in the target's catalog, or it is a change operation
-/// that is not allowed. Also used for any argument error of an operation
-/// that is not allowed, so that the answer never shows that it exists
-pub const OPERATION_NOT_AVAILABLE: RefusalNotice = RefusalNotice {
-    code: "operation_not_available",
-    sentence: "No such operation is available to you on this target.",
+/// No registered command has this name, or none of the user's roles for the
+/// target assigns it. The two are not told apart
+pub const COMMAND_NOT_AVAILABLE: RefusalNotice = RefusalNotice {
+    code: "command_not_available",
+    sentence: "No such command is available to you on this target.",
 };
 
 pub const UNKNOWN_ARGUMENT: RefusalNotice = RefusalNotice {
     code: "unknown_argument",
-    sentence: "The request has an argument the operation does not take.",
+    sentence: "The request has an argument the command does not take.",
 };
 
 pub const DUPLICATE_ARGUMENT: RefusalNotice = RefusalNotice {
@@ -81,7 +92,7 @@ pub const DUPLICATE_ARGUMENT: RefusalNotice = RefusalNotice {
 
 pub const MISSING_ARGUMENT: RefusalNotice = RefusalNotice {
     code: "missing_argument",
-    sentence: "The request leaves out an argument the operation needs.",
+    sentence: "The request leaves out an argument the command needs.",
 };
 
 pub const INVALID_VALUE: RefusalNotice = RefusalNotice {
@@ -89,31 +100,31 @@ pub const INVALID_VALUE: RefusalNotice = RefusalNotice {
     sentence: "An argument's value does not fit the argument's type.",
 };
 
-/// The notice for a refusal by the named-operations check. `available` says
-/// whether the requested operation exists and may run; when it may not,
-/// every refusal after the format check is reported as
-/// [`OPERATION_NOT_AVAILABLE`]: the check looks at the arguments before the
-/// permission, so their errors would otherwise show that it exists
-pub const fn for_named_refusal(refusal: &Refusal, available: bool) -> &'static RefusalNotice {
+/// The notice for a refusal by the registered-commands check. `decide`
+/// checks the permission before the arguments, so an argument error only
+/// ever concerns a command the user may run
+pub const fn for_command_refusal(refusal: &Refusal) -> &'static RefusalNotice {
     match refusal {
         Refusal::Format(warpgate_named_ops::FormatError::TooLong) => &REQUEST_TOO_LONG,
         Refusal::Format(_) => &MALFORMED_REQUEST,
-        Refusal::UnknownOperation | Refusal::NotPermitted => &OPERATION_NOT_AVAILABLE,
-        _ if !available => &OPERATION_NOT_AVAILABLE,
+        Refusal::UnknownCommand | Refusal::NotPermitted => &COMMAND_NOT_AVAILABLE,
         Refusal::Arguments(warpgate_named_ops::ArgumentError::Unknown(_)) => &UNKNOWN_ARGUMENT,
         Refusal::Arguments(warpgate_named_ops::ArgumentError::Duplicate(_)) => &DUPLICATE_ARGUMENT,
         Refusal::Arguments(warpgate_named_ops::ArgumentError::Missing(_)) => &MISSING_ARGUMENT,
         Refusal::InvalidValue(_) => &INVALID_VALUE,
+        Refusal::Unbuildable => &CHECK_FAILED,
     }
 }
 
 #[cfg(test)]
-pub const ALL: [&RefusalNotice; 9] = [
+pub const ALL: [&RefusalNotice; 11] = [
     &CHANNEL_NOT_ALLOWED,
-    &OPERATIONS_UNAVAILABLE,
+    &COMMANDS_ONLY,
+    &NO_ACCESS,
+    &CHECK_FAILED,
     &MALFORMED_REQUEST,
     &REQUEST_TOO_LONG,
-    &OPERATION_NOT_AVAILABLE,
+    &COMMAND_NOT_AVAILABLE,
     &UNKNOWN_ARGUMENT,
     &DUPLICATE_ARGUMENT,
     &MISSING_ARGUMENT,

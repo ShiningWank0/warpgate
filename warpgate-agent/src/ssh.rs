@@ -352,12 +352,14 @@ fn refusal_code(line: &[u8]) -> Option<String> {
 
 /// The reasons the gateway gives (warpgate-protocol-ssh's refusal_notice.rs)
 #[cfg(test)]
-pub const GATEWAY_REASONS: [&str; 9] = [
+pub const GATEWAY_REASONS: [&str; 11] = [
     "channel_not_allowed",
-    "operations_unavailable",
+    "registered_commands_only",
+    "no_access",
+    "check_failed",
     "malformed_request",
     "request_too_long",
-    "operation_not_available",
+    "command_not_available",
     "unknown_argument",
     "duplicate_argument",
     "missing_argument",
@@ -370,17 +372,23 @@ const fn refusal_hint(reason: &str) -> &'static str {
         b"channel_not_allowed" => {
             "this target does not allow this kind of SSH request; do not retry it, ask an administrator or use another target"
         }
-        b"operations_unavailable" => {
-            "this target cannot run named operations as it is set up; do not retry, tell an administrator (warpgate-agent report)"
+        b"registered_commands_only" => {
+            "on this target you may only run registered commands: send `-- <command> key=value ...`, with no terminal, subsystem or forwarding"
+        }
+        b"no_access" => {
+            "you no longer hold a role for this target; do not retry, ask an administrator"
+        }
+        b"check_failed" => {
+            "the gateway could not check the request; retry later, and tell an administrator (warpgate-agent report) if it persists"
         }
         b"malformed_request" | b"request_too_long" => {
-            "this target only runs named operations: send `-- <operation> key=value ...` with single spaces, as the operator documented; a retry needs a new request"
+            "send `-- <command> key=value ...` with single spaces, using a registered command; a retry needs a new request"
         }
-        b"operation_not_available" => {
-            "use only the operations the operator listed for this target; a change operation also has to be allowed by an administrator; a retry needs a new request"
+        b"command_not_available" => {
+            "use only the registered commands your roles assign for this target; a retry needs a new request"
         }
         b"unknown_argument" | b"duplicate_argument" | b"missing_argument" | b"invalid_value" => {
-            "give each of the operation's arguments exactly once, as key=value with a value of its type; a retry needs a new request"
+            "give each of the command's arguments exactly once, as key=value with a value of its type; a retry needs a new request"
         }
         _ => "the gateway refused the command; see the line above; a retry needs a new request",
     }
@@ -438,10 +446,10 @@ mod tests {
 
     #[test]
     fn a_refusal_counts_only_when_ssh_failed() {
-        let refused = outcome(Some(255), Some("operation_not_available".into())).unwrap_err();
+        let refused = outcome(Some(255), Some("command_not_available".into())).unwrap_err();
         assert_eq!(refused.kind, ErrorKind::NotAllowed);
         assert_eq!(refused.exit_code, 5);
-        assert_eq!(refused.reason.as_deref(), Some("operation_not_available"));
+        assert_eq!(refused.reason.as_deref(), Some("command_not_available"));
         assert!(refused.hint.is_some());
         let unreachable = outcome(Some(255), None).unwrap_err();
         assert_eq!(unreachable.kind, ErrorKind::Ssh);

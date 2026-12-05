@@ -1,52 +1,35 @@
-//! Named operations: what an agent may run on a target is limited to
-//! operations listed in a catalog, with arguments of built-in types.
+//! Registered commands: what a role without "any command" lets a user run
+//! on a target, by name, with arguments of built-in types.
 //!
-//! The same code decides on both sides: the gateway checks an exec request
-//! before it reaches the target, and the dispatcher on the target checks it
-//! again before starting the program directly, without a shell.
+//! Warpgate alone checks a request `name key=value …` and builds the exact
+//! command line that goes to the target as an ordinary SSH exec request.
+//! Nothing runs on the target to check it again.
 
-pub mod catalog;
+pub mod command;
 pub mod decision;
 pub mod request;
 pub mod types;
 
-pub use catalog::{ArgTemplate, Catalog, CatalogError, Operation};
-pub use decision::{ArgumentError, Class};
-use decision::{Part, assemble, class_permits, match_arguments};
+pub use command::{ArgTemplate, Command, DefinitionError, Param};
+pub use decision::ArgumentError;
+use decision::{Part, assemble, command_line, match_arguments};
 pub use request::FormatError;
 
-/// Which operations may run. Read operations run when `read` is set; any
-/// operation runs when it is named in `granted`. A change operation therefore
-/// runs only when granted by name.
-#[derive(Clone, Copy, Debug)]
-pub struct Allowed<'a> {
-    pub read: bool,
-    pub granted: &'a [String],
-}
-
-impl Allowed<'_> {
-    /// Read operations only
-    pub const READ_ONLY: Allowed<'static> = Allowed {
-        read: true,
-        granted: &[],
-    };
-}
-
-/// An accepted request, ready to start
+/// An accepted request, ready to forward
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation<'c> {
-    pub operation: &'c Operation,
-    /// `(parameter, value)` in the catalog's order
+    pub command: &'c Command,
+    /// `(parameter, value)` in the definition's order
     pub arguments: Vec<(&'c str, String)>,
-    /// The program's arguments, without the program itself
+    /// The program and its arguments
     pub argv: Vec<String>,
 }
 
 impl Invocation<'_> {
-    /// The request rebuilt from what was accepted, arguments in catalog order.
-    /// This is what the gateway forwards and records.
+    /// The request rebuilt from what was accepted, arguments in definition
+    /// order. This is what the audit trail records
     pub fn canonical(&self) -> String {
-        let mut text = self.operation.name.clone();
+        let mut text = self.command.name.clone();
         for (name, value) in &self.arguments {
             text.push(' ');
             text.push_str(name);
@@ -55,16 +38,31 @@ impl Invocation<'_> {
         }
         text
     }
+
+    /// The command line sent to the target: every element in single quotes
+    pub fn command_line(&self) -> String {
+        let argv: Vec<&[u8]> = self.argv.iter().map(String::as_bytes).collect();
+        // Every element was checked by `decide`; only safe ASCII remains
+        command_line(&argv)
+            .and_then(|line| String::from_utf8(line).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Format(FormatError),
-    UnknownOperation,
+    /// No registered command has this name
+    UnknownCommand,
+    /// The command exists, but none of the user's roles for the target
+    /// assigns it. The client is told the same as for an unknown name
+    NotPermitted,
     Arguments(ArgumentError),
     /// The value of this parameter does not fit its type
     InvalidValue(String),
-    NotPermitted,
+    /// The definition cannot be turned into a safe command line (it should
+    /// not happen: definitions are checked when saved)
+    Unbuildable,
 }
 
 impl Refusal {
@@ -73,12 +71,13 @@ impl Refusal {
         match self {
             Self::Format(FormatError::TooLong) => "too_long",
             Self::Format(_) => "malformed",
-            Self::UnknownOperation => "unknown_operation",
+            Self::UnknownCommand => "unknown_command",
+            Self::NotPermitted => "not_permitted",
             Self::Arguments(ArgumentError::Unknown(_)) => "unknown_argument",
             Self::Arguments(ArgumentError::Duplicate(_)) => "duplicate_argument",
             Self::Arguments(ArgumentError::Missing(_)) => "missing_argument",
             Self::InvalidValue(_) => "invalid_value",
-            Self::NotPermitted => "not_permitted",
+            Self::Unbuildable => "unbuildable",
         }
     }
 }
@@ -92,24 +91,31 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// Checks `request` against the catalog and the allowed set
+/// Checks `request` against the registered commands. `allowed` names the
+/// ones the user's roles assign for the target. The permission is checked
+/// before the arguments, so an argument error never shows that a command
+/// the user may not run exists
 pub fn decide<'c>(
-    catalog: &'c Catalog,
+    registered: &'c [Command],
+    allowed: &[&str],
     request: &[u8],
-    allowed: &Allowed<'_>,
 ) -> Result<Invocation<'c>, Refusal> {
     let request = request::parse(request).map_err(Refusal::Format)?;
-    let operation = catalog
-        .operation(request.operation)
-        .ok_or(Refusal::UnknownOperation)?;
+    let command = registered
+        .iter()
+        .find(|c| c.name == request.command)
+        .ok_or(Refusal::UnknownCommand)?;
+    if !allowed.contains(&command.name.as_str()) {
+        return Err(Refusal::NotPermitted);
+    }
 
-    let declared: Vec<&str> = operation.params.iter().map(|p| p.name.as_str()).collect();
+    let declared: Vec<&str> = command.params.iter().map(|p| p.name.as_str()).collect();
     let provided: Vec<&str> = request.arguments.iter().map(|(key, _)| *key).collect();
     let mut slots = vec![0; declared.len()];
     match_arguments(&declared, &provided, &mut slots).map_err(Refusal::Arguments)?;
 
     let mut values: Vec<&str> = Vec::with_capacity(slots.len());
-    for (param, slot) in operation.params.iter().zip(&slots) {
+    for (param, slot) in command.params.iter().zip(&slots) {
         let value = request
             .arguments
             .get(*slot)
@@ -121,12 +127,7 @@ pub fn decide<'c>(
         values.push(value);
     }
 
-    let granted = allowed.granted.contains(&operation.name);
-    if !class_permits(operation.class, allowed.read, granted) {
-        return Err(Refusal::NotPermitted);
-    }
-
-    let parts: Vec<Part<'_>> = operation
+    let parts: Vec<Part<'_>> = command
         .args
         .iter()
         .map(|arg| match arg {
@@ -138,16 +139,20 @@ pub fn decide<'c>(
         })
         .collect();
     let value_bytes: Vec<&[u8]> = values.iter().map(|v| v.as_bytes()).collect();
-    let argv = assemble(&parts, &value_bytes)
-        .ok_or(Refusal::Arguments(ArgumentError::Missing(0)))?
-        .into_iter()
-        // Catalog literals and accepted values are ASCII
-        .map(|element| String::from_utf8(element).map_err(|_| Refusal::NotPermitted))
-        .collect::<Result<_, _>>()?;
+    let args = assemble(&parts, &value_bytes).ok_or(Refusal::Unbuildable)?;
+    let mut argv = Vec::with_capacity(args.len() + 1);
+    argv.push(command.program.clone());
+    for element in args {
+        argv.push(String::from_utf8(element).map_err(|_| Refusal::Unbuildable)?);
+    }
+    let elements: Vec<&[u8]> = argv.iter().map(String::as_bytes).collect();
+    if command_line(&elements).is_none() {
+        return Err(Refusal::Unbuildable);
+    }
 
     Ok(Invocation {
-        operation,
-        arguments: operation
+        command,
+        arguments: command
             .params
             .iter()
             .zip(values)

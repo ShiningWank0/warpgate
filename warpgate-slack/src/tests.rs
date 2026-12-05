@@ -440,6 +440,16 @@ async fn link(db: &DatabaseConnection, team: &str, slack: &str, user_id: UserId)
 
 /// A requestable role `name`, with ticket requests switched on
 async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
+    heavy_target(db, name, false, false).await
+}
+
+/// A requestable role that may allow any command or show secrets unmasked
+async fn heavy_target(
+    db: &DatabaseConnection,
+    name: &str,
+    any_command: bool,
+    secrets_unmasked: bool,
+) -> RoleId {
     let id = RoleId(Uuid::new_v4());
     Role::ActiveModel {
         id: Set(id),
@@ -447,6 +457,8 @@ async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
         description: Set(String::new()),
         is_default: Set(false),
         provider: Set(None),
+        any_command: Set(any_command),
+        secrets_unmasked: Set(secrets_unmasked),
     }
     .insert(db)
     .await
@@ -1867,4 +1879,54 @@ fn a_switched_on_kind_needs_its_channel() {
     c.enabled = false;
     c.posts.periodic_checks = Some(true);
     assert_eq!(crate::check(&c, None), Ok(()));
+}
+
+/// A request for a role that allows any command or shows secrets unmasked
+/// says so in the message's first block and at the start of its
+/// notification text, in the configured language.
+#[tokio::test]
+async fn a_heavy_request_says_so_first() {
+    let tls = tls();
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let plain = target(&db, "db-replica").await;
+    let unmasked = heavy_target(&db, "auditor", false, true).await;
+    let plain_request = request(&db, agent, plain).await;
+    let unmasked_request = request(&db, agent, unmasked).await;
+    // Nothing is sent: the client only has to exist
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse("https://slack.com:9/api/").unwrap(),
+            direct: vec![],
+        }),
+    };
+
+    let message = |bot: Arc<Bot>, id: Uuid| async move {
+        let s = bot.settings().await.unwrap();
+        notify::compose(&bot, &s, id).await.unwrap().unwrap().0
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let body = message(bot.clone(), plain_request).await;
+    assert_eq!(body["blocks"][0]["type"], "header");
+    assert!(!body["text"].as_str().unwrap().contains("Heavy"));
+    let body = message(bot, unmasked_request).await;
+    assert_eq!(
+        body["blocks"][0]["text"]["text"],
+        "⚠️ Heavy request: secrets not masked"
+    );
+    assert!(
+        body["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("⚠️ Heavy request: secrets not masked\n")
+    );
+    let mut ja = slack_config(None);
+    ja.language = ChatLanguage::Ja;
+    let body = message(bot_with(&db, &net, ja), unmasked_request).await;
+    assert_eq!(
+        body["blocks"][0]["text"]["text"],
+        "⚠️ 重い申請：シークレットのマスクなし"
+    );
 }

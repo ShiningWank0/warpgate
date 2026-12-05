@@ -1,0 +1,298 @@
+//! What a user may run on a target: the union of the roles they hold that
+//! include the target (see `warpgate_common::role_command_policy`).
+//!
+//! [`effective_access`] is the one place that reads it. The SSH server asks
+//! at every request, so a role that is revoked or expires stops new commands
+//! in a session that is already open.
+
+use std::collections::HashSet;
+
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
+use uuid::Uuid;
+use warpgate_common::role_command_policy::{RoleCommands, combine};
+use warpgate_common::{RoleId, TargetId, UserId, WarpgateError};
+use warpgate_db_entities::{
+    RegisteredCommand, Role, RoleCommand, TargetRoleAssignment, UserRoleAssignment,
+};
+
+/// What may run on the target
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandPermission {
+    /// Any command, as the client sends it
+    Any,
+    /// Only these registered commands, by name, each at most once
+    Only(Vec<RegisteredCommand::Model>),
+}
+
+impl CommandPermission {
+    /// Names of the registered commands allowed, or `None` for any command
+    pub fn names(&self) -> Option<Vec<&str>> {
+        match self {
+            Self::Any => None,
+            Self::Only(commands) => Some(commands.iter().map(|c| c.name.as_str()).collect()),
+        }
+    }
+}
+
+/// A user's access to one target
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectiveAccess {
+    pub commands: CommandPermission,
+    /// Secrets in the output are masked unless a role turns masking off
+    pub secrets_masked: bool,
+    /// The roles it comes from
+    pub roles: Vec<RoleId>,
+}
+
+/// `None` when the user holds no active role that includes the target
+pub async fn effective_access(
+    db: &impl ConnectionTrait,
+    user_id: UserId,
+    target_id: TargetId,
+) -> Result<Option<EffectiveAccess>, WarpgateError> {
+    let held: HashSet<RoleId> = UserRoleAssignment::Entity::find_active()
+        .filter(UserRoleAssignment::Column::UserId.eq(user_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|assignment| assignment.role_id)
+        .collect();
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let role_ids: Vec<RoleId> = TargetRoleAssignment::Entity::find()
+        .filter(TargetRoleAssignment::Column::TargetId.eq(target_id))
+        .filter(TargetRoleAssignment::Column::RoleId.is_in(held))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|assignment| assignment.role_id)
+        .collect();
+    let roles = Role::Entity::find()
+        .filter(Role::Column::Id.is_in(role_ids))
+        .order_by_asc(Role::Column::Id)
+        .all(db)
+        .await?;
+    let grants: Vec<RoleCommands> = roles
+        .iter()
+        .map(|role| RoleCommands {
+            any_command: role.any_command,
+            secrets_unmasked: role.secrets_unmasked,
+        })
+        .collect();
+    let Some(combined) = combine(&grants) else {
+        return Ok(None);
+    };
+    let commands = if combined.any_command {
+        CommandPermission::Any
+    } else {
+        let command_ids: HashSet<Uuid> = RoleCommand::Entity::find()
+            .filter(RoleCommand::Column::RoleId.is_in(roles.iter().map(|role| role.id)))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|assignment| assignment.command_id)
+            .collect();
+        CommandPermission::Only(
+            RegisteredCommand::Entity::find()
+                .filter(RegisteredCommand::Column::Id.is_in(command_ids))
+                .order_by_asc(RegisteredCommand::Column::Name)
+                .all(db)
+                .await?,
+        )
+    };
+    Ok(Some(EffectiveAccess {
+        commands,
+        secrets_masked: combined.secrets_masked,
+        roles: roles.into_iter().map(|role| role.id).collect(),
+    }))
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use sea_orm::ActiveValue::Set;
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection};
+    use time::OffsetDateTime;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_entities::{Target, User};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    struct Fixture {
+        db: DatabaseConnection,
+        user: UserId,
+        target: TargetId,
+    }
+
+    async fn fixture() -> Fixture {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let user = UserId(Uuid::new_v4());
+        User::ActiveModel {
+            id: Set(user),
+            username: Set("someone".into()),
+            description: Set(String::new()),
+            credential_policy: Set(serde_json::json!({})),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let target = TargetId(Uuid::new_v4());
+        Target::ActiveModel {
+            id: Set(target),
+            name: Set("db".into()),
+            description: Set(String::new()),
+            kind: Set(Target::TargetKind::Ssh),
+            options: Set(serde_json::json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            group_id: Set(None),
+            ticket_max_duration_seconds: Set(None),
+            ticket_requests_disabled: Set(false),
+            ticket_requests_role_holders_only: Set(false),
+            ticket_require_approval: Set(false),
+            ticket_max_uses: Set(None),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        Fixture { db, user, target }
+    }
+
+    async fn role(
+        f: &Fixture,
+        name: &str,
+        any_command: bool,
+        secrets_unmasked: bool,
+        on_target: bool,
+        held: Option<Option<OffsetDateTime>>,
+    ) -> RoleId {
+        let id = RoleId(Uuid::new_v4());
+        Role::ActiveModel {
+            id: Set(id),
+            name: Set(name.into()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+            any_command: Set(any_command),
+            secrets_unmasked: Set(secrets_unmasked),
+        }
+        .insert(&f.db)
+        .await
+        .unwrap();
+        if on_target {
+            TargetRoleAssignment::ActiveModel {
+                target_id: Set(f.target),
+                role_id: Set(id),
+            }
+            .insert(&f.db)
+            .await
+            .unwrap();
+        }
+        if let Some(expires_at) = held {
+            UserRoleAssignment::ActiveModel {
+                user_id: Set(f.user),
+                role_id: Set(id),
+                granted_at: Set(None),
+                expires_at: Set(expires_at),
+                revoked_at: Set(None),
+            }
+            .insert(&f.db)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    async fn command(f: &Fixture, name: &str, roles: &[RoleId]) {
+        let id = Uuid::new_v4();
+        RegisteredCommand::ActiveModel {
+            id: Set(id),
+            name: Set(name.into()),
+            description: Set(String::new()),
+            program: Set("/usr/bin/true".into()),
+            args: Set(String::new()),
+            params: Set(String::new()),
+        }
+        .insert(&f.db)
+        .await
+        .unwrap();
+        for role in roles {
+            RoleCommand::ActiveModel {
+                role_id: Set(*role),
+                command_id: Set(id),
+            }
+            .insert(&f.db)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn access(f: &Fixture) -> Option<EffectiveAccess> {
+        effective_access(&f.db, f.user, f.target).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_a_role_on_the_target_nothing_is_allowed() {
+        let f = fixture().await;
+        assert_eq!(access(&f).await, None);
+        // Held, but not on this target
+        let elsewhere = role(&f, "elsewhere", true, true, false, Some(None)).await;
+        command(&f, "uptime", &[elsewhere]).await;
+        assert_eq!(access(&f).await, None);
+        // On this target, but not held
+        role(&f, "unheld", true, true, true, None).await;
+        assert_eq!(access(&f).await, None);
+        // Held until a moment ago
+        role(
+            &f,
+            "expired",
+            true,
+            true,
+            true,
+            Some(Some(OffsetDateTime::now_utc() - time::Duration::seconds(1))),
+        )
+        .await;
+        assert_eq!(access(&f).await, None);
+    }
+
+    #[tokio::test]
+    async fn restricted_roles_give_their_commands_together() {
+        let f = fixture().await;
+        let a = role(&f, "a", false, false, true, Some(None)).await;
+        let b = role(&f, "b", false, false, true, Some(None)).await;
+        let elsewhere = role(&f, "elsewhere", false, true, false, Some(None)).await;
+        command(&f, "uptime", &[a, b]).await;
+        command(&f, "unit-status", &[b]).await;
+        command(&f, "reboot", &[elsewhere]).await;
+        let access = access(&f).await.unwrap();
+        assert_eq!(access.commands.names(), Some(vec!["unit-status", "uptime"]));
+        // The role that turns masking off is not on this target
+        assert!(access.secrets_masked);
+        assert_eq!(access.roles.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn one_role_with_any_command_or_unmasked_decides() {
+        let f = fixture().await;
+        let restricted = role(&f, "restricted", false, false, true, Some(None)).await;
+        command(&f, "uptime", &[restricted]).await;
+        role(&f, "any", true, false, true, Some(None)).await;
+        let access = access(&f).await.unwrap();
+        assert_eq!(access.commands, CommandPermission::Any);
+        assert!(access.secrets_masked);
+        role(&f, "unmasked", false, true, true, Some(None)).await;
+        assert!(
+            !effective_access(&f.db, f.user, f.target)
+                .await
+                .unwrap()
+                .unwrap()
+                .secrets_masked
+        );
+    }
+}
