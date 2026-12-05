@@ -61,6 +61,9 @@
         '/access-roles': wrap({
             asyncComponent: () => import('./AccessRoles.svelte'),
         }),
+        '/commands': wrap({
+            asyncComponent: () => import('./Commands.svelte'),
+        }),
         '/admin-roles': wrap({
             asyncComponent: () => import('./AdminRoles.svelte'),
         }),
@@ -124,6 +127,10 @@
         {
             title: 'Access roles',
             href: '/manage/access-roles',
+        },
+        {
+            title: 'Commands',
+            href: '/manage/commands',
         },
         {
             title: 'Admin roles',

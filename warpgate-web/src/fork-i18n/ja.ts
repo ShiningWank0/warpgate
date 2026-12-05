@@ -1870,6 +1870,20 @@ const ja: Record<string, string> = {
     ',': '、',
     '?': '？',
     ').': '）。',
+    commands: 'コマンド',
+    Program: 'プログラム',
+    Arguments: '引数',
+    'Parameters (one name = type per line)': 'パラメータ（1 行に 名前 = 型）',
+    'Roles without "any command" may run only these, as "name key=value". Warpgate checks each request and sends the exact command line to the target.':
+        '「任意のコマンド」のないロールが実行できるのは、これらのコマンドだけです（「名前 key=value」の形）。Warpgate がリクエストを確かめ、決まったコマンドラインをターゲットに送ります。',
+    'No commands registered': '登録されたコマンドはありません',
+    'New command': '新しいコマンド',
+    Add: '追加',
+    "Any command on this role's targets": 'このロールのターゲットで任意のコマンド',
+    'No commands registered. Without any, this role allows nothing on its targets.':
+        '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
+    'Do not mask secrets in output': '出力の秘密情報をマスクしない',
+    'Save commands': 'コマンドを保存',
 }
 
 export default ja
