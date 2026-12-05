@@ -412,6 +412,73 @@ class TestAgentCli:
         # The ticket activation is gone from the CLI
         assert _cli(env, "activate", "x").returncode == 2
 
+    def test_a_requested_role_works_until_its_grant_ends(
+        self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
+    ):
+        """The whole path: the role is listed, requested, approved by an
+        administrator, its target shows, a command runs, and after the
+        grant's end the next command in the same connection is refused."""
+        ssh_port = processes.start_ssh_server(
+            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
+        )
+        wait_port(ssh_port)
+        gw = _Gateway(processes, tmp_path, ssh_port)
+        with admin_client(gw.url) as api:
+            # The agent's only standing role gives no target
+            standing = api.create_role(sdk.RoleDataRequest(name=f"standing-{uuid4()}"))
+            wanted = api.create_role(sdk.RoleDataRequest(name=f"wanted-{uuid4()}"))
+            api.update_role_request_settings(
+                wanted.id, sdk.RoleRequestSettings(requestable=True)
+            )
+            api.add_target_role(gw.target.id, wanted.id)
+            # Taken off the default role so that only the request gives it
+            api.delete_target_role(gw.target.id, gw.role_id)
+        agent, token = gw.create_agent(role_id=standing.id)
+        env = gw.cli_env(token)
+        env["WARPGATE_AGENT_SSH_KEY_FILE"] = str(gw.add_agent_key(agent))
+        env["WARPGATE_AGENT_NAME"] = agent["username"]
+
+        assert _json(_cli(env, "--json", "targets").stdout)["data"] == []
+        roles = _json(_cli(env, "--json", "roles").stdout)["data"]
+        assert [r["name"] for r in roles] == [wanted.name]
+
+        # The shortest grant the gateway accepts
+        filed = _cli(
+            env, "--json", "request", wanted.name, "--duration", "60s", "--reason", "e2e"
+        )
+        assert filed.returncode == 0, filed.stderr
+        request = _json(filed.stdout)["data"]
+        assert request["status"] == "pending" and request["role"] == wanted.name
+
+        # The approver is shown that the role allows any command
+        resp = gw.admin(
+            "POST",
+            f"/ticket-requests/{request['id']}/approve",
+            params={"any_command": "true"},
+        )
+        assert resp.status_code == 200, resp.text
+        waited = _cli(env, "--json", "wait", request["id"], "--timeout", "30s")
+        assert waited.returncode == 0, waited.stderr
+        granted = _json(waited.stdout)["data"]
+        assert granted["status"] == "approved"
+        grant_end = datetime.fromisoformat(granted["grant_expires_at"].replace("Z", "+00:00"))
+
+        targets = _json(_cli(env, "--json", "targets").stdout)["data"]
+        assert [t["name"] for t in targets] == [gw.target.name]
+        ran = _cli(env, "ssh", gw.target.name, "--", "echo", "granted", timeout=timeout)
+        assert (ran.returncode, ran.stdout) == (0, b"granted\n"), ran.stderr
+
+        # After the end of the grant, the same shared connection refuses
+        wait = (grant_end - datetime.now(timezone.utc)).total_seconds() + 2
+        assert wait < timeout, wait
+        time.sleep(max(wait, 0))
+        refused = _cli(env, "--json", "ssh", gw.target.name, "--", "echo", "late")
+        assert refused.returncode == 5, refused.stderr
+        assert refused.stdout == b""
+        assert _json(refused.stderr)["error"]["reason"] == "no_access"
+        assert _json(_cli(env, "--json", "targets").stdout)["data"] == []
+        _cli(env, "session", "close", gw.target.name)
+
     def test_agent_credential_is_confined_to_the_agent_api(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, tmp_path
     ):
