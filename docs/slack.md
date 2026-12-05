@@ -143,9 +143,16 @@ slack:
 | 接続先 | 用途 |
 | --- | --- |
 | `slack.com` | Web API(`apps.connections.open`、`chat.postMessage`、`chat.update`、`chat.postEphemeral`) |
-| `*.slack.com` のうち Slack が返す WebSocket のホスト(例: `wss-primary.slack.com`) | Socket Mode の WebSocket |
+| `wss.slack.com` と `wss-*.slack.com`(例: `wss-primary.slack.com`) | Socket Mode の WebSocket |
 
-WebSocket の URL は固定ではなく、接続のたびに `apps.connections.open` で受け取ります。[^socket-mode][^connections-open] 文書の例には `wss.slack.com`、`wss-primary.slack.com` などがあります。プロキシでは `wss-*.slack.com` のようにワイルドカードで許可するのが現実的です。
+正規表現で書くなら、許可するホスト名は次の 2 つです。
+
+```text
+^slack\.com$
+^wss(-[a-z0-9-]+)?\.slack\.com$
+```
+
+WebSocket の URL は固定ではなく、接続のたびに `apps.connections.open` で受け取ります。[^socket-mode][^connections-open] 文書の例には `wss.slack.com`、`wss-primary.slack.com`、`wss-111.slack.com` などがありますが、Slack はホスト名の決まった形を約束していません。プロキシのログに拒否されたホスト名が出たら、それが一覧を広げる合図です(Warpgate 側は `.slack.com` 配下以外には繋ぎません)。
 
 ## 動作の詳細
 

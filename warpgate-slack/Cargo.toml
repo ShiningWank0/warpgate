@@ -26,8 +26,8 @@ warpgate-db-entities = { path = "../warpgate-db-entities" }
 [dev-dependencies]
 rcgen.workspace = true
 rustls.workspace = true
-tokio-rustls.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
+tokio-rustls.workspace = true
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }
 
 [features]

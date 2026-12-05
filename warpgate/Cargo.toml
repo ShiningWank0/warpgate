@@ -56,7 +56,6 @@ warpgate-common = { path = "../warpgate-common" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
 warpgate-discord = { path = "../warpgate-discord" }
-warpgate-slack = { path = "../warpgate-slack" }
 warpgate-gitops = { path = "../warpgate-gitops" }
 warpgate-protocol-http = { path = "../warpgate-protocol-http" }
 warpgate-protocol-kubernetes = { path = "../warpgate-protocol-kubernetes" }
@@ -65,6 +64,7 @@ warpgate-protocol-postgres = { path = "../warpgate-protocol-postgres" }
 warpgate-protocol-rdp = { path = "../warpgate-protocol-rdp" }
 warpgate-protocol-ssh = { path = "../warpgate-protocol-ssh" }
 warpgate-protocol-vnc = { path = "../warpgate-protocol-vnc" }
+warpgate-slack = { path = "../warpgate-slack" }
 warpgate-tls = { path = "../warpgate-tls" }
 yaml_serde = { version = "0.10", default-features = false }
 
