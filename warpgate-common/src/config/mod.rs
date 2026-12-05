@@ -17,7 +17,7 @@ use defaults::{
     _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
-use poem_openapi::{Object, Union};
+use poem_openapi::{Enum, Object, Union};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use specific_target::*;
@@ -27,7 +27,7 @@ pub use warnings::{clear_config_warnings, emit_config_warning, emit_runtime_warn
 use warpgate_sso::SsoProviderConfig;
 use warpgate_tls::IntoTlsCertificateRelativePaths;
 
-use crate::auth::CredentialKind;
+use crate::auth::{CredentialKind, DisabledEntryPoints, EntryPoint};
 use crate::helpers::hash::hash_password;
 use crate::helpers::ipnet::WarpgateIpNet;
 use crate::helpers::otp::OtpSecretKey;
@@ -109,9 +109,61 @@ pub struct UserRequireCredentialsPolicy {
     pub vnc: Option<Vec<CredentialKind>>,
     #[serde(skip_serializing_if = "credential_entry_is_unset")]
     pub rdp: Option<Vec<CredentialKind>>,
+    /// Entry points this user may not use at all: no credential, ticket or
+    /// API token lets them in there. Empty unless an administrator chose it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[oai(default)]
+    pub disabled: Vec<PolicyEntryPoint>,
+}
+
+/// An entry point named in a user's credential policy, spelled as the policy's
+/// per-protocol fields are
+#[derive(
+    Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Enum,
+)]
+#[serde(rename_all = "lowercase")]
+#[oai(rename_all = "lowercase")]
+pub enum PolicyEntryPoint {
+    Http,
+    Kubernetes,
+    Ssh,
+    Mysql,
+    Postgres,
+    Vnc,
+    Rdp,
+}
+
+impl PolicyEntryPoint {
+    pub const fn entry_point(self) -> EntryPoint {
+        match self {
+            Self::Http => EntryPoint::Http,
+            Self::Kubernetes => EntryPoint::Kubernetes,
+            Self::Ssh => EntryPoint::Ssh,
+            Self::Mysql => EntryPoint::MySql,
+            Self::Postgres => EntryPoint::Postgres,
+            Self::Vnc => EntryPoint::Vnc,
+            Self::Rdp => EntryPoint::Rdp,
+        }
+    }
 }
 
 impl UserRequireCredentialsPolicy {
+    #[must_use]
+    pub fn disabled_entry_points(&self) -> DisabledEntryPoints {
+        self.disabled
+            .iter()
+            .fold(DisabledEntryPoints::NONE, |set, entry| {
+                set.with(entry.entry_point())
+            })
+    }
+
+    /// Whether this policy disables `protocol` for its user.
+    #[must_use]
+    pub fn disables(&self, protocol: crate::Protocol) -> bool {
+        self.disabled_entry_points()
+            .contains(crate::auth::entry_point(protocol))
+    }
+
     #[must_use]
     pub fn upgrade_to_otp(&self, with_existing_credentials: &[UserAuthCredential]) -> Self {
         let mut copy = self.clone();
@@ -1398,5 +1450,46 @@ mod tests {
             empty_vecs.ssh,
             Some(vec![CredentialKind::PublicKey, CredentialKind::Totp])
         );
+    }
+
+    #[test]
+    fn disabled_entry_points_are_read_by_their_field_names() {
+        use crate::Protocol;
+
+        // A policy saved before the field existed disables nothing
+        let old: UserRequireCredentialsPolicy =
+            serde_json::from_value(serde_json::json!({"ssh": ["publickey"]})).unwrap();
+        assert!(old.disabled.is_empty());
+        assert!(Protocol::all().all(|protocol| !old.disables(protocol)));
+        assert!(
+            !serde_json::to_string(&old).unwrap().contains("disabled"),
+            "nothing is written unless something is disabled"
+        );
+
+        for (name, protocol) in [
+            ("http", Protocol::Http),
+            ("kubernetes", Protocol::Kubernetes),
+            ("ssh", Protocol::Ssh),
+            ("mysql", Protocol::MySql),
+            ("postgres", Protocol::Postgres),
+            ("vnc", Protocol::Vnc),
+            ("rdp", Protocol::Rdp),
+        ] {
+            let policy: UserRequireCredentialsPolicy = serde_json::from_value(
+                serde_json::json!({ "disabled": [name], name: ["password"] }),
+            )
+            .unwrap();
+            for other in Protocol::all() {
+                assert_eq!(
+                    policy.disables(other),
+                    other == protocol,
+                    "{name} {other:?}"
+                );
+            }
+            assert_eq!(
+                serde_json::to_value(&policy).unwrap()["disabled"],
+                serde_json::json!([name])
+            );
+        }
     }
 }

@@ -4,7 +4,7 @@ use sea_orm::sea_query::IntoCondition;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
 use tracing::error;
 use uuid::Uuid;
-use warpgate_common::{UserId, UserSessionId, WarpgateError};
+use warpgate_common::{Protocol, UserId, UserSessionId, WarpgateError};
 use warpgate_db_entities::UserSession::{EndedTargetSessions, mark_ended_in_transaction};
 use warpgate_db_entities::{
     HttpSession, SessionApprovalRequest, TargetSession, UserSession, begin_write,
@@ -73,6 +73,27 @@ pub async fn revoke(db: &DatabaseConnection, id: UserSessionId) -> Result<(), Wa
 }
 
 /// Returns the ids it ended.
+/// The user's open sessions that came in through one of `protocols`.
+pub async fn open_ids_through(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    protocols: &[Protocol],
+) -> Result<Vec<UserSessionId>, WarpgateError> {
+    if protocols.is_empty() {
+        return Ok(vec![]);
+    }
+    let open: Vec<Uuid> = UserSession::Entity::find()
+        .filter(UserSession::Column::Ended.is_null())
+        .filter(UserSession::Column::UserId.eq(user_id))
+        .filter(UserSession::Column::Protocol.is_in(protocols.iter().map(ToString::to_string)))
+        .select_only()
+        .column(UserSession::Column::Id)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(open.into_iter().map(UserSessionId).collect())
+}
+
 pub async fn revoke_open_matching(
     db: &DatabaseConnection,
     filter: impl IntoCondition,

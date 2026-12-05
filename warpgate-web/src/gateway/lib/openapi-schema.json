@@ -3290,6 +3290,19 @@
           "MultipleSet"
         ]
       },
+      "PolicyEntryPoint": {
+        "type": "string",
+        "description": "An entry point named in a user's credential policy, spelled as the policy's\nper-protocol fields are",
+        "enum": [
+          "http",
+          "kubernetes",
+          "ssh",
+          "mysql",
+          "postgres",
+          "vnc",
+          "rdp"
+        ]
+      },
       "PortsInfo": {
         "type": "object",
         "title": "PortsInfo",
@@ -3818,6 +3831,14 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CredentialKind"
+            }
+          },
+          "disabled": {
+            "type": "array",
+            "description": "Entry points this user may not use at all: no credential, ticket or\nAPI token lets them in there. Empty unless an administrator chose it",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PolicyEntryPoint"
             }
           }
         }

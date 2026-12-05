@@ -4,6 +4,7 @@
     import {
         CredentialKind,
         type ParameterValues,
+        type PolicyEntryPoint,
         type UserRequireCredentialsPolicy,
     } from 'admin/lib/api'
     import InfoBox from 'common/InfoBox.svelte'
@@ -24,12 +25,15 @@
         value: UserRequireCredentialsPolicy
         existingCredentials?: ExistingCredential[]
         globalParameters?: ParameterValues
+        // The signed-in administrator's own policy: HTTP cannot be disabled
+        ownPolicy?: boolean
     }
 
     let {
         value = $bindable(),
         existingCredentials,
         globalParameters,
+        ownPolicy = false,
     }: Props = $props()
 
     const protocols: PolicyProtocol[] = [
@@ -194,6 +198,25 @@
         }
     }
 
+    function isDisabled(protocolId: ProtocolID): boolean {
+        return value.disabled?.includes(protocolId as PolicyEntryPoint) ?? false
+    }
+
+    // The server refuses it too
+    const lockout = (protocolId: ProtocolID) =>
+        ownPolicy && protocolId === 'http' && !isDisabled(protocolId)
+
+    function toggleDisabled(protocol: PolicyProtocol) {
+        const entry = protocol.id as PolicyEntryPoint
+        if (isDisabled(protocol.id)) {
+            value.disabled = (value.disabled ?? []).filter(x => x !== entry)
+        } else {
+            value.disabled = [...(value.disabled ?? []), entry]
+            // A disabled entry point needs no credentials
+            value[protocol.id] = undefined
+        }
+    }
+
     function toggle(protocolId: ProtocolID, kind: CredentialKind) {
         // Password is mandatory when required by this protocol.
         if (requiresPassword(protocolId) && kind === CredentialKind.Password) {
@@ -231,26 +254,58 @@
 <div class="list-group list-group-flush mb-3">
     {#each protocols as protocol (protocol.id)}
         {@const tips = activeTipsFor(protocol)}
+        {@const disabled = isDisabled(protocol.id)}
         <div class="list-group-item">
-            <div class="d-flex align-items-center">
+            <div class="d-flex align-items-center flex-wrap gap-3">
                 <strong>{protocol.name}</strong>
-                {#if possibleCredentials(protocol.id).size > 0 ||
-                    value[protocol.id]?.length}
-                    <Input
-                        type="checkbox"
-                        id={`policy-editor-${protocol.id}`}
-                        class="mb-0 ms-auto"
-                        label="Any credential"
-                        checked={!value[protocol.id]}
-                        on:change={() => toggleAny(protocol)}
-                    />
-                {:else}
-                    <span class="text-muted ms-auto">
-                        No authentication methods available
+                <div class="ms-auto d-flex align-items-center flex-wrap gap-3">
+                    {#if disabled}
+                        <!-- The choices below do not apply -->
+                    {:else if possibleCredentials(protocol.id).size > 0 ||
+                        value[protocol.id]?.length}
+                        <Input
+                            type="checkbox"
+                            id={`policy-editor-${protocol.id}`}
+                            class="mb-0"
+                            label="Any credential"
+                            checked={!value[protocol.id]}
+                            on:change={() => toggleAny(protocol)}
+                        />
+                    {:else}
+                        <span class="text-muted">
+                            No authentication methods available
+                        </span>
+                    {/if}
+                    <span id={`policy-editor-${protocol.id}-disabled-wrap`}>
+                        <Input
+                            type="checkbox"
+                            id={`policy-editor-${protocol.id}-disabled`}
+                            class="mb-0"
+                            label="Disabled"
+                            checked={disabled}
+                            disabled={lockout(protocol.id)}
+                            on:change={() => toggleDisabled(protocol)}
+                        />
                     </span>
-                {/if}
+                    {#if lockout(protocol.id)}
+                        <Tooltip
+                            target={`policy-editor-${protocol.id}-disabled-wrap`}
+                            animation
+                            delay="250"
+                        >
+                            You cannot disable HTTP for yourself: you would no
+                            longer be able to sign in to the web UI.
+                        </Tooltip>
+                    {/if}
+                </div>
             </div>
-            {#if value[protocol.id]}
+            {#if disabled}
+                <div class="text-danger small mt-1">
+                    This user cannot sign in through this entry point. Access to
+                    targets is set by roles.
+                </div>
+            {/if}
+            {#if value[protocol.id] && !disabled}
                 <div class="d-flex flex-wrap gap-3 mt-2 mb-2">
                     {#each shownKinds(protocol) as { kind, label } (kind)}
                         {@const enabled =

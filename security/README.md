@@ -110,6 +110,7 @@ flowchart LR
 | 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
+| 利用者ごとに「無効」にした入り口（どの認証情報の組み合わせでも、チケットでも API トークンでも入れない。無効にしていない入り口は今までどおり） | `warpgate-common/src/auth/entry_point_policy.rs` の `gate`。ログインは `policy.rs` の `EntryPointPolicy`（`get_credential_policy` が MFA を含む全体の外側に置く）、チケットは `validate_ticket`、API トークンは `user_for_api_token`（HTTP）と Kubernetes の `authenticate_kubernetes_user` が、`refused_at_entry_point` を通して同じ `gate` を呼ぶ | Kani（`entry_point_policy`）、Rust（`policy.rs` で 6 種類の認証情報の全部分集合 × 全プロトコル × 4 種類のポリシー）、e2e |
 
 ## Kani の前提と範囲
 
@@ -117,6 +118,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 [SSH の期限遷移](../warpgate-protocol-ssh/src/server/session_deadline.rs)、
 [SSH チャネルポリシーの判定](../warpgate-common/src/ssh_channel_policy.rs)、
 [MFA の追加要件](../warpgate-common/src/auth/mfa_policy.rs)、
+[無効にした入り口の判定](../warpgate-common/src/auth/entry_point_policy.rs)、
 [チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs)、
 [エージェントの判定](../warpgate-common/src/agent_policy.rs)、
 [Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs) を、
@@ -134,6 +136,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 | `sftp_audit` | 判定の関数は引数（`u32`・`usize`・真偽値）のすべての値。文字列の読み取りは 8 バイトまでの入力。詳しくは下の「SFTP 監査のパーサ」の表のとおり。専用のジョブ（`KANI_SUITE=sftp`）で、ハーネス 1 本ごとに実行する |
 | `terminal_input` | フィルタの状態はすべての種類、数（引数の値と本体の長さ）は上限以内の `u16` の全値、入力は任意の 1 バイト。1 ステップだけを検証し、ループは数を 10 進で書き出す 4 回だけ。専用のジョブ（`KANI_SUITE=terminal`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 5 件で 45 分（ジョブの上限は 60 分） |
+| `entry_point_policy` | 7 つの入り口それぞれを無効にするかどうかの全組み合わせ（128 通り）、全部の入り口、奥のポリシーの 3 種類の答え（通す・追加を求める・拒否）。奥のポリシーの答えは任意なので、認証情報・MFA・アカウントのポリシーがどうであっても成り立つ。設定の文字列から入り口への対応は範囲外で、Rust のテストで 7 つすべてを確かめる。専用のジョブ（`KANI_SUITE=entry`）で 1 本ずつ実行し、最悪の合計はハーネス 2 本 + 変異 5 件で 35 分（ジョブの上限は 50 分） |
 
 上の `sftp_audit` 以外の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。

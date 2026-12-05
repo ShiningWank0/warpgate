@@ -31,7 +31,7 @@ use warpgate_common_http::{
 };
 use warpgate_core::agents::authenticate_agent_token;
 use warpgate_core::logging::AuditEvent;
-use warpgate_core::{ConfigProvider, vet_credential_bearer};
+use warpgate_core::{ConfigProvider, refused_at_entry_point, vet_credential_bearer};
 use warpgate_db_entities::User;
 use warpgate_sso::WarpgateIdToken;
 
@@ -543,6 +543,11 @@ async fn user_for_api_token(
     let user = token.user;
 
     if !vet_credential_bearer(&services.login_protection, &user, remote_ip).await? {
+        return Ok(None);
+    }
+
+    // An API token is a way in over HTTP
+    if refused_at_entry_point(&user, Protocol::Http, "API token", remote_ip) {
         return Ok(None);
     }
 

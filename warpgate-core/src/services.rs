@@ -99,6 +99,20 @@ impl Services {
         Ok(())
     }
 
+    /// Closes the user's open sessions that came in through one of
+    /// `protocols`, on every node: used when they become disabled for them.
+    pub async fn close_user_sessions_through(
+        &self,
+        user_id: UserId,
+        protocols: &[Protocol],
+    ) -> Result<(), WarpgateError> {
+        let ids = crate::user_sessions::open_ids_through(&self.db, user_id, protocols).await?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.close_sessions(SessionsFilter::Sessions { ids }).await
+    }
+
     pub async fn close_admitted_sessions(
         &self,
         sessions: AdmittedSessions,
@@ -343,6 +357,10 @@ impl Services {
             rate_limit_credential_type,
         )
         .await?;
+
+        // The credential policy refuses such a login whatever is presented;
+        // this records the attempt
+        crate::auth_state_store::refused_at_entry_point(&user, protocol, "login", remote_ip);
 
         // Link user session to this node which is gonna hold the auth state
         UserSession::Entity::update_many()

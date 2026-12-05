@@ -965,6 +965,10 @@ const ja: Record<string, string> = {
         '多要素認証の強制が有効です：このポリシーに加えて、OTP またはブラウザー内での承認が必要になります',
     'Any credential': '任意の認証情報',
     'No authentication methods available': '利用できる認証方式がありません',
+    'You cannot disable HTTP for yourself: you would no longer be able to sign in to the web UI.':
+        '自分自身の HTTP は無効にできません。Web UI にログインできなくなるためです。',
+    'This user cannot sign in through this entry point. Access to targets is set by roles.':
+        'このユーザーは、この入り口からは入れません。ターゲットへのアクセスはロールで決まります。',
     'This protocol always requires a password.':
         'このプロトコルでは常にパスワードが必要です。',
     'Required by global MFA enforcement.':
