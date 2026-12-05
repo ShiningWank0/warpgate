@@ -171,15 +171,6 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
-        id="update_discord_settings_decisions",
-        permission="config_edit",
-        also_requires=("admin_roles_manage",),
-        call=lambda api, r: api.update_discord_settings_with_http_info(
-            sdk.ChatSettingsUpdate(reset=["chat_approval.targets"])
-        ),
-        expected_statuses={200},
-    ),
-    AdminApiTestCase(
         id="get_slack_settings",
         permission="config_edit",
         call=lambda api, r: api.get_slack_settings_with_http_info(),
@@ -1118,7 +1109,6 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
                 ssh_client_auth_password=True,
                 ssh_client_auth_publickey=True,
                 ticket_self_service_enabled=False,
-                ticket_auto_approve_existing_access=True,
                 ticket_max_duration_seconds=28800,
                 ticket_max_uses=None,
                 ticket_require_description=False,

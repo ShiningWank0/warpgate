@@ -10,14 +10,7 @@ from uuid import uuid4
 
 import requests
 
-from .api_client import admin_client
 from .conftest import ProcessManager
-from .test_api import (
-    _create_admin_role,
-    _create_user_api_token,
-    _create_user_with_role,
-    make_limited_admin_role_payload,
-)
 from .util import wait_port
 
 HEADERS = {"X-Warpgate-Token": "token-value"}
@@ -73,6 +66,7 @@ def _eventually(check, timeout=15):
 DISCORD_FILE = {
     "enabled": False,
     "channels": {"approvals": "100000000000000001"},
+    # Still parses, but is ignored and not an editable setting
     "chat_approval": {"targets": ["from-file"], "max_duration": "1h"},
 }
 SLACK_FILE = {
@@ -108,11 +102,11 @@ class TestChatSettings:
         assert _setting(view, "channels.approvals")["value"] == "100000000000000002"
         assert _setting(view, "channels.approvals")["source"] == "web"
         # Untouched settings still come from the file
-        assert _setting(view, "chat_approval.targets") == {
-            "key": "chat_approval.targets",
-            "value": ["from-file"],
-            "source": "file",
-        }
+        assert _setting(view, "channels.alerts")["source"] == "file"
+        # Approval limits are not settings any more
+        assert all(
+            not s["key"].startswith("chat_approval.") for s in view["settings"]
+        )
 
         resp = call(
             "PUT", "/discord/settings", json={"reset": ["channels.approvals"]}
@@ -202,7 +196,10 @@ class TestChatSettings:
             ("/discord/settings", {"values": {"enabled": True, "channels.approvals": "general"}}),
             ("/discord/settings", {"values": {"language": "fr"}}),
             ("/discord/settings", {"values": {"bot_token": "abc"}}),
+            # Chat approval limits are gone; the key is unknown
             ("/discord/settings", {"values": {"chat_approval.max_duration": "30d"}}),
+            ("/slack/settings", {"values": {"chat_approval.targets": ["prod-db"]}}),
+            ("/slack/settings", {"reset": ["chat_approval.targets"]}),
             ("/slack/settings", {"values": {"enabled": True, "team_id": "acme"}}),
             ("/slack/settings", {"values": {"enabled": True, "proxy": "socks5://127.0.0.1:1080"}}),
             ("/slack/settings", {"tokens": {"bot_token": "xoxb- spaces"}}),
@@ -239,32 +236,6 @@ class TestChatSettings:
             view = call("GET", path).json()
             assert all(s["source"] == "file" for s in view["settings"]), view
             assert all(t["source"] != "web" for t in view["tokens"]), view
-
-    def test_decision_settings_need_the_admin_roles_permission(
-        self, processes: ProcessManager
-    ):
-        wg = _start(processes, DISCORD_FILE, SLACK_FILE)
-        url = f"https://localhost:{wg.http_port}"
-        with admin_client(url) as admin:
-            role = _create_admin_role(
-                admin, make_limited_admin_role_payload(config_edit=True)
-            )
-            user = _create_user_with_role(admin, role.id)
-        token = _create_user_api_token(url, user.username, "123")
-        call = _caller(wg, {"X-Warpgate-Token": token})
-
-        assert call("GET", "/slack/settings").status_code == 200
-        resp = call("PUT", "/slack/settings", json={"values": {"language": "ja"}})
-        assert resp.status_code == 200, resp.text
-        for body in [
-            {"values": {"chat_approval.targets": ["prod-db"]}},
-            {"values": {"chat_approval.max_duration": "7d"}},
-            {"reset": ["chat_approval.targets"]},
-        ]:
-            resp = call("PUT", "/slack/settings", json=body)
-            assert resp.status_code == 403, f"{body}: {resp.status_code} {resp.text}"
-        view = _caller(wg)("GET", "/slack/settings").json()
-        assert _setting(view, "chat_approval.targets")["source"] == "file"
 
     def test_switched_on_without_a_restart(self, processes: ProcessManager):
         wg = _start(processes, DISCORD_FILE, SLACK_FILE)
