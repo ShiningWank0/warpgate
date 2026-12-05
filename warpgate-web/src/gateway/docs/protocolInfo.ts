@@ -1,7 +1,8 @@
 import { TargetKind } from 'gateway/lib/api'
 
-// Admin-facing per-protocol reference shown at the top of the target editor.
-// Authored as Markdown, rendered with snarkdown in ProtocolInfo.svelte.
+// Per-protocol reference shown on the documentation page (gateway/Docs.svelte).
+// Authored as Markdown, rendered with snarkdown. Static text only: it is
+// shipped in the build and must never take values from the running instance.
 // Facts reflect the proxy implementations; keep in sync when protocol behaviour changes.
 
 export const protocolInfo: Partial<Record<TargetKind, string>> = {

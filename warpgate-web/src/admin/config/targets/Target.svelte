@@ -35,6 +35,7 @@
     import SecretRefInput from 'common/SecretRefInput.svelte'
     import StickyActionBar from 'common/StickyActionBar.svelte'
     import { setCurrentSidebarSubtitle } from 'common/sidebarState.svelte'
+    import { docsLink } from 'gateway/docs/sections'
     import { TargetKind } from 'gateway/lib/api'
     import { serverInfo } from 'gateway/lib/store'
     import {
@@ -45,7 +46,6 @@
     import TlsConfiguration from '../../TlsConfiguration.svelte'
     import HttpHeadersEditor from './http/HeadersEditor.svelte'
     import TargetKubernetesOptions from './kubernetes/Options.svelte'
-    import ProtocolDocs from './ProtocolDocs.svelte'
     import TargetRdpOptions from './rdp/Options.svelte'
     import TargetSshOptions from './ssh/Options.svelte'
     import TargetVncOptions from './vnc/Options.svelte'
@@ -232,6 +232,16 @@
                             {/if}
                             {#if target.options.kind === 'Kubernetes'}
                                 Kubernetes target
+                            {/if}
+                            {#if docsLink(target.options.kind)}
+                                <a
+                                    href={docsLink(target.options.kind)}
+                                    target="_blank"
+                                    rel="noopener"
+                                    data-testid="protocol-docs-link"
+                                >
+                                    Protocol documentation
+                                </a>
                             {/if}
                         </div>
                         <ManagedObjectStatus
@@ -744,12 +754,6 @@
                     />
                 </Section>
             </div>
-
-            {#if target}
-                <div class="docs-container">
-                    <ProtocolDocs kind={target.options.kind} />
-                </div>
-            {/if}
         </div>
     {/snippet}
 </Loadable>
@@ -806,10 +810,5 @@
     .main-container {
         display: flex;
         gap: 2rem;
-    }
-
-    .docs-container {
-        width: 240px;
-        flex: none;
     }
 </style>

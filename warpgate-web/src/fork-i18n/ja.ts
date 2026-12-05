@@ -705,9 +705,8 @@ const ja: Record<string, string> = {
     Group: 'グループ',
     'No group': 'グループなし',
     'Create target': 'ターゲットを作成',
-    // admin/config/targets/ProtocolDocs.svelte
-    'Protocol requirements & supported features': 'プロトコルの要件と対応機能',
     // admin/config/targets/Target.svelte
+    'Protocol documentation': 'プロトコルのドキュメント',
     'Access instructions': 'アクセス方法',
     'Select a user': 'ユーザーを選択',
     'MySQL target': 'MySQL ターゲット',
@@ -1459,7 +1458,9 @@ const ja: Record<string, string> = {
     'No tokens yet': 'トークンはまだありません',
     'Tokens let you manage Warpgate programmatically via its API':
         'トークンを使うと、API 経由で Warpgate をプログラムから管理できます',
-    // gateway/App.svelte
+    // gateway/App.svelte, gateway/Docs.svelte
+    Documentation: 'ドキュメント',
+    Protocols: 'プロトコル',
     Admin: '管理画面',
     '{0} authentication request': '{0} 認証リクエスト',
     // gateway/AuthorizeTerminal.svelte
@@ -1657,7 +1658,7 @@ const ja: Record<string, string> = {
     Commands: 'コマンド',
     Transfers: '転送',
     Approvals: '承認',
-    // admin/config/targets/protocolInfo.ts (Markdown, one entry per line)
+    // gateway/docs/protocolInfo.ts (Markdown, one entry per line)
     'Warpgate ↔ target': 'Warpgate ↔ ターゲット',
     'Warpgate ↔ client': 'Warpgate ↔ クライアント',
     'Supported Warpgate credentials': '使える Warpgate の認証情報',

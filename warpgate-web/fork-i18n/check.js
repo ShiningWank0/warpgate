@@ -29,7 +29,7 @@ const dictionaryFile = path.join(root, 'src/fork-i18n/ja.ts')
 const keptFile = path.join(root, 'fork-i18n/kept-in-english.txt')
 const dynamicFile = path.join(root, 'fork-i18n/dynamic-texts.txt')
 // Modules of Markdown texts that a component translates line by line
-const markdownModules = ['src/admin/config/targets/protocolInfo.ts']
+const markdownModules = ['src/gateway/docs/protocolInfo.ts']
 const args = new Set(process.argv.slice(2))
 const inCI = !!process.env.GITHUB_ACTIONS
 

@@ -48,3 +48,8 @@ password
 {0}px
 foo.{0}
 Discord {0}
+HTTP
+MySQL
+PostgreSQL
+RDP
+VNC

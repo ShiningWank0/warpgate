@@ -92,6 +92,11 @@
                 doNotShowAuthRequests: true,
             },
         }),
+        // Fork: static documentation, for any logged-in user
+        '/docs/:section?': wrap({
+            asyncComponent: () => import('./Docs.svelte'),
+            conditions: [requireLogin],
+        }),
         '/ticket-requests': wrap({
             asyncComponent: () => import('./TicketRequests.svelte'),
             conditions: [requireLogin],
@@ -156,6 +161,11 @@
                 </a>
 
                 <div class="ms-auto d-flex align-items-center">
+                    {#if $serverInfo?.username && !$serverInfo?.needsMfaSetup}
+                        <a href="/@warpgate/#/docs" class="me-3">
+                            Documentation
+                        </a>
+                    {/if}
                     {#if $hasAdminAccess && !$serverInfo?.needsMfaSetup}
                         <a
                             href="/@warpgate/admin"
