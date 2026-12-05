@@ -123,13 +123,14 @@ output "warpgate_runtime_options" {
       session_max_age      = var.session_max_age
     }
     log = { format = "json" }
-    agents = {
-      auto_approve            = var.agents_auto_approve
-      credential_max_lifetime = var.agent_credential_max_lifetime
+    agents = merge({
+      auto_approve = var.agents_auto_approve
       reports = {
         retention     = var.agent_report_retention
         max_per_agent = var.agent_report_max_per_agent
       }
-    }
+      }, var.agent_credential_max_lifetime == null ? {} : {
+      credential_max_lifetime = var.agent_credential_max_lifetime
+    })
   })
 }

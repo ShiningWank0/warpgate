@@ -20,7 +20,8 @@ const MAX_MESSAGE_CHARS: usize = 500;
 pub struct CredentialInfo {
     pub id: String,
     pub label: String,
-    pub expires_at: String,
+    /// `None`: the credential does not expire.
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

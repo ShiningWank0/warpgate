@@ -43,8 +43,8 @@ pub const fn auto_approves(
 
 /// Whether this requester may request a ticket for the target: the rule
 /// above, and for an agent account additionally only within its own roles,
-/// whatever the visibility setting. Never wider for an agent than for a
-/// person.
+/// whatever the visibility setting. For the target choice an agent is never
+/// wider than a person.
 pub const fn may_request_target(
     show_all_targets: bool,
     role_holders_only: bool,
@@ -55,14 +55,24 @@ pub const fn may_request_target(
         && (!requester_is_agent || holds_role)
 }
 
+/// Whether this requester may file ticket requests at all. The self-service
+/// switch (`ticket_self_service_enabled`) is for people. An agent exists only
+/// to request tickets, so the switch does not apply to it: its requests are
+/// bounded by its roles and the target's settings instead. This is the one
+/// rule under which an agent may do what a person may not.
+pub const fn requests_open(self_service_enabled: bool, requester_is_agent: bool) -> bool {
+    self_service_enabled || requester_is_agent
+}
+
 /// Whether this requester may ask for permanent access. Agents may not.
 pub const fn may_request_permanent(requester_is_agent: bool) -> bool {
     !requester_is_agent
 }
 
 /// Whether this requester's new request is approved at once: the rule above,
-/// and for an agent additionally only with the operator's `agents.auto_approve`
-/// opt-in. Never wider for an agent than for a person.
+/// and for an agent additionally only while the operator leaves
+/// `agents.auto_approve` on (the default). For auto-approval an agent is
+/// never wider than a person.
 pub const fn auto_approves_request(
     permanent: bool,
     holds_role: bool,
@@ -224,6 +234,8 @@ mod tests {
         assert!(!auto_approves(false, true, true, true));
     }
 
+    /// Target choice and auto-approval. The self-service switch is the one
+    /// exception, tested below.
     #[test]
     fn agents_are_never_wider_than_people() {
         for bits in 0u8..64 {
@@ -252,6 +264,14 @@ mod tests {
         }
         assert!(may_request_permanent(false));
         assert!(!may_request_permanent(true));
+    }
+
+    #[test]
+    fn self_service_switch_governs_people_only() {
+        assert!(requests_open(true, false));
+        assert!(!requests_open(false, false));
+        assert!(requests_open(true, true));
+        assert!(requests_open(false, true));
     }
 
     #[test]

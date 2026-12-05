@@ -61,15 +61,15 @@ variable "agent_role_assignments" {
 }
 
 variable "agents_auto_approve" {
-  description = "Emitted as agents.auto_approve in the runtime options: let agent requests for targets that need no approval skip the human."
+  description = "Emitted as agents.auto_approve in the runtime options: let agent requests for targets in the agent's roles that need no approval skip the human. Set false to have a human approve every agent request."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "agent_credential_max_lifetime" {
-  description = "Emitted as agents.credential_max_lifetime in the runtime options."
+  description = "Emitted as agents.credential_max_lifetime in the runtime options when set, such as \"30d\": every agent credential then needs an expiry within it. Null (the default): no cap, and credentials may be issued without an expiry."
   type        = string
-  default     = "30d"
+  default     = null
 }
 
 variable "agent_report_retention" {

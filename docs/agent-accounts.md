@@ -1,10 +1,23 @@
 # Agent accounts
 
 An agent account is an identity for a non-human client, such as an automation
-job or an AI agent. An administrator creates the account and issues it one
-credential. With that credential the agent can only ask for time-boxed access
-and use what a human granted. The `warpgate-agent` command-line client wraps
-the whole flow.
+job or an AI agent. An administrator creates the account, gives it access
+roles and issues it a credential. With that credential the agent can only ask
+for time-boxed access (tickets) and use them. Within the scope its roles allow
+(its pre-allowed scope), a request is approved without a human; anything
+beyond that waits for a human's approval or is refused. The `warpgate-agent`
+command-line client wraps the whole flow.
+
+> **Changed defaults.** Agent requests within the pre-allowed scope are now
+> approved without a human by default (`agents.auto_approve` defaults to
+> `true`), also when self-service tickets are off for people, and agent
+> credentials no longer have to expire (`agents.credential_max_lifetime` is
+> unset by default). An installation that upgrades without these keys in its
+> configuration file changes behaviour. To keep a human approving every agent
+> request, add `auto_approve: false` under `agents:`; to keep the earlier
+> mandatory expiry, add `credential_max_lifetime: 30d`. Turning
+> `ticket_self_service_enabled` off no longer stops agents; see
+> [Stopping an agent](#stopping-an-agent).
 
 ## What an agent can and cannot do
 
@@ -12,7 +25,7 @@ the whole flow.
 | --- | --- |
 | Identify itself (`whoami`) | Sign in to the web interface or hold a cookie session |
 | List the targets its access roles grant | See or request targets outside its roles, even when users may request any target |
-| Request a ticket for one of those targets, with a duration and a reason | Request permanent access, or be approved for it |
+| Request a ticket for one of those targets, with a duration and a reason; it is approved without a human unless the target requires approval | Request permanent access, or be approved for it; skip the human on a target that requires approval |
 | Read the status of its own requests | Read other identities' requests or any other API |
 | Activate its own approved request and receive the ticket once | Log in to SSH or any other listener with a password, key, OTP, certificate, SSO or user API token |
 | Use the ticket on the target's listener | Hold an admin role or any admin permission |
@@ -35,13 +48,21 @@ These properties are enforced by the gateway, not by the client:
   admin permission set is always empty, and a user API token never acts for
   an agent.
 * An agent's request is approved automatically only if the same request from
-  a human would be **and** the operator set `agents.auto_approve: true`. A
-  target with `ticket_require_approval` always waits for a human. Agents and
-  people go through the same rules in
+  a human would be (the agent holds a role for the target,
+  `ticket_auto_approve_existing_access` is on, the default, and the target
+  does not require approval) **and** `agents.auto_approve` is on, the
+  default. A target with `ticket_require_approval` always waits for a human.
+  Agents and people go through the same rules in
   `warpgate_common::ticket_request_policy`: `may_request_target`,
   `may_request_permanent` and `auto_approves_request` add the agent
-  conditions to the human rule. Kani proves they are never wider for agents
-  than for people (`security/kani/ticket_requests.rs`).
+  conditions to the human rule. For these three rules (which targets may be
+  requested, permanent access, approval without a human) Kani proves an agent
+  is never wider than a person (`security/kani/ticket_requests.rs`).
+* The one exception is the self-service switch
+  (`ticket_self_service_enabled`), which is for people: an agent may request
+  tickets also while it is off (`requests_open`). Its requests stay bounded
+  by its roles and the target's settings above; Kani proves the switch decides
+  a person's requests exactly as before.
 * An approval is not a standing grant. Activation decides again, from the
   state at that moment, whether the requester could still request the target
   (`may_request_target`): an agent whose role was removed after approval
@@ -62,11 +83,14 @@ account, not a user token, for automation.
 
 ```yaml
 agents:
-  # Longest lifetime of an agent credential (default 30 days)
-  credential_max_lifetime: 30d
-  # Let agent requests skip the human when the same request from a user
-  # would be auto-approved. Off by default.
-  auto_approve: false
+  # Requests within the agent's pre-allowed scope (a target its roles grant
+  # that does not require approval) skip the human. On by default; set to
+  # false to have a human approve every agent request.
+  auto_approve: true
+  # Optional cap on agent credentials. Unset by default: no cap, and a
+  # credential may be issued without an expiry. When set, every credential
+  # needs an expiry within it.
+  # credential_max_lifetime: 30d
   reports:
     # Reports older than this are deleted (default 365 days)
     retention: 365d
@@ -78,17 +102,21 @@ agents:
 These limits live in the configuration file rather than in the admin
 interface, so a compromised administrator session cannot widen them.
 
-Enable self-service tickets (`ticket_self_service_enabled`). For SSH, the
-[short-lived access settings](ssh-short-lived-access.md) apply to agents too;
-`ssh.ticket_max_ttl` with a single use per ticket is recommended.
+Agents do not need self-service tickets (`ticket_self_service_enabled`) to
+be on; that switch is for people. Time limits belong on tickets: agent
+requests must name a duration, capped by the target's and the global maximum.
+For SSH, the [short-lived access settings](ssh-short-lived-access.md) apply to
+agents too; `ssh.ticket_max_ttl` with a single use per ticket is recommended.
 
 Model the tiers with targets and roles:
 
-| Tier | Target setting | Agent role |
-| --- | --- | --- |
-| Read-only | `ticket_require_approval: false` | Granted; auto-approved only with `agents.auto_approve: true` |
-| Change | `ticket_require_approval: true` | Granted; a human approves each request |
-| Administrative (root) | any | Never granted to an agent |
+| Tier | Target setting | Agent role | Approval |
+| --- | --- | --- | --- |
+| Pre-allowed | `ticket_require_approval: false` | Granted | None: approved without a human |
+| Needs approval | `ticket_require_approval: true` | Granted | A human approves each request |
+| Out of scope | any | Not granted | Refused (the target looks missing) |
+
+Never give an agent a role for administrative (root) access.
 
 ## Setting up an agent
 
@@ -107,17 +135,33 @@ Model the tiers with targets and roles:
    roles are not granted to agents.
 3. **Issue a credential** on the agent's page, or
    `POST /@warpgate/admin/api/agents/<agent id>/credentials` with
-   `{"label": "ci", "expiry": "<RFC 3339>", "allowed_source_ranges":
-   ["100.64.0.0/10"]}`. The expiry is mandatory and capped by
-   `agents.credential_max_lifetime`. The secret is shown once and stored only
-   as a SHA-256 hash; the call needs a recent sign-in when made from the web
-   interface. Hand the secret to the agent through your secret store.
-4. **Rotate** before expiry: issue a second credential (an agent holds at
-   most two unexpired credentials), switch the agent, then revoke the old one.
-   The agent's page shows the last use time and source address of each
-   credential.
+   `{"label": "ci", "allowed_source_ranges": ["100.64.0.0/10"]}`. By
+   default the credential does not expire and works until it is revoked; add
+   `"expiry": "<RFC 3339>"` to give it one. When the operator sets
+   `agents.credential_max_lifetime`, an expiry is required and capped by it.
+   The secret is shown once and stored only as a SHA-256 hash; the call needs
+   a recent sign-in when made from the web interface. Hand the secret to the
+   agent through your secret store.
+4. **Rotate** from time to time: issue a second credential (an agent holds at
+   most two usable credentials, counting those that do not expire), switch
+   the agent, then revoke the old one. The agent's page shows the last use
+   time and source address of each credential.
 5. **Revoke** a credential or delete the agent at any time; it stops working
    at the next request. Deleting the agent also closes its sessions.
+
+## Stopping an agent
+
+The self-service switch does not stop agents. To stop one, or all:
+
+* delete it, or revoke its credentials;
+* remove its access role, so no target is in its scope (an approved request
+  can then no longer be activated either);
+* close a target to ticket requests (`ticket_requests_disabled`), or make it
+  need a human (`ticket_require_approval`);
+* set `agents.auto_approve: false`, so a human approves every agent request.
+
+An installation that has agents with self-service tickets off for people:
+after upgrading, those agents can request tickets within their roles.
 
 The gateway's SSH host public key, which the agent pins, is listed under
 *Manage → SSH keys* in the admin interface.
@@ -238,7 +282,7 @@ output belongs to the remote command; its `data` has `request`,
 | 2 | | Invalid command line |
 | 3 | `config` | Missing or unsafe configuration (e.g. a credential file readable by others) |
 | 4 | `auth` | Credential unknown, expired, revoked or used from a disallowed address: ask for a new one |
-| 5 | `not_allowed` | Target not granted or unknown, not this agent's request, or self-service disabled |
+| 5 | `not_allowed` | Target not granted or unknown, or not this agent's request |
 | 6 | `denied` | A human denied the request |
 | 7 | `expired` | Request already activated, or its target is gone: file a new request |
 | 8 | `timeout` | Still pending: a human must approve it; `wait` again |

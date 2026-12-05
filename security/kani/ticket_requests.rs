@@ -5,7 +5,7 @@ use ticket_request_policy::{
     Activation, MIN_REQUESTED_SECONDS, PERMANENT_AS_TEMPORARY_SECONDS, RequestStatus, activation,
     activation_duration, auto_approves, auto_approves_request, default_duration,
     may_request_permanent, may_request_target, may_request_ticket_for, requested_duration,
-    resolved_duration,
+    requests_open, resolved_duration,
 };
 
 fn any_status() -> RequestStatus {
@@ -223,8 +223,9 @@ fn approving_as_permanent_stores_no_lifetime() {
 }
 
 /// docs/agent-accounts.md: an agent's request is approved automatically only
-/// if the same request from a person would be and the operator set
-/// `agents.auto_approve`. For a person the rule is exactly the one above.
+/// if the same request from a person would be, and never once the operator
+/// turns `agents.auto_approve` off. For a person the rule is exactly the one
+/// above.
 #[kani::proof]
 fn agent_auto_approval_is_never_wider_than_for_a_person() {
     let permanent: bool = kani::any();
@@ -266,7 +267,7 @@ fn agents_request_only_within_their_roles_and_never_permanently() {
         assert_eq!(may, may_request_ticket_for(show_all, role_holders_only, holds_role));
         assert!(may_request_permanent(false));
     }
-    // Never wider for an agent
+    // For the target choice, never wider for an agent
     if may_request_target(show_all, role_holders_only, holds_role, true) {
         assert!(may_request_target(show_all, role_holders_only, holds_role, false));
     }
@@ -297,4 +298,24 @@ fn activation_needs_the_eligibility_that_a_new_request_would() {
         is_agent && !holds_role && decision == Activation::NoLongerEligible,
         "an agent without its role is refused"
     );
+}
+
+/// docs/agent-accounts.md: the self-service switch decides a person's
+/// requests exactly as before; it does not apply to an agent, whose requests
+/// are bounded by its roles instead (see the properties above). This is the
+/// one rule under which an agent may do what a person may not.
+#[kani::proof]
+fn the_self_service_switch_governs_people_only() {
+    let enabled: bool = kani::any();
+    let is_agent: bool = kani::any();
+    let open = requests_open(enabled, is_agent);
+
+    if !is_agent {
+        assert_eq!(open, enabled);
+    }
+    if is_agent {
+        assert!(open);
+    }
+    kani::cover!(open && is_agent && !enabled, "an agent requests with self-service off");
+    kani::cover!(!open, "a person is refused with self-service off");
 }
