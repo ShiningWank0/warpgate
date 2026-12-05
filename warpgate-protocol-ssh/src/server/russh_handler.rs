@@ -35,6 +35,7 @@ impl Debug for ChannelOpenHandleWrapper {
 
 /// The reply to an exec, shell or subsystem request: success or failure,
 /// and with a failure optionally a fixed notice for the client's stderr
+/// (see [`RequestAnswer::answer`] for how a refusal with a notice ends)
 #[derive(Debug)]
 pub struct RequestReply {
     accepted: oneshot::Sender<bool>,
@@ -67,7 +68,7 @@ impl RequestReply {
         self.accepted.send(accepted)
     }
 
-    /// Fails the request and sends `notice` to the client's stderr first
+    /// Refuses the request with `notice` on the client's stderr
     pub fn refuse_with(self, notice: &'static RefusalNotice) -> Result<(), bool> {
         if let Some(sender) = self.notice {
             let _ = sender.send(notice);
@@ -88,20 +89,35 @@ impl From<oneshot::Sender<bool>> for RequestReply {
 
 impl RequestAnswer {
     /// Waits for the session's decision and answers the client. A dropped
-    /// reply is a failure. The notice of a refusal goes out on the channel's
-    /// stderr just before the failure, so that the client prints it
+    /// reply is a failure.
+    ///
+    /// A refusal with a notice is not answered with a channel failure:
+    /// OpenSSH frees the channel on the failure without writing out the
+    /// stderr it has buffered for it, so the notice would never be shown.
+    /// Instead the request is acknowledged and the channel ends at once with
+    /// the notice on its stderr and exit status 255 (what ssh itself exits
+    /// with when a request fails). Nothing is started: the session never
+    /// passes the refused request on to the target, and the channel closes
+    /// here, before the client can send anything more on it
     async fn answer(self, channel: ChannelId, session: &mut Session) -> Result<(), anyhow::Error> {
         if self.accepted.await.unwrap_or(false) {
             session.channel_success(channel)?;
+        } else if let Ok(notice) = self.notice.await {
+            session.channel_success(channel)?;
+            session.extended_data(channel, 1, notice.line().into_bytes())?;
+            session.exit_status_request(channel, REFUSED_EXIT_STATUS)?;
+            session.eof(channel)?;
+            session.close(channel)?;
         } else {
-            if let Ok(notice) = self.notice.await {
-                session.extended_data(channel, 1, notice.line().into_bytes())?;
-            }
             session.channel_failure(channel)?;
         }
         Ok(())
     }
 }
+
+/// The exit status a channel ends with when its request was refused with a
+/// notice
+pub const REFUSED_EXIT_STATUS: u32 = 255;
 
 #[derive(Debug)]
 pub enum ServerHandlerEvent {

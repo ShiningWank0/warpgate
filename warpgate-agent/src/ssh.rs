@@ -269,7 +269,7 @@ pub fn run(mut command: Command) -> Result<u8> {
 /// code, if its standard error had one
 fn outcome(code: Option<i32>, refusal: Option<String>) -> Result<u8> {
     match (code, refusal) {
-        // ssh exits with 255 when the gateway fails the exec request. A
+        // The gateway ends a refused command with exit status 255. A
         // refusal line alone is not trusted: the remote command's own output
         // could contain one
         (Some(255), Some(reason)) => Err(AgentError::new(
@@ -291,7 +291,8 @@ fn outcome(code: Option<i32>, refusal: Option<String>) -> Result<u8> {
 }
 
 /// What the gateway's refusal lines start with (one line on the channel's
-/// stderr before it fails the request): `warpgate: refused: <code>: <sentence>`
+/// stderr, after which the channel ends with exit status 255):
+/// `warpgate: refused: <code>: <sentence>`
 const REFUSAL_PREFIX: &[u8] = b"warpgate: refused: ";
 /// Longer lines are passed on but not looked at
 const MAX_SCANNED_LINE: usize = 256;
@@ -401,7 +402,7 @@ mod tests {
 
     #[test]
     fn the_refusal_line_is_found_and_everything_is_passed_on() {
-        let input = b"remote noise\nwarpgate: refused: channel_not_allowed: This target's channel policy does not allow this kind of request.\nexec request failed on channel 0\r\n";
+        let input = b"remote noise\nwarpgate: refused: channel_not_allowed: This target's channel policy does not allow this kind of request.\nmore remote noise\r\n";
         let mut copied = Vec::new();
         let found = relay_stderr(&input[..], &mut copied);
         assert_eq!(found.as_deref(), Some("channel_not_allowed"));

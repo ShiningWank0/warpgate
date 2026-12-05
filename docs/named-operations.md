@@ -13,7 +13,7 @@ unit-logs unit=nginx.service lines=50 since=2h
 ```mermaid
 flowchart LR
     A["エージェント"] -->|"exec 要求"| W{"Warpgate<br/>カタログと型で検査"}
-    W -->|拒否| X["理由の 1 行（標準エラー）、<br/>SSH の失敗応答と監査イベント"]
+    W -->|拒否| X["理由の 1 行（標準エラー）、<br/>終了状態 255 と監査イベント"]
     W -->|"正規化した要求"| D{"ターゲットの dispatcher<br/>root 所有のカタログで再検査"}
     D -->|拒否| Y["終了コード 126"]
     D -->|許可| P["登録したプログラムを<br/>シェルを通さず直接起動"]
@@ -254,14 +254,17 @@ spec:
 
 ### クライアントに伝える理由
 
-Warpgate は exec の要求を断るとき、失敗の応答の直前に、チャネルの標準エラーへ
-理由を 1 行送ります。OpenSSH のクライアントはこれをリモートのエラー出力として
-表示し、終了コード 255 で終わります。
+Warpgate は exec の要求を断るとき、チャネルの標準エラーへ理由を 1 行送り、
+終了状態 255 でチャネルを終えます。要求はターゲットへ送りません。OpenSSH の
+クライアントはこの行をリモートのエラー出力として表示し、終了コード 255 で
+終わります。
 
 ```text
 warpgate: refused: invalid_value: An argument's value does not fit the argument's type.
-exec request failed on channel 0
 ```
+
+SSH の失敗の応答（`channel_failure`）は使いません。OpenSSH は失敗の応答と一緒に
+届いた標準エラーを表示せずに捨てるため、理由が届かないからです。
 
 `warpgate-agent ssh` はこの行を見つけると、`not_allowed`（終了コード 5）と
 `reason`（下のコード）、次にすることの `hint` を返します

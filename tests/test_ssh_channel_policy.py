@@ -80,8 +80,8 @@ class Test:
         assert client.returncode == 0
         assert b"allowed" in stdout
 
-        # An interactive shell is refused with an SSH failure, not a dropped
-        # connection, and nothing reaches the target
+        # An interactive shell is refused with exit status 255 and the reason,
+        # not a dropped connection, and nothing reaches the target
         client = processes.start_ssh_client(
             login,
             "-p",

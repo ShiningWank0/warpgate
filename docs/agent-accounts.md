@@ -273,13 +273,18 @@ interface. The chat buttons set only a fixed text (`Denied from Slack`,
 #### Why the gateway refused a command
 
 When the gateway refuses the command of `ssh` (exec), it writes one line to
-the channel's standard error and then fails the request. OpenSSH prints the
-line like any remote error output and exits with 255:
+the channel's standard error and ends the channel with exit status 255,
+without passing the command on to the target. OpenSSH prints the line like
+any remote error output and exits with 255:
 
 ```text
 warpgate: refused: operation_not_available: No such operation is available to you on this target.
-exec request failed on channel 0
 ```
+
+The gateway does not answer with an SSH request failure here: OpenSSH drops
+standard error that arrives with a failed request, so the reason would never
+be shown. A shell or subsystem request (SFTP) the channel policy refuses ends
+the same way.
 
 `warpgate-agent ssh` passes ssh's standard error on unchanged. When ssh exits
 with 255 and its standard error has such a line, it reports `not_allowed`

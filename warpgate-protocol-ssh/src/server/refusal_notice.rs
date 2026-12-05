@@ -1,9 +1,10 @@
 //! The reason the gateway gives a client when it refuses a request on a
 //! session channel (exec, shell, subsystem).
 //!
-//! The notice is one line on the channel's stderr, sent just before the
-//! channel failure, so that an SSH client prints it like any remote error
-//! output:
+//! The notice is one line on the channel's stderr, after which the channel
+//! ends with exit status 255, so that an SSH client prints it like any
+//! remote error output and exits with 255 (see `RequestAnswer::answer` for
+//! why the request is not failed instead):
 //!
 //! ```text
 //! warpgate: refused: operation_not_available: No such operation is available to you on this target.

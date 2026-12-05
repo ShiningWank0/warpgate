@@ -263,7 +263,7 @@ impl NamedGate {
             granted: &self.allow_change,
         };
         let invocation = decide(catalog, request, &allowed).map_err(|refusal| {
-            let available = self.available(catalog, request, &allowed);
+            let available = Self::available(catalog, request, &allowed);
             (
                 refusal.reason(),
                 refusal_notice::for_named_refusal(&refusal, available),
@@ -275,7 +275,7 @@ impl NamedGate {
     /// Whether the operation a request names exists and may run, whatever
     /// its arguments. Only chooses the notice of a refusal; the decision is
     /// `decide`'s alone
-    fn available(&self, catalog: &Catalog, request: &[u8], allowed: &Allowed<'_>) -> bool {
+    fn available(catalog: &Catalog, request: &[u8], allowed: &Allowed<'_>) -> bool {
         warpgate_named_ops::request::parse(request)
             .ok()
             .and_then(|parsed| catalog.operation(parsed.operation))
