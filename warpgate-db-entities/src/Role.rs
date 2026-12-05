@@ -17,6 +17,11 @@ pub struct Model {
     pub description: String,
     pub is_default: bool,
     pub provider: Option<ProviderId>,
+    /// Any command may run on the role's targets. Otherwise only the
+    /// registered commands assigned to the role (`role_commands`)
+    pub any_command: bool,
+    /// Secrets in the output of the role's sessions are not masked
+    pub secrets_unmasked: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -46,6 +51,16 @@ impl Related<super::User::Entity> for Entity {
                     super::UserRoleAssignment::Entity::active_condition(assignment)
                 }),
         )
+    }
+}
+
+impl Related<super::RegisteredCommand::Entity> for Entity {
+    fn to() -> RelationDef {
+        super::RoleCommand::Relation::Command.def()
+    }
+
+    fn via() -> Option<RelationDef> {
+        Some(super::RoleCommand::Relation::Role.def().rev())
     }
 }
 
@@ -81,6 +96,8 @@ impl From<Model> for Role {
             description: model.description,
             is_default: model.is_default,
             provider: model.provider,
+            any_command: model.any_command,
+            secrets_unmasked: model.secrets_unmasked,
         }
     }
 }
