@@ -304,9 +304,11 @@ target or the gateway's configuration.
 The connection spends the ticket, so any retry needs a new request. See
 [named operations](named-operations.md) for which codes are merged and why.
 A refusal line alone is not trusted: the remote command's own output could
-contain one, so it counts only when ssh exits with 255. Exit 255 without such
-a line stays `ssh` (exit 12): ssh could not connect or authenticate, or the
-ticket was refused at the SSH listener, where the gateway gives no reason.
+contain one, so it counts only when ssh exits with 255. A command on the
+target that prints such a line and exits with 255 looks the same to the
+client. Exit 255 without such a line stays `ssh` (exit 12): ssh could not
+connect or authenticate, or the ticket was refused at the SSH listener, where
+the gateway gives no reason.
 
 ### Example
 
