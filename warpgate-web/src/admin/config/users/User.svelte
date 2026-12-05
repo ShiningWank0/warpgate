@@ -432,6 +432,7 @@
                             username={user.username}
                             bind:credentialPolicy={user.credentialPolicy}
                             ldapLinked={!!user.ldapServerId}
+                            {isSelf}
                         />
                     </Section>
                 {/if}

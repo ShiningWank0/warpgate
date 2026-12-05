@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::CredentialKind;
+use super::entry_point_policy::{DisabledEntryPoints, EntryPoint, gate};
 use super::mfa_policy::{MfaDecision, mfa_decision, missing_mfa_factors};
 use crate::Protocol;
 
@@ -32,6 +33,41 @@ pub struct AllCredentialsPolicy {
 pub struct PerProtocolCredentialPolicy {
     pub protocols: HashMap<Protocol, Box<dyn CredentialPolicy + Send + Sync>>,
     pub default: Box<dyn CredentialPolicy + Send + Sync>,
+}
+
+/// The outermost policy of a user who has entry points disabled: there, the
+/// login is refused whatever the credentials; elsewhere `inner` decides.
+pub struct EntryPointPolicy {
+    pub disabled: DisabledEntryPoints,
+    pub inner: Box<dyn CredentialPolicy + Send + Sync>,
+}
+
+/// The entry point a protocol is.
+pub const fn entry_point(protocol: Protocol) -> EntryPoint {
+    match protocol {
+        Protocol::Http => EntryPoint::Http,
+        Protocol::Ssh => EntryPoint::Ssh,
+        Protocol::MySql => EntryPoint::MySql,
+        Protocol::Postgres => EntryPoint::Postgres,
+        Protocol::Kubernetes => EntryPoint::Kubernetes,
+        Protocol::Vnc => EntryPoint::Vnc,
+        Protocol::Rdp => EntryPoint::Rdp,
+    }
+}
+
+impl CredentialPolicy for EntryPointPolicy {
+    fn is_sufficient(
+        &self,
+        protocol: Protocol,
+        valid_credentials: &HashSet<CredentialKind>,
+    ) -> CredentialPolicyResponse {
+        gate(
+            self.disabled,
+            entry_point(protocol),
+            || self.inner.is_sufficient(protocol, valid_credentials),
+            CredentialPolicyResponse::Refused,
+        )
+    }
 }
 
 /// Wrapper policy that slaps a `required` MFA factor on top of another one
@@ -429,6 +465,104 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    const ALL_KINDS: [CredentialKind; 6] = [
+        CredentialKind::Password,
+        CredentialKind::PublicKey,
+        CredentialKind::Certificate,
+        CredentialKind::Totp,
+        CredentialKind::Sso,
+        CredentialKind::WebUserApproval,
+    ];
+
+    /// Every set of credential kinds a login can have verified.
+    fn every_credential_set() -> Vec<HashSet<CredentialKind>> {
+        (0u32..1 << ALL_KINDS.len())
+            .map(|bits| {
+                ALL_KINDS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| bits & (1 << i) != 0)
+                    .map(|(_, kind)| *kind)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The policies a user can have under the gate: any credential, a
+    /// required combination, and either of them under enforced MFA.
+    fn inner_policies() -> Vec<Box<dyn CredentialPolicy + Send + Sync>> {
+        let all = || kinds(&ALL_KINDS);
+        let any = || -> Box<dyn CredentialPolicy + Send + Sync> {
+            Box::new(AnySingleCredentialPolicy {
+                supported_credential_types: all(),
+            })
+        };
+        let required = || -> Box<dyn CredentialPolicy + Send + Sync> {
+            Box::new(AllCredentialsPolicy {
+                required_credential_types: kinds(&[CredentialKind::PublicKey]),
+                supported_credential_types: all(),
+            })
+        };
+        let mfa = |inner| -> Box<dyn CredentialPolicy + Send + Sync> {
+            Box::new(MfaEnforcementPolicy {
+                inner,
+                required: Protocol::all()
+                    .map(|protocol| (protocol, CredentialKind::Totp))
+                    .collect(),
+                supported_credential_types: all(),
+            })
+        };
+        vec![any(), required(), mfa(any()), mfa(required())]
+    }
+
+    fn same(a: &CredentialPolicyResponse, b: &CredentialPolicyResponse) -> bool {
+        match (a, b) {
+            (CredentialPolicyResponse::Ok, CredentialPolicyResponse::Ok)
+            | (CredentialPolicyResponse::Refused, CredentialPolicyResponse::Refused) => true,
+            (CredentialPolicyResponse::Need(a), CredentialPolicyResponse::Need(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn security_invariant_a_disabled_entry_point_refuses_every_credential_set() {
+        for disabled in Protocol::all() {
+            for inner in inner_policies() {
+                let policy = EntryPointPolicy {
+                    disabled: DisabledEntryPoints::NONE.with(entry_point(disabled)),
+                    inner,
+                };
+                for credentials in every_credential_set() {
+                    for protocol in Protocol::all() {
+                        let answer = policy.is_sufficient(protocol, &credentials);
+                        if protocol == disabled {
+                            assert!(
+                                matches!(answer, CredentialPolicyResponse::Refused),
+                                "{protocol:?} with {credentials:?}"
+                            );
+                        } else {
+                            let unchanged = policy.inner.is_sufficient(protocol, &credentials);
+                            assert!(
+                                same(&answer, &unchanged),
+                                "{protocol:?} with {credentials:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_protocol_is_its_own_entry_point() {
+        for a in Protocol::all() {
+            let disabled = DisabledEntryPoints::NONE.with(entry_point(a));
+            for b in Protocol::all() {
+                assert_eq!(disabled.contains(entry_point(b)), a == b, "{a:?} {b:?}");
             }
         }
     }

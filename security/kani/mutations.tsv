@@ -65,3 +65,8 @@ terminal_input	warpgate-common/src/terminal_input.rs	value.saturating_mul(10)	va
 terminal_input	warpgate-common/src/terminal_input.rs	out.push_number(value);	
 terminal_input	warpgate-common/src/terminal_input.rs	} else if len < MAX_STRING_BODY {	} else if true {
 terminal_input	warpgate-common/src/terminal_input.rs	(mode, Output::byte(byte))	(mode, Output::empty())
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 & entry.bit() != 0	        self.0 & entry.bit() == 0
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(self.0 | entry.bit())	        Self(self.0)
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true

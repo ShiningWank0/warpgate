@@ -1,9 +1,11 @@
 mod cred;
+mod entry_point_policy;
 mod mfa_policy;
 mod policy;
 mod selector;
 mod state;
 pub use cred::*;
+pub use entry_point_policy::{DisabledEntryPoints, EntryPoint, gate as entry_point_gate};
 pub use policy::*;
 pub use selector::*;
 pub use state::*;

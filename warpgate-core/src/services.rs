@@ -344,6 +344,10 @@ impl Services {
         )
         .await?;
 
+        // The credential policy refuses such a login whatever is presented;
+        // this records the attempt
+        crate::auth_state_store::refused_at_entry_point(&user, protocol, "login", remote_ip);
+
         // Link user session to this node which is gonna hold the auth state
         UserSession::Entity::update_many()
             .col_expr(

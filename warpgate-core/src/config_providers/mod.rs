@@ -430,6 +430,11 @@ pub async fn validate_ticket(
             return Ok(None);
         }
 
+        // "Disabled" covers tickets too
+        if crate::auth_state_store::refused_at_entry_point(&user, protocol, "ticket", remote_ip) {
+            return Ok(None);
+        }
+
         let Some(ticket_target) = e::Target::Entity::find_by_id(ticket.target_id)
             .one(db)
             .await?

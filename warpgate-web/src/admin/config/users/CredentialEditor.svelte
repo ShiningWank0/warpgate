@@ -56,12 +56,15 @@
         username: string
         credentialPolicy: UserRequireCredentialsPolicy
         ldapLinked?: boolean
+        // The signed-in administrator's own user
+        isSelf?: boolean
     }
     let {
         userId,
         username,
         credentialPolicy = $bindable(),
         ldapLinked = false,
+        isSelf = false,
     }: Props = $props()
 
     let credentials: ExistingCredential[] = $state([])
@@ -537,6 +540,7 @@
         bind:value={credentialPolicy}
         existingCredentials={credentials}
         {globalParameters}
+        ownPolicy={isSelf}
     />
 </Loadable>
 

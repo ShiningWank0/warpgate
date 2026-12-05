@@ -11,8 +11,8 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
     AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential, CredentialKind,
-    CredentialPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy, StoredCredential,
-    StoredCredentialFingerprint, StoredCredentialKind,
+    CredentialPolicy, EntryPointPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy,
+    StoredCredential, StoredCredentialFingerprint, StoredCredentialKind,
 };
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
@@ -520,6 +520,11 @@ impl ConfigProvider for DatabaseConfigProvider {
             },
         }) as Box<dyn CredentialPolicy + Sync + Send>;
 
+        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
+            Default::default,
+            UserRequireCredentialsPolicy::disabled_entry_points,
+        );
+
         let policy = if let Some(req) = user.credential_policy.clone() {
             let mut policy = PerProtocolCredentialPolicy {
                 default: default_policy,
@@ -555,6 +560,8 @@ impl ConfigProvider for DatabaseConfigProvider {
                 postgres,
                 vnc,
                 rdp,
+                // Applied around the whole policy below
+                disabled: _,
             } = req;
 
             for (protocol, required) in [
@@ -580,13 +587,24 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         let parameters = entities::Parameters::Entity::get(db).await?;
         let mfa_factors = parameters.mfa_required_factors(&user.credentials);
-        if mfa_factors.is_empty() {
-            Ok(Some(policy))
+        let policy = if mfa_factors.is_empty() {
+            policy
         } else {
-            Ok(Some(Box::new(MfaEnforcementPolicy {
+            Box::new(MfaEnforcementPolicy {
                 inner: policy,
                 required: mfa_factors,
                 supported_credential_types,
+            })
+        };
+
+        // Outermost, so that nothing inside (MFA included) can let a login
+        // through an entry point the user may not use
+        if disabled_entry_points.is_empty() {
+            Ok(Some(policy))
+        } else {
+            Ok(Some(Box::new(EntryPointPolicy {
+                disabled: disabled_entry_points,
+                inner: policy,
             })))
         }
     }
@@ -1507,6 +1525,68 @@ mod tests {
                 panic!("expected Need for {username}");
             };
             assert_eq!(needed, [expected].into_iter().collect(), "user: {username}");
+        }
+    }
+
+    /// SSH disabled for a user with a password, also under required MFA: SSH
+    /// refuses whatever is presented; HTTP still lets the password in (and
+    /// asks for MFA where it is required).
+    #[tokio::test]
+    async fn security_invariant_a_disabled_entry_point_refuses_the_login() {
+        use sea_orm::IntoActiveModel;
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        user_with_password(&db, "no-ssh", "password").await;
+        let mut user = entities::User::Entity::find()
+            .filter(entities::User::Column::Username.eq("no-ssh"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        user.credential_policy = Set(serde_json::json!({"disabled": ["ssh"]}));
+        user.update(&db).await.unwrap();
+
+        let provider = DatabaseConfigProvider::new(&db);
+        let everything: HashSet<_> = [
+            CredentialKind::Password,
+            CredentialKind::PublicKey,
+            CredentialKind::Totp,
+            CredentialKind::WebUserApproval,
+        ]
+        .into_iter()
+        .collect();
+        let password: HashSet<_> = [CredentialKind::Password].into_iter().collect();
+
+        for mfa in [
+            entities::Parameters::MfaEnforcement::Off,
+            entities::Parameters::MfaEnforcement::Require,
+        ] {
+            let mut parameters = entities::Parameters::Entity::get(&db)
+                .await
+                .unwrap()
+                .into_active_model();
+            parameters.mfa_enforcement = Set(mfa);
+            parameters.update(&db).await.unwrap();
+
+            let policy = provider
+                .get_credential_policy("no-ssh", &[CredentialKind::Password])
+                .await
+                .unwrap()
+                .unwrap();
+            for valid in [HashSet::new(), password.clone(), everything.clone()] {
+                assert!(matches!(
+                    policy.is_sufficient(Protocol::Ssh, &valid),
+                    CredentialPolicyResponse::Refused
+                ));
+            }
+            let http = policy.is_sufficient(Protocol::Http, &password);
+            assert!(!matches!(http, CredentialPolicyResponse::Refused));
+            if mfa == entities::Parameters::MfaEnforcement::Off {
+                assert!(matches!(http, CredentialPolicyResponse::Ok));
+            }
         }
     }
 
