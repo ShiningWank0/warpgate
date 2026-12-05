@@ -13,8 +13,8 @@ use defaults::{
     _default_discord_alert_events, _default_false, _default_http_listen,
     _default_kubernetes_listen, _default_mysql_advertised_version, _default_mysql_listen,
     _default_postgres_listen, _default_rdp_listen, _default_recordings_path, _default_retention,
-    _default_session_max_age, _default_ssh_inactivity_timeout, _default_ssh_listen,
-    _default_ssh_target_handshake_timeout, _default_vnc_listen,
+    _default_session_max_age, _default_slack_alert_events, _default_ssh_inactivity_timeout,
+    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Enum, Object, Union};
@@ -1131,10 +1131,14 @@ pub struct DiscordConfig {
     #[serde(default)]
     pub admin_url: Option<String>,
 
-    /// Channel IDs (numeric) per kind of notification. A kind without a
-    /// channel is not posted.
+    /// Channel IDs (numeric) per kind of post. `approvals` is required
+    /// while the integration is enabled.
     #[serde(default)]
     pub channels: DiscordChannels,
+
+    /// Which kinds besides approvals are posted (see [`ChatPosts`]).
+    #[serde(default)]
+    pub posts: ChatPosts,
 
     #[serde(default)]
     pub chat_approval: ChatApprovalConfig,
@@ -1162,6 +1166,7 @@ impl Default for DiscordConfig {
             bot_token: None,
             admin_url: None,
             channels: <_>::default(),
+            posts: <_>::default(),
             chat_approval: <_>::default(),
             alert_events: _default_discord_alert_events(),
             record_thread_comments: false,
@@ -1173,10 +1178,11 @@ impl Default for DiscordConfig {
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiscordChannels {
-    /// Ticket requests and their decisions.
+    /// Ticket requests and their decisions. Required while the integration
+    /// is enabled.
     #[serde(default)]
     pub approvals: Option<String>,
-    /// Security alerts (see `alert_events`).
+    /// Security alerts: attempts Warpgate refused (see `alert_events`).
     #[serde(default)]
     pub alerts: Option<String>,
     /// Agent reports of kind `periodic_check`.
@@ -1188,6 +1194,38 @@ pub struct DiscordChannels {
     /// Agent reports of kind `work_log`.
     #[serde(default)]
     pub work_logs: Option<String>,
+}
+
+/// Which kinds of post a chat integration sends besides ticket requests
+/// (which are always posted while the integration is enabled). Each switch
+/// left unset is on exactly when the kind's channel is set, so a
+/// configuration written before these switches existed keeps behaving the
+/// same. A switch set to `true` needs the kind's channel. A kind switched on
+/// posts what happens from then on, never what happened while it was off.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatPosts {
+    /// Security alerts: the audit events listed in `alert_events`. Each
+    /// reports an attempt Warpgate refused, never access it allowed.
+    #[serde(default)]
+    pub alerts: Option<bool>,
+    /// Agent reports of kind `periodic_check` (title and link, never the body).
+    #[serde(default)]
+    pub periodic_checks: Option<bool>,
+    /// Agent reports of kind `vulnerability` (title and link, never the body).
+    #[serde(default)]
+    pub vulnerabilities: Option<bool>,
+    /// Agent reports of kind `work_log` (title and link, never the body).
+    #[serde(default)]
+    pub work_logs: Option<bool>,
+}
+
+impl ChatPosts {
+    /// Whether a kind is posted: its switch, or when the switch is unset,
+    /// whether the kind has a channel.
+    pub fn on(switch: Option<bool>, channel: Option<&String>) -> bool {
+        switch.unwrap_or(channel.is_some())
+    }
 }
 
 /// Which ticket requests may be approved or denied with chat buttons
@@ -1223,14 +1261,15 @@ impl Default for ChatApprovalConfig {
 
 /// The Slack integration: a Slack app inside Warpgate that connects out to
 /// Slack over Socket Mode to post ticket requests to one channel and receive
-/// Approve/Deny button presses. Warpgate opens no inbound endpoint for Slack.
-/// Off by default.
+/// Approve/Deny button presses there. It can also post security alerts and
+/// agent report notices to channels of their own; those posts are output
+/// only. Warpgate opens no inbound endpoint for Slack. Off by default.
 ///
 /// The tokens never go in this file: they come from the
 /// `WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`
 /// (`xapp-`) environment variables, or from `secret://` references to a
 /// configured secret backend in `bot_token` and `app_token`.
-#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SlackConfig {
     #[serde(default)]
@@ -1268,8 +1307,16 @@ pub struct SlackConfig {
     #[serde(default)]
     pub channels: SlackChannels,
 
+    /// Which kinds besides approvals are posted (see [`ChatPosts`]).
+    #[serde(default)]
+    pub posts: ChatPosts,
+
     #[serde(default)]
     pub chat_approval: ChatApprovalConfig,
+
+    /// Audit event types posted to the alerts channel.
+    #[serde(default = "_default_slack_alert_events")]
+    pub alert_events: Vec<String>,
 
     /// Language of what the app shows in Slack: messages, button labels
     /// and replies to button presses. Records and logs stay in English.
@@ -1293,8 +1340,39 @@ pub enum ChatLanguage {
 pub struct SlackChannels {
     /// The one channel (ID, such as `C0123ABCD`) where ticket requests are
     /// posted and decided. Button presses from any other channel are refused.
+    /// Required while the integration is enabled.
     #[serde(default)]
     pub approvals: Option<String>,
+    /// Security alerts: attempts Warpgate refused (see `alert_events`).
+    #[serde(default)]
+    pub alerts: Option<String>,
+    /// Agent reports of kind `periodic_check`.
+    #[serde(default)]
+    pub periodic_checks: Option<String>,
+    /// Agent reports of kind `vulnerability`.
+    #[serde(default)]
+    pub vulnerabilities: Option<String>,
+    /// Agent reports of kind `work_log`.
+    #[serde(default)]
+    pub work_logs: Option<String>,
+}
+
+impl Default for SlackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_token: None,
+            app_token: None,
+            team_id: None,
+            admin_url: None,
+            proxy: None,
+            channels: <_>::default(),
+            posts: <_>::default(),
+            chat_approval: <_>::default(),
+            alert_events: _default_slack_alert_events(),
+            language: ChatLanguage::default(),
+        }
+    }
 }
 
 /// Storage limits for the reports agents file.

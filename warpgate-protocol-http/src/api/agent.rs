@@ -26,7 +26,7 @@ use warpgate_core::ticket_requests::{
     ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
     activate_ticket_request, create_ticket_request,
 };
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{AgentCredential, AgentReport, Target, Ticket, TicketRequest};
 
 const LIST_LIMIT: u64 = 100;
@@ -118,6 +118,18 @@ enum AgentRequestStatus {
     Denied,
 }
 
+/// Where a human denied a request.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
+#[oai(rename_all = "lowercase")]
+enum AgentDeniedVia {
+    /// The Warpgate admin interface or admin API.
+    Admin,
+    /// A button in Slack.
+    Slack,
+    /// A button in Discord.
+    Discord,
+}
+
 #[derive(Object)]
 struct AgentTicketRequest {
     id: Uuid,
@@ -128,6 +140,10 @@ struct AgentTicketRequest {
     created: OffsetDateTime,
     resolved_at: Option<OffsetDateTime>,
     deny_reason: Option<String>,
+    // Set when a human denied the request: where they did it. Unset for
+    // other statuses and for requests denied before this was recorded. A
+    // plain comment: a doc comment would wrap the enum in `allOf`
+    denied_via: Option<AgentDeniedVia>,
 }
 
 #[derive(Object)]
@@ -321,6 +337,11 @@ fn view(request: TicketRequest::Model, target: String) -> AgentTicketRequest {
         created: request.created,
         resolved_at: request.resolved_at,
         deny_reason: request.deny_reason,
+        denied_via: request.denied_via.map(|via| match via {
+            TicketRequestDeniedVia::Admin => AgentDeniedVia::Admin,
+            TicketRequestDeniedVia::Slack => AgentDeniedVia::Slack,
+            TicketRequestDeniedVia::Discord => AgentDeniedVia::Discord,
+        }),
     }
 }
 

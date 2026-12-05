@@ -313,6 +313,7 @@ async fn request(
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        denied_via: Set(None),
     }
     .insert(db)
     .await
@@ -937,6 +938,7 @@ async fn japanese_posts_and_refusals() {
         elsewhere,
         Some(approver),
         Some("not now".into()),
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
     )
     .await
     .unwrap()
@@ -1282,6 +1284,7 @@ async fn a_burst_larger_than_a_page_is_queued_once_and_the_scan_moves_on() {
             created: Set(now),
             resolved_at: Set(None),
             deny_reason: Set(None),
+            denied_via: Set(None),
         }
         .insert(&db)
         .await
@@ -1395,4 +1398,166 @@ fn settings_are_checked() {
     config.admin_url = None;
     config.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600);
     assert!(Settings::from_config(&config, None).is_err());
+}
+
+async fn audit_entry(db: &DatabaseConnection) -> Uuid {
+    let id = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(id),
+        text: Set("Agent credential refused outside the agent API".into()),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn work_log(db: &DatabaseConnection) -> Uuid {
+    let id = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(id),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("work_log".into()),
+        severity: Set("info".into()),
+        title: Set("rotated logs".into()),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("details".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+/// A kind switched off posts nothing; switched on again, it posts what
+/// happens from then on and not what happened while it was off. The same
+/// for the whole integration.
+#[tokio::test]
+async fn switched_off_kinds_post_nothing_and_switching_on_does_not_replay() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.record_thread_comments = false;
+    discord.channels.alerts = Some("200".into());
+    discord.channels.work_logs = Some("300".into());
+    discord.alert_events = vec!["AgentRequestRefused1".into()];
+    discord.posts.work_logs = Some(false);
+    let bot = bot_with(&db, rest, discord);
+    let set = |edit: fn(&mut DiscordConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.discord) }
+    };
+    let run = || {
+        let bot = bot.clone();
+        async move {
+            notify::scan(&bot).await.unwrap();
+            notify::deliver_due(&bot).await.unwrap();
+        }
+    };
+    let posted = |channel: &'static str, id: Uuid| {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, b)| {
+                    m == "POST"
+                        && p == &format!("channels/{channel}/messages")
+                        && b.to_string().contains(&id.to_string())
+                })
+                .count()
+        }
+    };
+
+    run().await;
+    let alert = audit_entry(&db).await;
+    let log_while_off = work_log(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert).await, 1);
+    assert_eq!(posted("300", log_while_off).await, 0);
+
+    set(|c| c.posts.alerts = Some(false)).await;
+    run().await;
+    let alert_while_off = audit_entry(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert_while_off).await, 0);
+
+    set(|c| {
+        c.posts.alerts = None;
+        c.posts.work_logs = Some(true);
+    })
+    .await;
+    run().await;
+    run().await;
+    assert_eq!(posted("200", alert_while_off).await, 0);
+    assert_eq!(posted("300", log_while_off).await, 0);
+    let alert_after = audit_entry(&db).await;
+    let log_after = work_log(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert_after).await, 1);
+    assert_eq!(posted("300", log_after).await, 1);
+
+    // The whole integration off, then on again
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    set(|c| c.enabled = false).await;
+    run().await;
+    let alert_disabled = audit_entry(&db).await;
+    let request_disabled = request(&db, agent, listed, 600, false).await;
+    notify::integration_off(&db).await.unwrap();
+    set(|c| c.enabled = true).await;
+    run().await;
+    assert_eq!(posted("200", alert_disabled).await, 0);
+    assert_eq!(posted(CHANNEL, request_disabled).await, 0);
+    let request_after = request(&db, agent, listed, 600, false).await;
+    run().await;
+    assert_eq!(posted(CHANNEL, request_after).await, 1);
+}
+
+#[test]
+fn approvals_are_required_and_switched_on_kinds_need_a_channel() {
+    let mut config = discord_config();
+    assert!(Settings::from_config(&config, None).is_ok());
+    config.channels.approvals = None;
+    let refused = Settings::from_config(&config, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("channels.approvals"), "{refused}");
+    // Switched off, it may be missing
+    config.enabled = false;
+    assert!(Settings::from_config(&config, None).is_ok());
+
+    let mut config = discord_config();
+    config.posts.alerts = Some(true);
+    let refused = Settings::from_config(&config, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("channels.alerts"), "{refused}");
+    config.channels.alerts = Some("200".into());
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel.as_deref(), Some("200"));
+    // A channel set and the switch off: not posted
+    config.posts.alerts = Some(false);
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel, None);
+    // No switch: follows the channel, as before the switches existed
+    config.posts.alerts = None;
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel.as_deref(), Some("200"));
 }

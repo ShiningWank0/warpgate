@@ -42,6 +42,21 @@ chat_messages! {
         "Warpgate の管理画面で承認・却下してください（{refusal}）。";
     OpenInWarpgate => "Open in Warpgate", "Warpgate で開く";
 
+    // Security alerts and agent report notices (output only)
+    UnknownEvent => "unknown", "不明";
+    AlertTitle => "Security alert: attempt refused", "セキュリティアラート：拒否された試み";
+    AlertNotice => "Warpgate: security alert {id}", "Warpgate：セキュリティアラート {id}";
+    EventLine => "Event: {event}", "イベント：{event}";
+    DetailLine => "Details: {text}", "詳細：{text}";
+    UserLine => "User: {user}", "ユーザー：{user}";
+    LogEntryLine => "Log entry: {id}", "ログ ID：{id}";
+    ReportTitle => "Agent report", "エージェントレポート";
+    ReportNotice => "Warpgate: agent report {id}", "Warpgate：エージェントレポート {id}";
+    TitleLine => "Title: {title}", "タイトル：{title}";
+    SeverityLine => "Severity: {severity}", "重要度：{severity}";
+    AgentLine => "Agent: {agent}", "エージェント：{agent}";
+    ReportLine => "Report: {id}", "レポート ID：{id}";
+
     // Answers to a button press (only the presser sees them)
     CouldNotProcess => "Warpgate could not process this; decide in the admin interface.",
         "Warpgate で処理できませんでした。管理画面で承認・却下してください。";

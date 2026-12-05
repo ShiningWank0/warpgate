@@ -2159,6 +2159,15 @@
           }
         }
       },
+      "AgentDeniedVia": {
+        "type": "string",
+        "description": "Where a human denied a request.",
+        "enum": [
+          "admin",
+          "slack",
+          "discord"
+        ]
+      },
       "AgentIdentity": {
         "type": "object",
         "title": "AgentIdentity",
@@ -2354,6 +2363,9 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "denied_via": {
+            "$ref": "#/components/schemas/AgentDeniedVia"
           }
         }
       },
@@ -3637,8 +3649,20 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "denied_via": {
+            "$ref": "#/components/schemas/TicketRequestDeniedVia"
           }
         }
+      },
+      "TicketRequestDeniedVia": {
+        "type": "string",
+        "description": "Where a request was denied",
+        "enum": [
+          "admin",
+          "slack",
+          "discord"
+        ]
       },
       "TicketRequestModel": {
         "type": "object",

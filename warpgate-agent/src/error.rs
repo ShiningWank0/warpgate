@@ -65,6 +65,11 @@ impl ErrorKind {
 #[derive(Debug, Serialize)]
 pub struct AgentError {
     pub kind: ErrorKind,
+    /// A stable, finer code within the kind, when there is one: the reason
+    /// the gateway gave for refusing an SSH command, or where a human denied
+    /// the request. See docs/agent-accounts.md.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub message: String,
     /// What the agent can do next.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +83,7 @@ impl AgentError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            reason: None,
             message: message.into(),
             hint: None,
             request_id: None,
@@ -88,6 +94,12 @@ impl AgentError {
     #[must_use]
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    #[must_use]
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
 
@@ -142,5 +154,12 @@ mod tests {
         assert_eq!(v["request_id"], "r1");
         let v = serde_json::to_value(AgentError::config("x")).unwrap();
         assert!(v.get("hint").is_none());
+        assert!(v.get("reason").is_none());
+        let v = serde_json::to_value(
+            AgentError::new(ErrorKind::NotAllowed, "refused").reason("channel_not_allowed"),
+        )
+        .unwrap();
+        assert_eq!(v["reason"], "channel_not_allowed");
+        assert_eq!(v["exit_code"], 5);
     }
 }
