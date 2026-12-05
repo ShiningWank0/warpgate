@@ -24,7 +24,7 @@ use warpgate_db_entities::{
     AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Ticket, TicketRequest, User,
 };
 
-use crate::interactions::chat_request;
+use crate::interactions::{approve_custom_id, chat_request};
 use crate::lang::{self, Msg};
 use crate::text::{inline, message};
 use crate::{Bot, Settings, http};
@@ -411,6 +411,47 @@ fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
     }
 }
 
+/// Rewrites a posted request's message as it stands now, so that it shows
+/// what changed (the marker of a role that became heavier) and its approve
+/// button carries the new weight. A failure is logged; the next press is
+/// checked again either way.
+pub(crate) async fn refresh_request(bot: &Bot, s: &Settings, request_id: Uuid) {
+    let posts = match DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+        .all(&bot.db)
+        .await
+    {
+        Ok(posts) => posts,
+        Err(e) => {
+            warn!(error = %e, "Could not find a Discord request message");
+            return;
+        }
+    };
+    let post = match compose(bot, s, KIND_REQUEST, &request_id.to_string()).await {
+        Ok(Some(post)) => post,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "Could not compose a Discord message again");
+            return;
+        }
+    };
+    let mut edit = post.body;
+    if let Some(object) = edit.as_object_mut() {
+        object.entry("components").or_insert_with(|| json!([]));
+    }
+    for p in posts {
+        if bot
+            .http
+            .edit_message(&p.channel_id, &p.message_id, &edit)
+            .await
+            .is_err()
+        {
+            warn!("Could not update a Discord message to show a change");
+        }
+    }
+}
+
 /// The message for one outbox row, or `None` if there is nothing to post
 /// (the object is gone, or its channel is not configured).
 pub(crate) async fn compose(
@@ -462,7 +503,7 @@ pub(crate) async fn compose(
                             components = Some(json!([{
                                 "type": 1,
                                 "components": [
-                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": format!("wg:approve:{}", request.id)},
+                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": approve_custom_id(request.id, weight)},
                                     {"type": 2, "style": 4, "label": Msg::DenyButton.text(l), "custom_id": format!("wg:deny:{}", request.id)},
                                 ]
                             }]));

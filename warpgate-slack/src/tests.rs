@@ -639,8 +639,22 @@ async fn answers(api: &FakeApi, user: &str) -> Vec<String> {
 
 /// Sends a press and waits for the presser's next private answer.
 async fn press_and_answer(api: &FakeApi, conn: &Conn, p: &PressArgs<'_>) -> String {
+    press_value_and_answer(api, conn, p, None).await
+}
+
+/// The same, with the button's value as given
+async fn press_value_and_answer(
+    api: &FakeApi,
+    conn: &Conn,
+    p: &PressArgs<'_>,
+    value: Option<&str>,
+) -> String {
     let before = answers(api, p.user).await.len();
-    conn.send.send(press(p)).await.unwrap();
+    let mut envelope = press(p);
+    if let Some(value) = value {
+        envelope["payload"]["actions"][0]["value"] = json!(value);
+    }
+    conn.send.send(envelope).await.unwrap();
     let mut out = None;
     for _ in 0..200 {
         let now = answers(api, p.user).await;
@@ -740,7 +754,7 @@ async fn requests_and_buttons_through_the_proxy() {
     assert!(
         body_for(eligible)
             .to_string()
-            .contains(&format!("wg:approve:{eligible}"))
+            .contains(&format!("wg:approve:{eligible}:0"))
     );
     // Posting again does nothing
     notify::run_once(&bot).await.unwrap();
@@ -908,10 +922,15 @@ async fn requests_and_buttons_through_the_proxy() {
 
     // The decision replaces the message: result, who, reason, no buttons.
     // A request decided in the admin interface is shown the same way.
-    warpgate_core::ticket_requests::approve_ticket_request(&db, own, Some(approver))
-        .await
-        .unwrap()
-        .unwrap();
+    warpgate_core::ticket_requests::approve_ticket_request(
+        &db,
+        own,
+        Some(approver),
+        warpgate_common::request_weight::RequestWeight::ALL,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     notify::run_once(&bot).await.unwrap();
     let updates = fake.calls("chat.update").await;
     assert_eq!(updates.len(), 2, "{updates:?}");
@@ -1129,7 +1148,7 @@ async fn japanese_posts_updates_and_refusals() {
     assert_eq!(buttons[1]["text"]["text"], "却下");
     // IDs and values stay as they are
     assert_eq!(buttons[0]["action_id"], APPROVE_ACTION);
-    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}"));
+    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}:0"));
     let all = post.to_string();
     assert!(all.contains("|Warpgate で開く>"), "{all}");
     for english in ["Requester", "Role:", "Approve\"", "Open in Warpgate"] {
@@ -1929,4 +1948,113 @@ async fn a_heavy_request_says_so_first() {
         body["blocks"][0]["text"]["text"],
         "⚠️ 重い申請：シークレットのマスクなし"
     );
+}
+
+/// A role made heavier after its request was posted is not granted by a
+/// press on the old message: the presser is told it changed, the message is
+/// updated to show the marker, and a press on the updated message decides.
+#[tokio::test]
+async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    notify::run_once(&bot).await.unwrap();
+    let id = request(&db, agent, role).await;
+    notify::run_once(&bot).await.unwrap();
+    let posted = fake.calls("chat.postMessage").await;
+    let old_value = posted[0].body["blocks"][2]["elements"][0]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(old_value, format!("wg:approve:{id}:0"));
+
+    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+
+    // An administrator lets the role run any command after the post
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.any_command = Set(true);
+    model.update(&db).await.unwrap();
+
+    let ts = message_ts(&db, id).await;
+    let args = PressArgs {
+        envelope: "h-1",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: &ts,
+        action: APPROVE_ACTION,
+        request_id: id,
+    };
+    let answer = press_value_and_answer(&fake, &conn, &args, Some(&old_value)).await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(&db, id).await, TicketRequestStatus::Pending);
+    // A message from before buttons carried the weight counts as showing none
+    let answer = press_value_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "h-2",
+            ..args
+        },
+        Some(&format!("wg:approve:{id}")),
+    )
+    .await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(&db, id).await, TicketRequestStatus::Pending);
+
+    // The message now shows the marker first, and its button the new weight
+    let updates = fake.calls("chat.update").await;
+    let update = &updates.last().unwrap().body;
+    assert_eq!(update["ts"], ts.as_str());
+    assert_eq!(
+        update["blocks"][0]["text"]["text"],
+        "⚠️ Heavy request: any command"
+    );
+    let new_value = update["blocks"][3]["elements"][0]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(new_value, format!("wg:approve:{id}:1"));
+
+    let answer = press_value_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "h-3",
+            ..args
+        },
+        Some(&new_value),
+    )
+    .await;
+    assert_eq!(answer, format!("Approved request {id}."));
+    assert_eq!(status(&db, id).await, TicketRequestStatus::Approved);
 }

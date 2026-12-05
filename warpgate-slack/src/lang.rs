@@ -83,6 +83,8 @@ chat_messages! {
     RefusedNoDuration => "the request has no time limit", "申請に期間の指定がありません";
     RefusedCannotApprove => "the request can no longer be approved (the role is not requestable, the requester no longer qualifies, or it is for a target)",
         "この申請はもう承認できません（ロールが申請の対象外になった、申請者が条件を満たさなくなった、またはターゲットへの申請です）";
+    RefusedHeavierThanShown => "the request changed: its role now allows more than the message showed; look at the updated message and press again",
+        "申請の内容が変わりました。ロールが表示より強い権限になっています。更新されたメッセージを確認して、もう一度押してください";
     RefusedNotPending => "the request was already decided", "申請はすでに承認または却下されています";
     RefusedUnlinked => "your Slack account is not linked to a Warpgate user",
         "Slack アカウントが Warpgate ユーザーに紐付けられていません";
@@ -112,6 +114,7 @@ pub const fn refusal(refusal: Refusal) -> Msg {
         Refusal::WrongMessage => Msg::RefusedWrongMessage,
         Refusal::NoSuchRequest => Msg::RefusedNoSuchRequest,
         Refusal::CannotApprove => Msg::RefusedCannotApprove,
+        Refusal::HeavierThanShown => Msg::RefusedHeavierThanShown,
         Refusal::Policy(r) => policy_refusal(r),
     }
 }

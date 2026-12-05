@@ -118,7 +118,13 @@ standing assignment into a time-limited one. Each decision is audited
 A request whose role allows any command or shows secrets unmasked is marked
 at the top of its row in the request list and of its Slack and Discord post:
 **⚠️ Heavy request: any command**, **⚠️ Heavy request: secrets not
-masked**, or both.
+masked**, or both. The marker holds at the moment of approval: the approval
+carries the weight that was shown (the admin API takes `any_command` and
+`secrets_unmasked` on the approve call; a chat button carries it in its
+value), and a role that allows more by then is not granted. The admin API
+answers 409; a chat press is told the request changed, and the post is
+updated with the marker so the next press decides. A role that became
+lighter is approved as usual.
 
 ### Requests filed before roles
 

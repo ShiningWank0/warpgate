@@ -246,9 +246,9 @@ pub async fn compose(
                 "type": "actions",
                 "elements": [
                     {"type": "button", "style": "primary", "text": plain(Msg::ApproveButton.text(l)),
-                     "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id)},
+                     "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id, weight)},
                     {"type": "button", "style": "danger", "text": plain(Msg::DenyButton.text(l)),
-                     "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id)},
+                     "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id, weight)},
                 ],
             })),
             Err(refusal) => blocks.push(json!({
@@ -357,6 +357,31 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
         }
     }
     Ok(())
+}
+
+/// Rewrites a posted request's message as it stands now, so that it shows
+/// what changed (the marker of a role that became heavier) and its approve
+/// button carries the new weight. A failure is logged; the next press is
+/// checked again either way.
+pub async fn refresh(bot: &Bot, s: &Settings, post: &SlackPost::Model) {
+    let Some(ts) = post.message_ts.clone() else {
+        return;
+    };
+    let body = match compose(bot, s, post.request_id).await {
+        Ok(Some((mut body, _))) => {
+            insert(&mut body, "channel", json!(post.channel_id));
+            insert(&mut body, "ts", json!(ts));
+            body
+        }
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "Could not compose a Slack message again");
+            return;
+        }
+    };
+    if let Err(e) = bot.api.update_message(&body).await {
+        warn!(error = %e, "Could not update a Slack message to show a change");
+    }
 }
 
 /// Updates posted messages whose request was decided since.

@@ -45,6 +45,12 @@ pub enum WarpgateError {
     /// A request that passed schema validation but is still not acceptable
     #[error("{0}")]
     InvalidRequest(String),
+    /// A ticket request's role allows more now (any command, secrets not
+    /// masked) than the approver was shown: nothing was decided
+    #[error(
+        "the requested role is heavier than shown (any command or secrets not masked); review the request again"
+    )]
+    RequestHeavierThanShown,
     #[error("request body too large")]
     RequestBodyTooLarge,
     #[error("timed out reading the request body")]
@@ -148,6 +154,7 @@ impl UserFacingReason for WarpgateError {
             | Self::ExternalHostUnknown
             | Self::NoHostInUrl
             | Self::InvalidRequest(_)
+            | Self::RequestHeavierThanShown
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
             | Self::SessionEnd => self.to_string(),
@@ -231,7 +238,9 @@ impl ResponseError for WarpgateError {
             | Self::UserNotFound(_)
             | Self::RoleNotFound(_)
             | Self::IpAddrNotAllowed(..) => poem::http::StatusCode::UNAUTHORIZED,
-            Self::NameTaken | Self::LastFullAdministrator => poem::http::StatusCode::CONFLICT,
+            Self::NameTaken | Self::LastFullAdministrator | Self::RequestHeavierThanShown => {
+                poem::http::StatusCode::CONFLICT
+            }
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,

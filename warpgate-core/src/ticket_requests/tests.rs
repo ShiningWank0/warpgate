@@ -249,10 +249,11 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
     row.update(&db).await.unwrap();
 
     let approver = requester(&db, "approver").await;
-    let approved = approve_ticket_request(&db, filed.request.id, Some(approver))
-        .await
-        .unwrap()
-        .unwrap();
+    let approved =
+        approve_ticket_request(&db, filed.request.id, Some(approver), RequestWeight::ALL)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
     assert_eq!(approved.requested_duration_seconds, Some(300));
     assert_eq!(approved.ticket_id, None);
@@ -276,7 +277,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
 
     // Decided once
     assert!(
-        approve_ticket_request(&db, filed.request.id, Some(approver))
+        approve_ticket_request(&db, filed.request.id, Some(approver), RequestWeight::ALL)
             .await
             .unwrap()
             .is_none()
@@ -307,7 +308,7 @@ async fn security_invariant_approval_never_shortens_a_standing_role() {
         .unwrap();
     // Granted by settings while the request was pending
     assign(&db, alice, ops.id, None).await;
-    approve_ticket_request(&db, filed.request.id, None)
+    approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
         .await
         .unwrap()
         .unwrap();
@@ -338,7 +339,7 @@ async fn an_expired_grant_is_renewed_by_a_new_approval() {
     let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
         .await
         .unwrap();
-    approve_ticket_request(&db, filed.request.id, None)
+    approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
         .await
         .unwrap()
         .unwrap();
@@ -368,7 +369,7 @@ async fn security_invariant_approval_reads_the_settings_again() {
         .await
         .unwrap();
     assert!(matches!(
-        approve_ticket_request(&db, filed.request.id, None).await,
+        approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL).await,
         Err(WarpgateError::InvalidRequest(_))
     ));
     assert!(
@@ -385,6 +386,74 @@ async fn security_invariant_approval_reads_the_settings_again() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.status, TicketRequestStatus::Pending);
+}
+
+/// An approver who was shown a lighter role than the one granted now
+/// decides nothing: a role made heavier after the request was shown needs
+/// a fresh look. A role that became lighter is approved as shown.
+#[tokio::test]
+async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    requestable(&db, ops.id, None, None).await;
+    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+        .await
+        .unwrap();
+    let shown = request_weight(&RequestSubject::Role(ops.clone()));
+    assert!(!shown.is_heavy());
+
+    // Made heavier after it was shown: each setting on its own refuses
+    for (any_command, secrets_unmasked) in [(true, false), (false, true), (true, true)] {
+        let mut model = ops.clone().into_active_model();
+        model.any_command = Set(any_command);
+        model.secrets_unmasked = Set(secrets_unmasked);
+        model.update(&db).await.unwrap();
+        assert!(matches!(
+            approve_ticket_request(&db, filed.request.id, None, shown).await,
+            Err(WarpgateError::RequestHeavierThanShown)
+        ));
+        // Shown one setting but not the other: still refused
+        let partly = RequestWeight {
+            any_command: !any_command,
+            secrets_unmasked: !secrets_unmasked,
+        };
+        if any_command != secrets_unmasked {
+            assert!(matches!(
+                approve_ticket_request(&db, filed.request.id, None, partly).await,
+                Err(WarpgateError::RequestHeavierThanShown)
+            ));
+        }
+    }
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(filed.request.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
+    );
+    assert!(
+        UserRoleAssignment::Entity::find_active()
+            .filter(UserRoleAssignment::Column::UserId.eq(alice))
+            .count(&db)
+            .await
+            .unwrap()
+            == 0
+    );
+
+    // Shown as heavy as it is: approved. A lighter role than shown is fine
+    let mut model = ops.clone().into_active_model();
+    model.any_command = Set(false);
+    model.secrets_unmasked = Set(true);
+    model.update(&db).await.unwrap();
+    let approved = approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(approved.status, TicketRequestStatus::Approved);
 }
 
 /// A request filed for a target before requests asked for a role
@@ -427,7 +496,7 @@ async fn a_request_for_a_target_is_never_approved() {
     let alice = requester(&db, "alice").await;
     let id = legacy_request(&db, alice).await;
     assert!(matches!(
-        approve_ticket_request(&db, id, None).await,
+        approve_ticket_request(&db, id, None, RequestWeight::ALL).await,
         Err(WarpgateError::InvalidRequest(_))
     ));
     assert_eq!(
@@ -483,7 +552,7 @@ async fn a_denial_records_where_it_was_made() {
         .unwrap()
         .request
         .id;
-    let approved = approve_ticket_request(&db, id, None)
+    let approved = approve_ticket_request(&db, id, None, RequestWeight::ALL)
         .await
         .unwrap()
         .unwrap();

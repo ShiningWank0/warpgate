@@ -15,6 +15,7 @@ use warpgate_common::chat_approval_policy::{
     ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
 };
 use warpgate_common::chat_text::fill;
+use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::{AdminPermission, ChatLanguage, WarpgateError};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
@@ -24,7 +25,7 @@ use warpgate_db_entities::{DiscordUserLink, TicketRequest};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
-use crate::{Bot, Settings};
+use crate::{Bot, Settings, notify};
 
 /// MESSAGE_COMPONENT
 const INTERACTION_COMPONENT: u64 = 3;
@@ -40,18 +41,36 @@ pub enum Action {
     Deny,
 }
 
-/// `wg:approve:<uuid>` or `wg:deny:<uuid>`; anything else is not ours.
-pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid)> {
+/// `wg:approve:<uuid>:<shown>` or `wg:deny:<uuid>`; anything else is not
+/// ours. `<shown>` is the weight the message showed
+/// ([`RequestWeight::code`]); an approve button without it was posted before
+/// buttons carried it and showed no marker.
+pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid, RequestWeight)> {
     let rest = custom_id.strip_prefix("wg:")?;
-    let (action, id) = rest.split_once(':')?;
+    let (action, rest) = rest.split_once(':')?;
     let action = match action {
         "approve" => Action::Approve,
         "deny" => Action::Deny,
         _ => return None,
     };
+    let (id, shown) = match (action, rest.split_once(':')) {
+        (_, None) => (rest, RequestWeight::default()),
+        (Action::Approve, Some((id, code))) => {
+            let [digit] = code.as_bytes() else {
+                return None;
+            };
+            (id, RequestWeight::from_code(digit.checked_sub(b'0')?)?)
+        }
+        (Action::Deny, Some(_)) => return None,
+    };
     // Canonical form only, so one request has one custom id
     let parsed = Uuid::parse_str(id).ok()?;
-    (parsed.hyphenated().to_string() == id).then_some((action, parsed))
+    (parsed.hyphenated().to_string() == id).then_some((action, parsed, shown))
+}
+
+/// An approve button's custom id
+pub fn approve_custom_id(request_id: Uuid, shown: RequestWeight) -> String {
+    format!("wg:approve:{}:{}", request_id.hyphenated(), shown.code())
 }
 
 const fn refusal_code(refusal: ChatRefusal) -> &'static str {
@@ -110,7 +129,7 @@ pub async fn handle(bot: &Bot, data: &Value) {
                 .and_then(parse_custom_id)
         })
         .flatten();
-    let Some((action, request_id)) = parsed else {
+    let Some((action, request_id, shown)) = parsed else {
         let _ = bot
             .http
             .interaction_callback(
@@ -131,7 +150,7 @@ pub async fn handle(bot: &Bot, data: &Value) {
         warn!("Could not acknowledge a Discord button press");
         return;
     }
-    let answer = match decide(bot, data, settings.as_ref(), action, request_id).await {
+    let answer = match decide(bot, data, settings.as_ref(), action, request_id, shown).await {
         Ok(answer) => answer,
         Err(e) => {
             warn!(error = %e, "Discord button press failed");
@@ -161,6 +180,7 @@ async fn decide(
     settings: Option<&Settings>,
     action: Action,
     request_id: Uuid,
+    shown: RequestWeight,
 ) -> Result<String, warpgate_common::WarpgateError> {
     let l = settings.map_or(ChatLanguage::En, |s| s.language);
     let Some(discord_user_id) = clicker_id(data) else {
@@ -214,25 +234,44 @@ async fn decide(
     };
 
     let decided = match action {
-        Action::Approve => match approve_ticket_request(&bot.db, request_id, Some(user_id)).await {
-            Ok(decided) => decided,
-            Err(WarpgateError::InvalidRequest(_)) => {
-                // The role is no longer requestable, the requester no longer
-                // qualifies, or the request is for a target
-                AuditEvent::ChatTicketDecisionRefused {
-                    request_id,
-                    discord_user_id: discord_user_id.clone(),
-                    user_id: Some(user_id),
-                    reason: "cannot_approve".into(),
+        Action::Approve => {
+            match approve_ticket_request(&bot.db, request_id, Some(user_id), shown).await {
+                Ok(decided) => decided,
+                Err(WarpgateError::RequestHeavierThanShown) => {
+                    // Show the marker; the next press on the message decides
+                    if let Some(settings) = settings {
+                        notify::refresh_request(bot, settings, request_id).await;
+                    }
+                    AuditEvent::ChatTicketDecisionRefused {
+                        request_id,
+                        discord_user_id: discord_user_id.clone(),
+                        user_id: Some(user_id),
+                        reason: "heavier_than_shown".into(),
+                    }
+                    .emit();
+                    return Ok(fill(
+                        Msg::NotDone.text(l),
+                        &[("reason", Msg::RefusedHeavierThanShown.text(l))],
+                    ));
                 }
-                .emit();
-                return Ok(fill(
-                    Msg::NotDone.text(l),
-                    &[("reason", Msg::RefusedCannotApprove.text(l))],
-                ));
+                Err(WarpgateError::InvalidRequest(_)) => {
+                    // The role is no longer requestable, the requester no longer
+                    // qualifies, or the request is for a target
+                    AuditEvent::ChatTicketDecisionRefused {
+                        request_id,
+                        discord_user_id: discord_user_id.clone(),
+                        user_id: Some(user_id),
+                        reason: "cannot_approve".into(),
+                    }
+                    .emit();
+                    return Ok(fill(
+                        Msg::NotDone.text(l),
+                        &[("reason", Msg::RefusedCannotApprove.text(l))],
+                    ));
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
-        },
+        }
         Action::Deny => {
             deny_ticket_request(
                 &bot.db,
@@ -267,9 +306,22 @@ mod tests {
     #[test]
     fn custom_ids() {
         let id = "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+        let uuid = Uuid::parse_str(id).unwrap();
+        // Posted before buttons carried the weight: it showed none
         assert_eq!(
             parse_custom_id(&format!("wg:approve:{id}")),
-            Some((Action::Approve, Uuid::parse_str(id).unwrap()))
+            Some((Action::Approve, uuid, RequestWeight::default()))
+        );
+        for code in 0..4 {
+            let shown = RequestWeight::from_code(code).unwrap();
+            assert_eq!(
+                parse_custom_id(&approve_custom_id(uuid, shown)),
+                Some((Action::Approve, uuid, shown))
+            );
+        }
+        assert_eq!(
+            approve_custom_id(uuid, RequestWeight::ALL),
+            format!("wg:approve:{id}:3")
         );
         assert_eq!(
             parse_custom_id(&format!("wg:deny:{id}")).map(|p| p.0),
@@ -281,13 +333,17 @@ mod tests {
             format!("wg:grant:{id}"),
             format!("approve:{id}"),
             format!("wg:approve:{id}:x"),
+            format!("wg:approve:{id}:4"),
+            format!("wg:approve:{id}:"),
+            format!("wg:approve:{id}:00"),
+            format!("wg:deny:{id}:0"),
             "wg:approve:".to_string(),
             String::new(),
         ] {
             assert_eq!(parse_custom_id(&bad), None, "{bad}");
         }
         // Within Discord's 100-character limit
-        assert!(format!("wg:approve:{id}").len() <= 100);
+        assert!(approve_custom_id(uuid, RequestWeight::ALL).len() <= 100);
     }
 
     #[test]

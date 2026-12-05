@@ -131,10 +131,17 @@
     // up waiting — the entry is simply gone. It answers with no body, so it
     // needs saying here; a shared queue produces it routinely and "API error:"
     // with nothing after it explains nothing.
+    // A 409 on approving a role request: the role was made heavier after this
+    // list was drawn, so what was approved is not what was shown.
     async function describeFailure(err: unknown): Promise<string> {
-        return errorStatus(err) === 404
-            ? 'This request is no longer waiting — someone else answered it, or the session gave up.'
-            : await stringifyError(err)
+        const status = errorStatus(err)
+        if (status === 404) {
+            return 'This request is no longer waiting — someone else answered it, or the session gave up.'
+        }
+        if (status === 409) {
+            return 'The role now allows more than shown here. Look at the request again.'
+        }
+        return await stringifyError(err)
     }
 
     // Rethrows so the button that ran it marks the failure, and reloads either
@@ -177,9 +184,13 @@
 
     async function approveTicket() {
         if (!approvalRequest) return
-        const id = approvalRequest.id
+        // The weight shown here goes with the approval; the server refuses
+        // a role that is heavier now
+        const { id, anyCommand, secretsUnmasked } = approvalRequest
         try {
-            await runAction(() => api.approveTicketRequest({ id }))
+            await runAction(() =>
+                api.approveTicketRequest({ id, anyCommand, secretsUnmasked }),
+            )
         } finally {
             approvalRequest = undefined
         }
