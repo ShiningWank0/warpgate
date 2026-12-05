@@ -34,17 +34,17 @@ chat_messages! {
     DurationLine => "Duration: {duration}", "期間：{duration}";
     ReasonLine => "Reason: {reason}", "理由：{reason}";
     RequestLine => "Request: {id}", "申請 ID：{id}";
-    DecidedByLine => "Decided by: {by}", "判断した人：{by}";
+    DecidedByLine => "Decided by: {by}", "決定した人：{by}";
     DenyReasonLine => "Deny reason: {reason}", "却下の理由：{reason}";
     ApproveButton => "Approve", "承認";
     DenyButton => "Deny", "却下";
     DecideInAdmin => "Decide in the Warpgate admin interface ({refusal}).",
-        "Warpgate の管理画面で判断してください（{refusal}）。";
+        "Warpgate の管理画面で承認・却下してください（{refusal}）。";
     OpenInWarpgate => "Open in Warpgate", "Warpgate で開く";
 
     // Answers to a button press (only the presser sees them)
     CouldNotProcess => "Warpgate could not process this; decide in the admin interface.",
-        "Warpgate で処理できませんでした。管理画面で判断してください。";
+        "Warpgate で処理できませんでした。管理画面で承認・却下してください。";
     NotDone => "Not done: {reason}.", "実行しませんでした：{reason}。";
     Approved => "Approved request {id}.", "申請 {id} を承認しました。";
     Denied => "Denied request {id}.", "申請 {id} を却下しました。";
@@ -54,9 +54,9 @@ chat_messages! {
         "Warpgate が扱うボタンではありません";
     RefusedWrongApp => "this button belongs to another app", "別のアプリのボタンです";
     RefusedWrongWorkspace => "requests are decided in another workspace",
-        "申請は別のワークスペースで判断します";
+        "申請の承認・却下は別のワークスペースで行います";
     RefusedWrongChannel => "requests are decided in another channel",
-        "申請は別のチャンネルで判断します";
+        "申請の承認・却下は別のチャンネルで行います";
     RefusedWrongMessage => "this is not the message posted for the request",
         "この申請のために投稿したメッセージではありません";
     RefusedNoSuchRequest => "the request no longer exists", "申請はもう存在しません";
@@ -64,18 +64,18 @@ chat_messages! {
     RefusedTargetNotListed => "this target is not enabled for chat approval",
         "このターゲットはチャットでの承認の対象外です";
     RefusedPermanent => "permanent access is decided in Warpgate only",
-        "無期限のアクセスは Warpgate でのみ判断できます";
+        "無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます";
     RefusedRoleHoldersOnly => "this target is limited to role holders",
         "このターゲットはロールを持つユーザーに限られています";
     RefusedNoDuration => "the request has no time limit", "申請に期間の指定がありません";
     RefusedTooLong => "the requested duration is over the chat approval limit",
         "申請された期間がチャットでの承認の上限を超えています";
-    RefusedNotPending => "the request was already decided", "申請はすでに判断済みです";
+    RefusedNotPending => "the request was already decided", "申請はすでに承認または却下されています";
     RefusedUnlinked => "your Slack account is not linked to a Warpgate user",
         "Slack アカウントが Warpgate ユーザーに紐付けられていません";
     RefusedNoPermission => "your Warpgate user may not decide requests",
-        "Warpgate ユーザーに申請を判断する権限がありません";
-    RefusedOwnRequest => "you cannot decide your own request", "自分の申請は判断できません";
+        "Warpgate ユーザーに申請を承認・却下する権限がありません";
+    RefusedOwnRequest => "you cannot decide your own request", "自分の申請は承認・却下できません";
 }
 
 pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {

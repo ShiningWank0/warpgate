@@ -756,7 +756,7 @@ async fn japanese_posts_and_refusals() {
     assert!(other.contains("期間：90 秒"), "{other}");
     assert!(
         other.contains(
-            "Warpgate の管理画面で判断してください（このターゲットはチャットでの承認の対象外です）。"
+            "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
         ),
         "{other}"
     );
@@ -841,7 +841,7 @@ async fn japanese_posts_and_refusals() {
     let decision = decision["content"].as_str().unwrap();
     assert!(
         decision.starts_with(
-            "**申請が承認されました**：agent\\-ci（エージェント） → db\\-replica（10 分）\n判断した人：alice"
+            "**申請が承認されました**：agent\\-ci（エージェント） → db\\-replica（10 分）\n決定した人：alice"
         ),
         "{decision}"
     );

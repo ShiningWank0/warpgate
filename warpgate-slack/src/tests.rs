@@ -1094,7 +1094,7 @@ async fn japanese_posts_updates_and_refusals() {
         assert!(!all.contains(english), "{english} in {all}");
     }
     assert!(body_for(elsewhere).to_string().contains(
-        "Warpgate の管理画面で判断してください（このターゲットはチャットでの承認の対象外です）。"
+        "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
     ));
 
     crate::start_socket(bot.clone(), net.clone());
@@ -1129,7 +1129,7 @@ async fn japanese_posts_updates_and_refusals() {
     .await;
     assert_eq!(
         answer,
-        "実行しませんでした：申請は別のチャンネルで判断します。"
+        "実行しませんでした：申請の承認・却下は別のチャンネルで行います。"
     );
     let answer = press_and_answer(
         &fake,
@@ -1158,7 +1158,7 @@ async fn japanese_posts_updates_and_refusals() {
         format!("Warpgate：申請 {eligible} が承認されました")
     );
     assert_eq!(update["blocks"][0]["text"]["text"], "申請が承認されました");
-    assert!(update.to_string().contains("判断した人：alice"), "{update}");
+    assert!(update.to_string().contains("決定した人：alice"), "{update}");
 
     // Switched to English by a reload: the next update is in English
     bot.config.lock().await.store.slack.language = ChatLanguage::En;
