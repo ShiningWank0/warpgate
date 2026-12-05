@@ -26,7 +26,7 @@ sysroot=$(rustup run "$toolchain" rustc --print sysroot)
 export PATH="$bundle/bin:$PATH"
 export LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy mfa_policy ticket_requests agent_policy chat_approval named_operations)
+harnesses=(ticket_redemption ssh_session_deadline ssh_channel_policy mfa_policy ticket_requests agent_policy chat_approval)
 # The redaction view's harness files: each harness in them runs on its own.
 redact_files=(redact_path redact_types redact_tree)
 # The SFTP audit parser's harness file: each harness in it runs on its own.
@@ -43,6 +43,10 @@ entry_files=(entry_point_policy)
 # session output): each harness in it runs on its own. They and their
 # mutants run only with KANI_SUITE=mask, in a job of their own.
 mask_files=(secret_mask)
+# Registered commands and role command permissions: each harness in the
+# file runs on its own. They and their mutants run only with
+# KANI_SUITE=commands, in a job of their own.
+commands_files=(registered_commands)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
@@ -50,6 +54,7 @@ sources=(
     warpgate-common/src/ticket_request_policy.rs
     warpgate-common/src/agent_policy.rs
     warpgate-common/src/chat_approval_policy.rs
+    warpgate-common/src/role_command_policy.rs
     warpgate-protocol-ssh/src/server/session_deadline.rs
     warpgate-named-ops/src/decision.rs
     warpgate-protocol-ssh/src/sftp_parser.rs
@@ -63,7 +68,7 @@ sources=(
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${mask_files[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${mask_files[@]}" "${commands_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
@@ -81,8 +86,8 @@ redact_unwind=8
 time_limit=5m
 memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case for the job (the workflow's limit must stay above it):
-# 8 harness files + 49 mutants + 11 redaction harnesses at 5 min, and one
-# redaction harness at 10 min = 350 min.
+# 7 harness files + 42 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 310 min.
 # Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
 # 8 SFTP harnesses + 12 SFTP mutants at 5 min = 100 min.
 # Worst case with KANI_SUITE=terminal (its job's limit must stay above it):
@@ -91,6 +96,8 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # 2 entry point harnesses + 5 entry point mutants at 5 min = 35 min.
 # Worst case with KANI_SUITE=mask (its job's limit must stay above it):
 # 2 secret masker harnesses + 7 secret masker mutants at 5 min = 45 min.
+# Worst case with KANI_SUITE=commands (its job's limit must stay above it):
+# 6 registered command harnesses + 15 of their mutants at 5 min = 105 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;
@@ -149,6 +156,7 @@ sftp_run=()
 terminal_run=()
 entry_run=()
 mask_run=()
+commands_run=()
 case "${KANI_SUITE:-}" in
     sftp)
         harnesses=()
@@ -169,6 +177,11 @@ case "${KANI_SUITE:-}" in
         harnesses=()
         redact_files=()
         mask_run=("${mask_files[@]}")
+        ;;
+    commands)
+        harnesses=()
+        redact_files=()
+        commands_run=("${commands_files[@]}")
         ;;
     "") ;;
     *)
@@ -193,7 +206,7 @@ for harness in "${harnesses[@]}"; do
     judge "$harness" "$rc" "$log"
 done
 
-for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${mask_run[@]}"; do
+for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${mask_run[@]}" "${commands_run[@]}"; do
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         printf '\nVerifying %s::%s\n' "$file" "$harness"
         log="$work_dir/$file.$harness.log"
@@ -218,7 +231,8 @@ while IFS=$'\t' read -r harness file from to; do
     # only with KANI_SUITE=sftp, the terminal input bounds' rows only with
     # KANI_SUITE=terminal, the entry point gate's rows only with
     # KANI_SUITE=entry, the secret masker's rows only with KANI_SUITE=mask,
-    # and only a suite's rows run with it.
+    # the registered commands' rows only with KANI_SUITE=commands, and only
+    # a suite's rows run with it.
     proof_file=${harness%%::*}
     row_suite=
     if [[ " ${sftp_files[*]} " == *" $proof_file "* ]]; then
@@ -229,6 +243,8 @@ while IFS=$'\t' read -r harness file from to; do
         row_suite=entry
     elif [[ " ${mask_files[*]} " == *" $proof_file "* ]]; then
         row_suite=mask
+    elif [[ " ${commands_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=commands
     fi
     [[ "$row_suite" == "${KANI_SUITE:-}" ]] || continue
     args=()

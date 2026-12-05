@@ -10568,6 +10568,7 @@ dependencies = [
  "warpgate-db-migrations",
  "warpgate-discord",
  "warpgate-ldap",
+ "warpgate-named-ops",
  "warpgate-protocol-ssh",
  "warpgate-slack",
  "warpgate-tls",

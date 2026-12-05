@@ -47,6 +47,12 @@ def denied_kinds(wg: WarpgateProcess, username: str, expected: set, timeout=10):
             time.sleep(0.2)
 
 
+NOTICE = (
+    b"warpgate: refused: channel_not_allowed: "
+    b"This target's channel policy does not allow this kind of request.\n"
+)
+
+
 class Test:
     def test_exec_only_target(
         self,
@@ -74,8 +80,8 @@ class Test:
         assert client.returncode == 0
         assert b"allowed" in stdout
 
-        # An interactive shell is refused with an SSH failure, not a dropped
-        # connection, and nothing reaches the target
+        # An interactive shell is refused with exit status 255 and the reason,
+        # not a dropped connection, and nothing reaches the target
         client = processes.start_ssh_client(
             login,
             "-p",
@@ -88,6 +94,8 @@ class Test:
         stdout, stderr = client.communicate(input=b"echo shell-ran\n", timeout=timeout)
         assert client.returncode != 0
         assert b"shell-ran" not in stdout
+        # The client is told why, in one fixed line on stderr
+        assert NOTICE in stderr, stderr
 
         # A terminal is refused; the exec itself still runs
         client = processes.start_ssh_client(
@@ -169,12 +177,58 @@ class Test:
                 timeout=timeout,
             )
             assert result.returncode != 0
+            assert NOTICE in result.stderr, result.stderr
 
         denied_kinds(
             shared_wg,
             user.username,
             {"shell", "pty", "local_port_forward", "remote_port_forward", "sftp"},
         )
+
+    def test_a_refused_exec_tells_the_client_why(
+        self,
+        processes: ProcessManager,
+        timeout,
+        wg_c_ed25519_pubkey,
+        shared_wg: WarpgateProcess,
+    ):
+        shell_only = {**exec_only(), "exec": False, "shell": True}
+        user, target = setup_user_and_target(
+            processes, shared_wg, wg_c_ed25519_pubkey, channel_policy=shell_only
+        )
+        client = processes.start_ssh_client(
+            f"{user.username}:{target.name}@localhost",
+            "-p",
+            str(shared_wg.ssh_port),
+            "-T",
+            *common_args,
+            "echo",
+            "exec-ran",
+            password="123",
+            stderr=subprocess.PIPE,
+        )
+        stdout, stderr = client.communicate(timeout=timeout)
+        assert client.returncode == 255
+        assert b"exec-ran" not in stdout
+        assert stderr.count(b"warpgate: refused: ") == 1, stderr
+        assert NOTICE in stderr, stderr
+        # The audit record is the same as before: one denial of an exec
+        deadline = time.monotonic() + 10
+        with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
+            while True:
+                denied = [
+                    entry.values
+                    for entry in api.get_logs(
+                        sdk.GetLogsRequest(username=user.username, limit=200)
+                    )
+                    if (entry.values or {}).get("_type") == "SshChannelDenied1"
+                ]
+                if denied or time.monotonic() > deadline:
+                    break
+                time.sleep(0.2)
+        assert [(entry.get("kind"), entry.get("command")) for entry in denied] == [
+            ("exec", "echo exec-ran")
+        ], denied
 
     def test_default_policy_is_unrestricted(
         self,

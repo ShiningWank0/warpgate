@@ -5,6 +5,7 @@ use uuid::Uuid;
 use warpgate_common::{AdminPermission, UserId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
+use warpgate_db_entities::TicketRequest::TicketRequestDeniedVia;
 
 use super::AdminContext;
 use crate::api::ticket_request_details::{
@@ -86,7 +87,15 @@ impl Api {
         admin.require(AdminPermission::TicketRequestsManage)?;
 
         let uid = admin_user_id(&admin);
-        match deny_ticket_request(&admin.services().db, id.0, uid, body.reason.clone()).await? {
+        match deny_ticket_request(
+            &admin.services().db,
+            id.0,
+            uid,
+            body.reason.clone(),
+            TicketRequestDeniedVia::Admin,
+        )
+        .await?
+        {
             Some(request) => {
                 match batch_resolve_ticket_request_names(&admin.services().db, vec![request])
                     .await?

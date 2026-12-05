@@ -131,6 +131,7 @@ mod m00105_sso_credential_subject;
 // by the fork at v0.31.1 already has m00104/m00105, so these come after them.
 mod mfork00008_slack;
 mod mfork00009_chat_integration_settings;
+mod mfork00011_ticket_request_denied_via;
 mod mfork00013_role_command_permission;
 mod mfork00014_registered_commands;
 mod mfork00015_masked_secrets;
@@ -262,6 +263,7 @@ impl MigratorTrait for Migrator {
             // Fork migrations after the upstream ones (see above)
             Box::new(mfork00008_slack::Migration),
             Box::new(mfork00009_chat_integration_settings::Migration),
+            Box::new(mfork00011_ticket_request_denied_via::Migration),
             Box::new(mfork00013_role_command_permission::Migration),
             Box::new(mfork00014_registered_commands::Migration),
             Box::new(mfork00015_masked_secrets::Migration),
@@ -506,9 +508,10 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 5] = [
+    const FORK_AFTER_V0311: [&str; 6] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
+        "mfork00011_ticket_request_denied_via",
         "mfork00013_role_command_permission",
         "mfork00014_registered_commands",
         "mfork00015_masked_secrets",
@@ -602,22 +605,46 @@ mod tests {
                 db.get_database_backend(),
                 format!(
                     "INSERT INTO roles (id, name, description, is_default) \
-                     VALUES ('{id}', '{name}', '', false)"
+                     VALUES (X'{id}', '{name}', '', false)"
                 ),
             )
         };
-        db.execute_raw(insert("00000000-0000-0000-0000-000000000001", "before"))
+        db.execute_raw(insert("00000000000000000000000000000001", "before"))
             .await
             .unwrap();
+        // A role on a target that had named operations gets no commands
+        db.execute_raw(insert("00000000000000000000000000000003", "operations"))
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO targets (id, name, kind, options) VALUES \
+             (X'0000000000000000000000000000000a', 'ops', 'Ssh', \
+             '{\"ssh\": {\"host\": \"h\", \"named_operations\": {\"catalog\": \"\"}}}'); \
+             INSERT INTO target_roles (target_id, role_id) VALUES \
+             (X'0000000000000000000000000000000a', X'00000000000000000000000000000003')",
+        )
+        .await
+        .unwrap();
         migrate_database(&db).await.unwrap();
-        db.execute_raw(insert("00000000-0000-0000-0000-000000000002", "after"))
+        let options = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT options FROM targets WHERE name = 'ops'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<serde_json::Value>("", "options")
+            .unwrap();
+        assert_eq!(options, serde_json::json!({"ssh": {"host": "h"}}));
+        db.execute_raw(insert("00000000000000000000000000000002", "after"))
             .await
             .unwrap();
         let rows = db
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 "SELECT name, any_command, secrets_unmasked FROM roles \
-                 WHERE name IN ('before', 'after') ORDER BY name",
+                 WHERE name IN ('before', 'after', 'operations') ORDER BY name",
             ))
             .await
             .unwrap();
@@ -633,6 +660,7 @@ mod tests {
             [
                 ("after".to_owned(), false, false),
                 ("before".to_owned(), true, false),
+                ("operations".to_owned(), false, false),
             ]
         );
     }

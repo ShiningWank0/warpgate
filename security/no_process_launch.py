@@ -22,9 +22,6 @@ Excluded, by design (see EXCLUDED_CRATES and EXCLUDED_FILES):
   runs `ssh` on the operator's machine,
 * `warpgate-redact`: the redaction tool, a separate program that runs the
   configured commands,
-* `warpgate-named-ops/src/bin/warpgate-dispatcher.rs`: the dispatcher, a
-  separate program on the target that runs the named operations (the
-  library of `warpgate-named-ops` is part of the gateway and is checked),
 * build scripts (`build.rs`) and test code: `tests/`, `benches/` and
   `examples/` directories, and items and modules under `#[cfg(test)]`
   (including `cfg(all(test, ...))`),
@@ -49,9 +46,7 @@ EXCLUDED_CRATES = {
     "warpgate-redact": "redaction tool (separate program)",
 }
 
-EXCLUDED_FILES = {
-    "warpgate-named-ops/src/bin/warpgate-dispatcher.rs": "dispatcher (separate program)",
-}
+EXCLUDED_FILES: dict[str, str] = {}
 
 TEST_DIRECTORIES = {"tests", "benches", "examples"}
 

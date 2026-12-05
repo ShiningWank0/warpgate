@@ -478,6 +478,7 @@ async fn request(db: &DatabaseConnection, user_id: UserId, target_id: TargetId) 
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        denied_via: Set(None),
     }
     .insert(db)
     .await
@@ -1176,6 +1177,7 @@ async fn japanese_posts_updates_and_refusals() {
         elsewhere,
         Some(approver),
         Some("not now".into()),
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
     )
     .await
     .unwrap()

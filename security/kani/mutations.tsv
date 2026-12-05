@@ -23,13 +23,6 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if durati
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => Some(max),	Some(max) if false => Some(max),
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	let duration = if duration < MIN_REQUESTED_SECONDS {	let duration = if false {
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(duration) => Ok(Some(duration)),	Some(_) => Ok(max),
-named_operations	warpgate-named-ops/src/decision.rs	Class::Change => granted,	Class::Change => granted || read_allowed,
-named_operations	warpgate-named-ops/src/decision.rs	Class::Read => read_allowed || granted,	Class::Read => true,
-named_operations	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
-named_operations	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
-named_operations	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
-named_operations	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
-named_operations	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
 ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	&& !self.sftp	
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	        && (!requester_is_agent || holds_role)	        
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	    ) && (!requester_is_agent || agents_auto_approve)	    )
@@ -80,3 +73,18 @@ secret_mask::any_cut_masks_like_the_definition	warpgate-common/src/secret_mask.r
 secret_mask::released_bytes_are_final	warpgate-common/src/secret_mask.rs	while let Some((byte, masked)) = self.held.pop_front() {	while let Some((byte, masked)) = None::<(u8, bool)> {
 secret_mask::any_cut_masks_like_the_definition	warpgate-common/src/secret_mask.rs	at = self.nodes[at as usize].fail;	at = ROOT;
 secret_mask::any_cut_masks_like_the_definition	warpgate-common/src/secret_mask.rs	let start = self.held.len() - longest;	let start = self.held.len() - longest.min(1);
+registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
+registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
+registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
+registered_commands::each_value_stays_inside_its_own_element	warpgate-named-ops/src/decision.rs	let value = values.get(param)?;	let value = values.get(param).copied().unwrap_or(b"");
+registered_commands::each_value_stays_inside_its_own_element	warpgate-named-ops/src/decision.rs	element.extend_from_slice(value);	argv.push(value.to_vec());
+registered_commands::no_safe_byte_is_special_to_a_shell	warpgate-named-ops/src/decision.rs	b'_' | b'.' | b'-' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b','	b'_' | b'.' | b'-' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b',' | b';'
+registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	if !is_safe_element(element) {	if element.is_empty() {
+registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	line.push(b' ');	line.push(b';');
+registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	!element.is_empty() && element.iter()	element.iter()
+registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	any_command = any_command || role.any_command;	any_command = role.any_command;
+registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	unmasked = unmasked || role.secrets_unmasked;	unmasked = role.secrets_unmasked;
+registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	secrets_masked: !unmasked,	secrets_masked: true,
+registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	        return None;	        return Some(CombinedAccess { any_command: false, secrets_masked: true });
+registered_commands::without_any_command_only_registered_exec_runs	warpgate-common/src/role_command_policy.rs	any_command || is_exec	true
+registered_commands::without_any_command_only_registered_exec_runs	warpgate-common/src/role_command_policy.rs	any_command || registered_for_user	registered_for_user

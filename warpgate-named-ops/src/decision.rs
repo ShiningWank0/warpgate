@@ -1,29 +1,11 @@
-//! The decisions of the named-operations gate that involve no text handling.
+//! The decisions of the registered-commands check that involve no text
+//! parsing: pairing arguments with parameters, assembling the argument
+//! vector, and writing it as one command line for the target's shell.
 //!
-//! The Kani harness in `security/kani/named_operations.rs` loads this file as
-//! is, so it uses no dependencies and stays within Rust 2021 (no let chains).
-//! Parsing and type checks of the text live in the other modules and are
-//! covered by exhaustive and property tests instead.
-
-/// Whether an operation only reads or changes the target
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
-    Read,
-    Change,
-}
-
-/// Whether an operation of `class` may run.
-///
-/// `read_allowed` lets read operations run without naming them. `granted`
-/// says the operation is in the set granted by name: a target's allow-list
-/// today, an approved request later. A change operation runs only when it is
-/// granted by name.
-pub const fn class_permits(class: Class, read_allowed: bool, granted: bool) -> bool {
-    match class {
-        Class::Read => read_allowed || granted,
-        Class::Change => granted,
-    }
-}
+//! The Kani harness in `security/kani/registered_commands.rs` loads this
+//! file as is, so it uses no dependencies and stays within Rust 2021 (no let
+//! chains). Parsing and type checks of the text live in the other modules
+//! and are covered by exhaustive and property tests instead.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgumentError {
@@ -39,7 +21,7 @@ pub enum ArgumentError {
 ///
 /// On success `slots[i]` is the index in `provided` of `declared[i]`: every
 /// declared parameter is provided exactly once and nothing undeclared is
-/// provided. Declared names are distinct (the catalog parser ensures it).
+/// provided. Declared names are distinct (the definition parser ensures it).
 pub fn match_arguments<K: PartialEq>(
     declared: &[K],
     provided: &[K],
@@ -63,7 +45,7 @@ pub fn match_arguments<K: PartialEq>(
     Ok(())
 }
 
-/// One element of an operation's argument list in the catalog
+/// One element of a command's argument list in its definition
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part<'a> {
     Literal(&'a [u8]),
@@ -95,17 +77,73 @@ pub fn assemble(parts: &[Part<'_>], values: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
     Some(argv)
 }
 
+/// The only bytes a program, an argument literal or a value may contain:
+/// letters, digits and `_ . - / : @ % + = ,`. None of them means anything
+/// to `sh`, `bash`, `zsh`, `dash`, `fish` or `csh` inside single quotes, or
+/// even outside them: no quote, backslash, `$`, backtick, `!`, glob,
+/// redirection, separator, whitespace or control byte
+pub const fn is_safe_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'_' | b'.' | b'-' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b','
+        )
+}
+
+/// Every byte of `element` is a safe byte, and it is not empty
+pub fn is_safe_element(element: &[u8]) -> bool {
+    !element.is_empty() && element.iter().all(|&b| is_safe_byte(b))
+}
+
+/// The command line the target's login shell runs: each element in single
+/// quotes, separated by one space. `None` if any element is empty or has a
+/// byte outside [`is_safe_byte`], so the quoting never has to escape
+/// anything and every shell reads the same words back
+pub fn command_line(argv: &[&[u8]]) -> Option<Vec<u8>> {
+    if argv.is_empty() {
+        return None;
+    }
+    let mut line = Vec::new();
+    for (index, element) in argv.iter().enumerate() {
+        if !is_safe_element(element) {
+            return None;
+        }
+        if index > 0 {
+            line.push(b' ');
+        }
+        line.push(b'\'');
+        line.extend_from_slice(element);
+        line.push(b'\'');
+    }
+    Some(line)
+}
+
+/// How a POSIX shell splits a line made only of single-quoted words and
+/// single spaces: the words without their quotes. `None` for anything else.
+/// The tests and the Kani harness use it to check [`command_line`]
+pub fn quoted_words(line: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut words = Vec::new();
+    let mut rest = line;
+    loop {
+        let (first, after) = rest.split_first()?;
+        if *first != b'\'' {
+            return None;
+        }
+        let close = after.iter().position(|&b| b == b'\'')?;
+        let (word, closing) = after.split_at_checked(close)?;
+        words.push(word.to_vec());
+        rest = closing.get(1..)?;
+        match rest.split_first() {
+            None => return Some(words),
+            Some((b' ', next)) => rest = next,
+            Some(_) => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn change_needs_a_grant() {
-        assert!(!class_permits(Class::Change, true, false));
-        assert!(class_permits(Class::Change, false, true));
-        assert!(class_permits(Class::Read, true, false));
-        assert!(!class_permits(Class::Read, false, false));
-    }
 
     #[test]
     fn arguments() {
@@ -138,8 +176,40 @@ mod tests {
                 param: 0,
             },
         ];
-        let argv = assemble(&parts, &[b"a b; c"]).unwrap();
-        assert_eq!(argv, vec![b"--lines".to_vec(), b"--unit=a b; c".to_vec()]);
+        assert_eq!(
+            assemble(&parts, &[b"a.service"]),
+            Some(vec![b"--lines".to_vec(), b"--unit=a.service".to_vec()])
+        );
         assert_eq!(assemble(&parts, &[]), None);
+    }
+
+    #[test]
+    fn every_byte_outside_the_safe_set_is_refused() {
+        for byte in 0..=255u8 {
+            let line = command_line(&[b"/bin/echo", &[b'a', byte]]);
+            assert_eq!(line.is_some(), is_safe_byte(byte), "{byte:#x}");
+        }
+        for meta in b" \t\n\r'\"\\$`!*?[]{}()<>|&;#~^\0" {
+            assert!(!is_safe_byte(*meta), "{}", *meta as char);
+        }
+        assert_eq!(command_line(&[]), None);
+        assert_eq!(command_line(&[b"/bin/echo", b""]), None);
+    }
+
+    #[test]
+    fn the_line_reads_back_as_the_same_words() {
+        let argv: [&[u8]; 4] = [b"/usr/bin/systemctl", b"status", b"--", b"a@b.service"];
+        let line = command_line(&argv).unwrap();
+        assert_eq!(
+            line,
+            b"'/usr/bin/systemctl' 'status' '--' 'a@b.service'".to_vec()
+        );
+        assert_eq!(
+            quoted_words(&line).unwrap(),
+            argv.iter().map(|w| w.to_vec()).collect::<Vec<_>>()
+        );
+        assert_eq!(quoted_words(b"'a''b'"), None);
+        assert_eq!(quoted_words(b"'a' "), None);
+        assert_eq!(quoted_words(b"a"), None);
     }
 }

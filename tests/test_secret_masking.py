@@ -9,7 +9,7 @@ import time
 
 import requests
 
-from .api_client import admin_client
+from .api_client import admin_client, sdk
 from .conftest import ProcessManager
 from .test_recordings_s3 import _find_completed_terminal_recording
 from .test_ssh_proto import common_args, setup_user_and_target
@@ -144,17 +144,7 @@ class TestSecretMasking:
         assert out.endswith(f"ends with {head}")
 
         # The recording holds the masked output
-        recording = _eventually(lambda: _recording(url))
-        assert recording is not None, "no completed terminal recording"
-        data = requests.get(
-            f"{url}/@warpgate/admin/api/recordings/{recording.id}/data",
-            headers=HEADERS,
-            verify=False,
-        ).text
-        recorded = b"".join(
-            base64.b64decode(item.get("data") or item.get("snapshot") or "")
-            for item in map(json.loads, filter(None, data.splitlines()))
-        )
+        recorded = _recorded(url)
         assert SECRET.encode() not in recorded
         assert MARKER.encode() in recorded
 
@@ -165,6 +155,78 @@ class TestSecretMasking:
         assert SECRET not in _log(wg)
 
 
+    def test_a_role_can_show_the_values_to_the_client_only(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.ssh_port)
+        url = f"https://localhost:{wg.http_port}"
+        call = _caller(wg)
+        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        assert resp.status_code == 201, resp.text
+
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        with admin_client(url) as api:
+            (role,) = api.get_target_roles(target.id)
+
+        def unmasked(flag):
+            with admin_client(url) as api:
+                api.update_role_commands(
+                    role.id,
+                    sdk.RoleCommandsView(
+                        any_command=True, secrets_unmasked=flag, command_ids=[]
+                    ),
+                )
+
+        def run(word):
+            client = processes.start_ssh_client(
+                f"{user.username}:{target.name}@localhost",
+                "-p",
+                str(wg.ssh_port),
+                *common_args,
+                f"echo '{word} {SECRET}'",
+                password="123",
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = client.communicate(timeout=timeout)
+            assert client.returncode == 0, stderr
+            return stdout.decode()
+
+        # The role turns masking off: the client gets the value as it is...
+        unmasked(True)
+        assert f"shown {SECRET}\n" in run("shown")
+        # ...while the recording and the logs of the same session keep it masked
+        recorded = _recorded(url)
+        assert SECRET.encode() not in recorded
+        assert f"shown {MARKER}".encode() in recorded
+        logs = _logs_with(call, "SshExecRequested1", f"shown {MARKER}")
+        assert logs, "the exec request is not in the log"
+        assert SECRET not in logs
+        assert SECRET not in _log(wg)
+
+        # With the flag off again, a new channel is masked
+        unmasked(False)
+        out = run("hidden")
+        assert SECRET not in out
+        assert f"hidden {MARKER}\n" in out
+
+
 def _recording(url):
     with admin_client(url) as api:
         return _find_completed_terminal_recording(api)
+
+
+def _recorded(url):
+    """The bytes of the latest completed terminal recording"""
+    recording = _eventually(lambda: _recording(url))
+    assert recording is not None, "no completed terminal recording"
+    data = requests.get(
+        f"{url}/@warpgate/admin/api/recordings/{recording.id}/data",
+        headers=HEADERS,
+        verify=False,
+    ).text
+    return b"".join(
+        base64.b64decode(item.get("data") or item.get("snapshot") or "")
+        for item in map(json.loads, filter(None, data.splitlines()))
+    )

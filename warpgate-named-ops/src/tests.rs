@@ -1,40 +1,53 @@
 use super::*;
+use crate::decision::{is_safe_byte, quoted_words};
+use crate::types::{ParamType, parse_type};
 
-const SAMPLE: &str = include_str!("../catalog/debian-ubuntu.catalog");
-
-fn sample() -> Catalog {
-    Catalog::parse(SAMPLE).unwrap()
+fn registered() -> Vec<Command> {
+    vec![
+        Command::parse("uptime", "/usr/bin/uptime", "", "").unwrap(),
+        Command::parse(
+            "unit-logs",
+            "/usr/bin/journalctl",
+            "--no-pager --output=short-iso --lines={lines} --since=-{since} --unit={unit}",
+            "unit = unit\nlines = integer 1-500\nsince = duration 7d",
+        )
+        .unwrap(),
+        Command::parse(
+            "restart-unit",
+            "/usr/bin/systemctl",
+            "restart -- {unit}",
+            "unit = service",
+        )
+        .unwrap(),
+        Command::parse(
+            "read-log",
+            "/usr/bin/tail",
+            "-n 100 -- {path}",
+            "path = path /var/log",
+        )
+        .unwrap(),
+    ]
 }
+
+const ALL: [&str; 4] = ["uptime", "unit-logs", "restart-unit", "read-log"];
 
 fn refusal(request: &str) -> Refusal {
-    decide(&sample(), request.as_bytes(), &Allowed::READ_ONLY).unwrap_err()
+    decide(&registered(), &ALL, request.as_bytes()).unwrap_err()
 }
 
 #[test]
-fn the_sample_catalog_is_valid() {
-    let catalog = sample();
-    assert!(catalog.operations.len() >= 10);
-    assert!(
-        catalog
-            .operations
-            .iter()
-            .any(|op| op.class == Class::Change)
-    );
-}
-
-#[test]
-fn an_allowed_request_becomes_an_exact_argv() {
-    let catalog = sample();
+fn an_allowed_request_becomes_an_exact_command_line() {
+    let registered = registered();
     let invocation = decide(
-        &catalog,
+        &registered,
+        &ALL,
         b"unit-logs since=2h lines=50 unit=nginx.service",
-        &Allowed::READ_ONLY,
     )
     .unwrap();
-    assert_eq!(invocation.operation.program, "/usr/bin/journalctl");
     assert_eq!(
         invocation.argv,
         [
+            "/usr/bin/journalctl",
             "--no-pager",
             "--output=short-iso",
             "--lines=50",
@@ -46,276 +59,172 @@ fn an_allowed_request_becomes_an_exact_argv() {
         invocation.canonical(),
         "unit-logs unit=nginx.service lines=50 since=2h"
     );
+    assert_eq!(
+        invocation.command_line(),
+        "'/usr/bin/journalctl' '--no-pager' '--output=short-iso' '--lines=50' \
+         '--since=-2h' '--unit=nginx.service'"
+    );
+    let plain = decide(&registered, &ALL, b"uptime").unwrap();
+    assert_eq!(plain.command_line(), "'/usr/bin/uptime'");
+}
+
+#[test]
+fn a_command_the_roles_do_not_assign_looks_like_one_that_does_not_exist() {
+    let registered = registered();
+    assert_eq!(
+        decide(&registered, &["uptime"], b"restart-unit unit=a.service"),
+        Err(Refusal::NotPermitted)
+    );
+    // Wrong arguments to a command the user may not run: still only that
+    assert_eq!(
+        decide(&registered, &["uptime"], b"restart-unit nope=1"),
+        Err(Refusal::NotPermitted)
+    );
+    assert_eq!(
+        decide(&registered, &["uptime"], b"reboot"),
+        Err(Refusal::UnknownCommand)
+    );
+    assert_eq!(
+        decide(&registered, &[], b"uptime"),
+        Err(Refusal::NotPermitted)
+    );
 }
 
 #[test]
 fn shell_syntax_and_option_injection_are_refused() {
-    let catalog = sample();
     for request in [
-        "unit-status unit=nginx.service;id",
-        "unit-status unit=nginx.service|id",
-        "unit-status unit=nginx.service&&id",
-        "unit-status unit=$(id).service",
-        "unit-status unit=`id`.service",
-        "unit-status unit='nginx.service'",
-        "unit-status unit=\"nginx.service\"",
-        "unit-status unit=--help",
-        "unit-status unit=-x.service",
-        "unit-status unit=../../etc.service",
-        "unit-status unit=nginx.service id",
-        "package-version package=--admindir=/tmp",
-        "unit-logs unit=nginx.service lines=-5 since=1h",
-        "unit-logs unit=nginx.service lines=5 since=-1h",
-    ] {
-        assert!(
-            decide(&catalog, request.as_bytes(), &Allowed::READ_ONLY).is_err(),
-            "{request}"
-        );
-    }
-    for bytes in [
-        &b"unit-status unit=nginx.service\nid"[..],
-        b"unit-status unit=nginx.service\0",
-        b"unit-status unit=nginx.service\r",
-        b"unit-status\tunit=nginx.service",
-        b"unit-status unit=nginx.service ",
-    ] {
-        assert!(matches!(
-            decide(&catalog, bytes, &Allowed::READ_ONLY),
-            Err(Refusal::Format(_))
-        ));
-    }
-}
-
-#[test]
-fn names_arguments_and_lengths() {
-    assert_eq!(refusal("no-such-operation"), Refusal::UnknownOperation);
-    assert!(matches!(refusal("Uptime"), Refusal::Format(_)));
-    assert!(matches!(
-        refusal("unit-status unit=a.service unit=b.service"),
-        Refusal::Arguments(ArgumentError::Duplicate(1))
-    ));
-    assert!(matches!(
-        refusal("unit-status"),
-        Refusal::Arguments(ArgumentError::Missing(0))
-    ));
-    assert!(matches!(
-        refusal("uptime unit=a.service"),
-        Refusal::Arguments(ArgumentError::Unknown(0))
-    ));
-    assert!(matches!(
-        refusal("unit-status UNIT=a.service"),
-        Refusal::Format(_)
-    ));
-    let long = format!("unit-status unit={}.service", "a".repeat(3000));
-    assert_eq!(refusal(&long), Refusal::Format(FormatError::TooLong));
-    let long = format!("unit-status unit={}.service", "a".repeat(300));
-    assert_eq!(refusal(&long), Refusal::InvalidValue("unit".into()));
-}
-
-#[test]
-fn change_operations_need_a_grant() {
-    let catalog = sample();
-    let request = b"restart-unit unit=nginx.service";
-    assert_eq!(
-        decide(&catalog, request, &Allowed::READ_ONLY),
-        Err(Refusal::NotPermitted)
-    );
-    let granted = ["restart-unit".to_owned()];
-    let allowed = Allowed {
-        read: true,
-        granted: &granted,
-    };
-    assert!(decide(&catalog, request, &allowed).is_ok());
-    // A grant for one change operation does not open another
-    assert_eq!(
-        decide(&catalog, b"refresh-package-lists", &allowed),
-        Err(Refusal::NotPermitted)
-    );
-    // Nothing runs when neither reads nor grants are allowed
-    let none = Allowed {
-        read: false,
-        granted: &[],
-    };
-    assert_eq!(
-        decide(&catalog, b"uptime", &none),
-        Err(Refusal::NotPermitted)
-    );
-}
-
-/// A deterministic generator, enough for property tests without a dependency
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn byte(&mut self) -> u8 {
-        (self.next() & 0xff) as u8
-    }
-}
-
-/// Every byte value in every position of an argument value: whatever is
-/// accepted lands in exactly one argv element, unchanged, and the argv has
-/// the same number of elements as the catalog declares.
-#[test]
-fn values_never_leave_their_element() {
-    let catalog = sample();
-    let template = catalog.operation("unit-logs").unwrap();
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let mut accepted = 0;
-    for round in 0..200_000 {
-        let length = 1 + (rng.next() % 12) as usize;
-        let mut unit: Vec<u8> = (0..length)
-            .map(|_| {
-                // Bias towards the interesting bytes
-                match rng.next() % 4 {
-                    0 => {
-                        let hostile = b" ;|&$`'\"\\\n\r\t\0-./=@:{}";
-                        *hostile
-                            .get((rng.next() % hostile.len() as u64) as usize)
-                            .unwrap()
-                    }
-                    1 => b'a' + (rng.next() % 26) as u8,
-                    _ => rng.byte(),
-                }
-            })
-            .collect();
-        if round % 2 == 0 {
-            unit.extend_from_slice(b".service");
-        }
-        let mut request = b"unit-logs lines=10 since=1h unit=".to_vec();
-        request.extend_from_slice(&unit);
-        if let Ok(invocation) = decide(&catalog, &request, &Allowed::READ_ONLY) {
-            accepted += 1;
-            assert_eq!(invocation.argv.len(), template.args.len());
-            let element = format!("--unit={}", String::from_utf8(unit.clone()).unwrap());
-            assert_eq!(invocation.argv.last(), Some(&element));
-            assert!(
-                unit.iter()
-                    .all(|b| b.is_ascii_alphanumeric() || b":_.@-".contains(b))
-            );
-            assert_ne!(unit.first(), Some(&b'-'));
-        }
-    }
-    assert!(accepted > 0, "the generator never produced a valid unit");
-}
-
-/// Random requests built from catalog-like tokens and hostile bytes either
-/// are refused or decide to an invocation whose canonical form decides to
-/// the same invocation again.
-#[test]
-fn accepted_requests_are_stable() {
-    let catalog = sample();
-    let words: [&[u8]; 14] = [
-        b"unit-status",
-        b"unit-logs",
-        b"uptime",
-        b"restart-unit",
-        b"unit=nginx.service",
-        b"unit=a;b",
-        b"lines=10",
-        b"lines=0",
-        b"since=1h",
-        b"since=8d",
-        b"package=openssh-server",
-        b"unit=--x",
-        b"=",
-        b"\x00",
-    ];
-    let mut rng = Rng(0xDEAD_BEEF_CAFE_F00D);
-    for _ in 0..100_000 {
-        let count = 1 + (rng.next() % 5) as usize;
-        let mut request = vec![];
-        for index in 0..count {
-            if index > 0 {
-                request.push(if rng.next() % 16 == 0 { b'\t' } else { b' ' });
-            }
-            request.extend_from_slice(
-                words
-                    .get((rng.next() % words.len() as u64) as usize)
-                    .unwrap(),
-            );
-        }
-        if let Ok(invocation) = decide(&catalog, &request, &Allowed::READ_ONLY) {
-            assert_eq!(invocation.operation.class, Class::Read);
-            let again = decide(
-                &catalog,
-                invocation.canonical().as_bytes(),
-                &Allowed::READ_ONLY,
-            )
-            .unwrap();
-            assert_eq!(again, invocation);
-        }
-    }
-}
-
-/// Every single byte appended to or inserted into a valid request is either
-/// refused or harmless: no byte outside the request grammar is accepted.
-#[test]
-fn every_byte_value_is_classified() {
-    let catalog = sample();
-    let base = b"unit-status unit=nginx.service";
-    for position in 0..=base.len() {
-        for byte in 0..=255u8 {
-            let mut request = base.to_vec();
-            request.insert(position, byte);
-            if let Ok(invocation) = decide(&catalog, &request, &Allowed::READ_ONLY) {
-                assert!(byte.is_ascii_graphic(), "{byte:#x} at {position}");
-                assert!(
-                    invocation
-                        .argv
-                        .iter()
-                        .all(|e| e.bytes().all(|b| b.is_ascii_graphic()))
-                );
-            }
-        }
-    }
-}
-
-/// The review's cases: with both change operations granted, nothing outside
-/// "restart one service" and "upgrade one package" gets through
-#[test]
-fn granted_change_operations_stay_within_their_description() {
-    let catalog = sample();
-    let granted = ["restart-unit".to_owned(), "upgrade-package".to_owned()];
-    let allowed = Allowed {
-        read: true,
-        granted: &granted,
-    };
-    for request in [
-        "restart-unit unit=reboot.target",
-        "restart-unit unit=poweroff.target",
-        "restart-unit unit=rescue.target",
-        "restart-unit unit=serial-getty@ttyS0.service",
-        "restart-unit unit=getty@tty2.service",
-        "upgrade-package package=openssh-server-",
-        "upgrade-package package=sudo-",
-        "upgrade-package package=sudo+",
-        "upgrade-package package=openssh.",
+        "restart-unit unit=nginx.service;id",
+        "restart-unit unit=nginx.service|id",
+        "restart-unit unit=nginx.service&&id",
+        "restart-unit unit=$(id).service",
+        "restart-unit unit=`id`.service",
+        "restart-unit unit='nginx.service'",
+        "restart-unit unit=-x.service",
+        "read-log path=/var/log/../../etc/shadow",
+        "read-log path=/etc/shadow",
+        "read-log path=/var/log/a*",
+        "unit-logs unit=a.service lines=50 since=2h;",
     ] {
         assert!(
             matches!(
-                decide(&catalog, request.as_bytes(), &allowed),
-                Err(Refusal::InvalidValue(_))
+                refusal(request),
+                Refusal::InvalidValue(_) | Refusal::Format(_)
             ),
             "{request}"
         );
     }
-    let restart = decide(&catalog, b"restart-unit unit=nginx.service", &allowed).unwrap();
+    for request in [
+        "uptime; id",
+        "uptime\nid",
+        "uptime\tx=1",
+        "uptime  x=1",
+        " uptime",
+        "uptime ",
+        "",
+        "Uptime",
+        "/usr/bin/uptime",
+    ] {
+        assert!(
+            matches!(refusal(request), Refusal::Format(_)),
+            "{request:?}"
+        );
+    }
+}
+
+#[test]
+fn arguments_must_match_exactly() {
     assert_eq!(
-        restart.argv,
-        ["try-restart", "--no-block", "--", "nginx.service"]
+        refusal("uptime x=1"),
+        Refusal::Arguments(ArgumentError::Unknown(0))
     );
-    assert!(
-        decide(
-            &catalog,
-            b"upgrade-package package=openssh-server",
-            &allowed
-        )
-        .is_ok()
+    assert_eq!(
+        refusal("restart-unit"),
+        Refusal::Arguments(ArgumentError::Missing(0))
     );
+    assert_eq!(
+        refusal("restart-unit unit=a.service unit=b.service"),
+        Refusal::Arguments(ArgumentError::Duplicate(1))
+    );
+}
+
+/// A small deterministic generator, so the test needs no dependency
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn value(&mut self, alphabet: &[u8]) -> String {
+        let len = 1 + (self.next() % 12) as usize;
+        (0..len)
+            .map(|_| alphabet[(self.next() % alphabet.len() as u64) as usize] as char)
+            .collect()
+    }
+}
+
+/// Whatever a type accepts is made of safe bytes only, so no accepted value
+/// can change how the target's shell splits the command line
+#[test]
+fn no_type_accepts_a_byte_the_shell_would_read() {
+    let types: Vec<ParamType> = [
+        "unit",
+        "service",
+        "package",
+        "container",
+        "integer 0-1000000000",
+        "duration 366d",
+        "path /var,/srv/a+b@c",
+        "enum a,b.c,d-e,f_g",
+    ]
+    .iter()
+    .map(|t| parse_type(t).unwrap())
+    .collect();
+    let printable: Vec<u8> = (0x20..0x7f).collect();
+    // Mostly the characters the types use, so that accepted values occur
+    let near: Vec<u8> = b"abcdz09AZ._-@:+/servicetimrvlog;|&$`'\"\\ *?~!#(){}<>".to_vec();
+    let mut rng = Lcg(42);
+    let mut accepted = 0;
+    for round in 0..200_000 {
+        let alphabet = if round % 2 == 0 { &printable } else { &near };
+        let value = rng.value(alphabet);
+        for kind in &types {
+            if kind.accepts(&value) {
+                accepted += 1;
+                assert!(value.bytes().all(is_safe_byte), "{kind}: {value:?}");
+            }
+        }
+    }
+    assert!(accepted > 100, "only {accepted} values accepted");
+}
+
+/// What the target's shell reads back from the line is exactly the
+/// argument vector that was checked
+#[test]
+fn the_command_line_reads_back_as_the_argv() {
+    let registered = registered();
+    let mut rng = Lcg(7);
+    let units = b"abcxyz019-_.:@";
+    let mut checked = 0;
+    for _ in 0..20_000 {
+        let unit = format!("{}.service", rng.value(units));
+        let lines = 1 + rng.next() % 500;
+        let request = format!("unit-logs unit={unit} lines={lines} since=3h");
+        let Ok(invocation) = decide(&registered, &ALL, request.as_bytes()) else {
+            continue;
+        };
+        let words = quoted_words(invocation.command_line().as_bytes()).unwrap();
+        let argv: Vec<Vec<u8>> = invocation
+            .argv
+            .iter()
+            .map(|a| a.as_bytes().to_vec())
+            .collect();
+        assert_eq!(words, argv);
+        checked += 1;
+    }
+    assert!(checked > 1000);
 }

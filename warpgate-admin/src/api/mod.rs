@@ -37,6 +37,7 @@ mod parameters;
 mod password_credentials;
 mod public_key_credentials;
 pub mod recordings_detail;
+mod registered_commands;
 mod roles;
 pub mod session_approvals;
 mod sessions_detail;
@@ -113,6 +114,10 @@ pub fn get() -> impl OpenApi {
             chat_settings::Api,
             masked_secrets::Api,
         ),
-        (appearance_marks::Api, fork_target_keys::Api),
+        (
+            appearance_marks::Api,
+            fork_target_keys::Api,
+            registered_commands::Api,
+        ),
     )
 }

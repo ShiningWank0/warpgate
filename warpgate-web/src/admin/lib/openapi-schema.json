@@ -7131,6 +7131,303 @@
         ],
         "operationId": "switch_target_ssh_own_key"
       }
+    },
+    "/commands": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RegisteredCommandView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_registered_commands"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisteredCommandData"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredCommandView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The definition is refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Another command has this name",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_registered_command"
+      }
+    },
+    "/command/{id}": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisteredCommandData"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredCommandView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The definition is refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Another command has this name",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_registered_command"
+      },
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_registered_command"
+      }
+    },
+    "/role/{id}/commands": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleCommandsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A command id does not exist",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_role_commands"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleCommandsView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleCommandsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A command id does not exist",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_role_commands"
+      }
     }
   },
   "components": {
@@ -10493,6 +10790,71 @@
           }
         ]
       },
+      "RegisteredCommandData": {
+        "type": "object",
+        "title": "RegisteredCommandData",
+        "required": [
+          "name",
+          "program"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "default": ""
+          },
+          "program": {
+            "type": "string"
+          },
+          "args": {
+            "type": "string",
+            "default": ""
+          },
+          "params": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "RegisteredCommandView": {
+        "type": "object",
+        "title": "RegisteredCommandView",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "program",
+          "args",
+          "params"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "What a request starts with"
+          },
+          "description": {
+            "type": "string"
+          },
+          "program": {
+            "type": "string",
+            "description": "Absolute path of the program"
+          },
+          "args": {
+            "type": "string",
+            "description": "Argument template: elements separated by spaces, `{param}` after an\noptional literal prefix"
+          },
+          "params": {
+            "type": "string",
+            "description": "One `name = type` per line"
+          }
+        }
+      },
       "RejectSessionRequest": {
         "type": "object",
         "title": "RejectSessionRequest",
@@ -10540,6 +10902,33 @@
           "secrets_unmasked": {
             "type": "boolean",
             "description": "Secrets in the output of the role's sessions are not masked"
+          }
+        }
+      },
+      "RoleCommandsView": {
+        "type": "object",
+        "title": "RoleCommandsView",
+        "required": [
+          "any_command",
+          "secrets_unmasked",
+          "command_ids"
+        ],
+        "properties": {
+          "any_command": {
+            "type": "boolean",
+            "description": "Any command may run on the role's targets"
+          },
+          "secrets_unmasked": {
+            "type": "boolean",
+            "description": "Secrets in the output of the role's sessions are not masked"
+          },
+          "command_ids": {
+            "type": "array",
+            "description": "Registered commands assigned to the role (they matter only without\n`any_command`)",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
@@ -11399,28 +11788,6 @@
           "Ignore"
         ]
       },
-      "SshNamedOperations": {
-        "type": "object",
-        "title": "SshNamedOperations",
-        "description": "Named operations for a target: the catalog text and the change operations\nthat may run. Read operations in the catalog may always run.",
-        "required": [
-          "catalog"
-        ],
-        "properties": {
-          "catalog": {
-            "type": "string",
-            "description": "The catalog, in the format of docs/named-operations.md"
-          },
-          "allow_change": {
-            "type": "array",
-            "description": "Names of change operations that may run. Empty by default",
-            "default": [],
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
       "SshTargetCertificateAuth": {
         "type": "object",
         "title": "SshTargetCertificateAuth",
@@ -12209,17 +12576,6 @@
                   "shell": true,
                   "x11_forwarding": true
                 }
-              }
-            ]
-          },
-          "named_operations": {
-            "description": "When set, every exec request must be an operation from this catalog\n(docs/named-operations.md). Requires an exec-only channel policy;\notherwise every exec request is refused",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SshNamedOperations"
-              },
-              {
-                "description": "When set, every exec request must be an operation from this catalog\n(docs/named-operations.md). Requires an exec-only channel policy;\notherwise every exec request is refused"
               }
             ]
           }

@@ -5,6 +5,7 @@ pub(crate) mod client_closer;
 mod event_intake;
 mod exec_recording;
 mod named_running;
+mod refusal_notice;
 mod russh_handler;
 mod service_output;
 mod session;
