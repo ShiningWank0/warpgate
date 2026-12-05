@@ -12,7 +12,8 @@ use warpgate_common::{
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
 use warpgate_db_entities::{
-    ChatIntegrationSettings, Parameters, SecretBackend, SshClientKey, Target, begin_write,
+    ChatIntegrationSettings, MaskedSecret, Parameters, SecretBackend, SshClientKey, Target,
+    begin_write,
 };
 
 use crate::cluster::alive_nodes;
@@ -216,6 +217,15 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
         }
     }
 
+    for row in MaskedSecret::Entity::find().all(db).await? {
+        if StoredSecret::new(Secret::new(row.value.clone()))
+            .reveal()
+            .is_err()
+        {
+            undecryptable.push(format!("masked secret `{}`", row.name));
+        }
+    }
+
     let parameters = Parameters::Entity::get(db).await?;
     for (kind, key) in [
         (SshHostKeyKind::Ed25519, &parameters.ssh_host_key_ed25519),
@@ -355,6 +365,20 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
             if let Some(app) = app {
                 model.app_token = Set(Some(app));
             }
+            model.update(&txn).await?;
+            txn.commit().await?;
+            rewritten += 1;
+        }
+    }
+
+    for id in row_ids::<MaskedSecret::Entity>(db, MaskedSecret::Column::Id).await? {
+        let Some((txn, row)) = lock_row::<MaskedSecret::Entity>(db, id).await? else {
+            continue;
+        };
+        let mut secret = StoredSecret::new(Secret::new(row.value.clone()));
+        if matches!(secret.reencrypt_all(), Ok(true)) {
+            let mut model: MaskedSecret::ActiveModel = row.into();
+            model.value = Set(secret.stored_value().to_string());
             model.update(&txn).await?;
             txn.commit().await?;
             rewritten += 1;

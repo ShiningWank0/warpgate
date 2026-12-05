@@ -13,6 +13,7 @@ pub mod fuzzy;
 pub mod helpers;
 pub mod http_headers;
 pub mod secrets;
+pub mod secret_mask;
 pub mod slack_ids;
 pub mod ssh_channel_policy;
 mod state;

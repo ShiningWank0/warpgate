@@ -26,6 +26,7 @@ macro_rules! with_every_entity {
             KubernetesSession,
             LdapServer,
             LogEntry,
+            MaskedSecret,
             Node,
             OtpCredential,
             Parameters,

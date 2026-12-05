@@ -69,6 +69,20 @@ jobs:
         env:
           KANI_SUITE: entry
 
+  verify-secret-masking:
+    name: Kani proofs of the secret masker
+    runs-on: ubuntu-24.04
+    # Above the 45 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=mask.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: mask
+
   test-ticket-transactions:
     name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04
@@ -94,6 +108,7 @@ jobs:
       - run: cargo test --locked -p warpgate-protocol-ssh --lib -- channel_audit command_detector
       - run: cargo test --locked -p warpgate-core --features sqlite --lib recordings::tests::a_screen_failure
       - run: cargo test --locked -p warpgate-common --lib terminal_input
+      - run: cargo test --locked -p warpgate-common --lib secret_mask
       - run: cargo test --locked -p warpgate-core --features sqlite --lib protocols::terminal_screen
 
   no-process-launch:
