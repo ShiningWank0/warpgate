@@ -18,6 +18,9 @@ use warpgate_core::logging::{AuditEvent, format_related_ids};
 use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment};
 
+use super::admin_self_guard::{
+    AdminRemovalTxn, acting_user, deleting_user_removes_last_full_admin, refuse_own_user,
+};
 use super::fork_name_checks::admit_user;
 use super::{AdminContext, guard_user_mutation};
 use crate::api::common::case_insensitive_search;
@@ -378,20 +381,32 @@ impl DetailApi {
             return Ok(DeleteUserResponse::NotFound);
         };
 
+        refuse_own_user(acting_user(&admin), user.id)?;
+        // Before closing the sessions, so a refused deletion leaves them open.
+        // The transaction below still decides.
+        if deleting_user_removes_last_full_admin(db, user.id).await? {
+            return Err(WarpgateError::LastFullAdministrator);
+        }
+
         admin
             .services()
             .close_sessions(SessionsFilter::User { user_id: user.id })
             .await?;
 
+        let guard = AdminRemovalTxn::begin(db).await?;
+
         UserRoleAssignment::Entity::delete_many()
             .filter(UserRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
+            .exec(guard.conn())
             .await?;
 
         UserAdminRoleAssignment::Entity::delete_many()
             .filter(UserAdminRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
+            .exec(guard.conn())
             .await?;
+
+        user.clone().delete(guard.conn()).await?;
+        guard.finish().await?;
 
         AuditEvent::UserDeleted {
             user_id: user.id,
@@ -399,8 +414,6 @@ impl DetailApi {
             actor_user_id: admin.auth.user_id(),
         }
         .emit();
-
-        user.delete(db).await?;
 
         Ok(DeleteUserResponse::Deleted)
     }
@@ -998,7 +1011,13 @@ impl RolesApi {
             return Ok(DeleteUserAdminRoleResponse::NotFound);
         };
 
-        model.delete(db).await.map_err(WarpgateError::from)?;
+        refuse_own_user(acting_user(&admin), grantee.id)?;
+        let guard = AdminRemovalTxn::begin(db).await?;
+        model
+            .delete(guard.conn())
+            .await
+            .map_err(WarpgateError::from)?;
+        guard.finish().await?;
 
         AuditEvent::AdminRoleRevoked {
             grantee_id: grantee.id,
