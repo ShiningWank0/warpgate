@@ -10279,7 +10279,9 @@
           "id",
           "name",
           "description",
-          "is_default"
+          "is_default",
+          "any_command",
+          "secrets_unmasked"
         ],
         "properties": {
           "id": {
@@ -10297,6 +10299,14 @@
           },
           "provider": {
             "$ref": "#/components/schemas/Provider"
+          },
+          "any_command": {
+            "type": "boolean",
+            "description": "Any command may run on the role's targets; otherwise only the\nregistered commands assigned to the role"
+          },
+          "secrets_unmasked": {
+            "type": "boolean",
+            "description": "Secrets in the output of the role's sessions are not masked"
           }
         }
       },
