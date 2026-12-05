@@ -61,17 +61,17 @@ use super::service_output::ServiceOutput;
 use super::session_deadline::SessionDeadline;
 use super::session_handle::SessionHandleCommand;
 use crate::common::{CHANNEL_ID_ENV, SESSION_ID_ENV};
+use crate::output_mask::OutputStream;
 use crate::server::SessionSettings;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
-use crate::output_mask::OutputStream;
-
-mod output_masking;
 use crate::{
     ChannelOperation, ConnectionError, DirectTCPIPParams, PtyRequest, RCCommand, RCCommandReply,
     RCEvent, RCState, RemoteClient, ResolvedSshChainHost, ServerChannelId, SshClientError,
     SshRecordingMetadata, X11Request, resolve_approved_ssh_chain,
 };
+
+mod output_masking;
 
 const EVENT_QUEUE_CAPACITY: usize = 128;
 
@@ -1924,7 +1924,10 @@ impl ServerSession {
                 self.disconnect_server().await;
             }
             RCEvent::Output(channel, data) => {
-                let data = match self.pass_output(channel, OutputStream::Standard, data).await {
+                let data = match self
+                    .pass_output(channel, OutputStream::Standard, data)
+                    .await
+                {
                     Ok(data) => data,
                     Err(error) => return self.fail_on_recording_error(error).await,
                 };

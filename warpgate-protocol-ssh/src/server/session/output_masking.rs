@@ -98,9 +98,9 @@ impl ServerSession {
             };
             let written = match stream {
                 OutputStream::Standard => self.channel_writer.write(handle, id, tail, None),
-                OutputStream::Extended(ext) => {
-                    self.channel_writer.write_extended(handle, id, ext, tail, None)
-                }
+                OutputStream::Extended(ext) => self
+                    .channel_writer
+                    .write_extended(handle, id, ext, tail, None),
             };
             if let Err(error) = written {
                 return self.fail_on_channel_writer_error(error).await;

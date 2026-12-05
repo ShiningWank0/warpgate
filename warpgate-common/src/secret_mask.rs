@@ -154,7 +154,9 @@ impl Patterns {
             std::borrow::Cow::Borrowed(_) => input.into(),
             std::borrow::Cow::Owned(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text.into(),
-                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned().into(),
+                Err(error) => String::from_utf8_lossy(error.as_bytes())
+                    .into_owned()
+                    .into(),
             },
         }
     }
@@ -367,7 +369,9 @@ mod tests {
         }
 
         fn bytes(&mut self, alphabet: &[u8], len: usize) -> Vec<u8> {
-            (0..len).map(|_| alphabet[self.below(alphabet.len())]).collect()
+            (0..len)
+                .map(|_| alphabet[self.below(alphabet.len())])
+                .collect()
         }
     }
 
@@ -395,7 +399,10 @@ mod tests {
         assert_eq!(&*p.mask(b"hunter22hunter22"), b"[MASKED]");
         assert_eq!(&*p.mask(b"hunter2 hunter22"), b"hunter2 [MASKED]");
         assert_eq!(&*p.mask(b"nothing here"), b"nothing here");
-        assert!(matches!(p.mask(b"nothing here"), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            p.mask(b"nothing here"),
+            std::borrow::Cow::Borrowed(_)
+        ));
         // Overlapping values: their union is masked
         let p = Patterns::new([&b"abcdef"[..], b"defghi"]);
         assert_eq!(&*p.mask(b"xabcdefghiy"), b"x[MASKED]y");
@@ -460,7 +467,10 @@ mod tests {
 
             let expected = reference(&refs, &input);
             let out = chunked(&patterns, &input, &cuts);
-            assert_eq!(out, expected, "values {values:?} input {input:?} cuts {cuts:?}");
+            assert_eq!(
+                out, expected,
+                "values {values:?} input {input:?} cuts {cuts:?}"
+            );
             // Byte by byte, the worst chunking
             let every: Vec<usize> = (0..=len).collect();
             assert_eq!(chunked(&patterns, &input, &every), expected);

@@ -49,8 +49,10 @@ impl<'a> RecordVisitor<'a> {
 // the JSON console log and the log socket never receive one.
 impl Visit for RecordVisitor<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.values
-            .insert(field.name(), crate::secret_masking::mask_str(value).into_owned());
+        self.values.insert(
+            field.name(),
+            crate::secret_masking::mask_str(value).into_owned(),
+        );
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {

@@ -2,6 +2,7 @@
     import { Alert, Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import { api, type MaskedSecret } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
+    import { adminPermissions } from 'admin/lib/store'
     import EmptyState from 'common/EmptyState.svelte'
     import { stringifyError } from 'common/errors'
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
@@ -73,9 +74,11 @@
 
 <div class="page-summary-bar">
     <h1>masked secrets</h1>
-    <Button class="ms-auto" color="primary" onclick={() => edit('new')}>
-        Add a masked secret
-    </Button>
+    {#if $adminPermissions.configEdit}
+        <Button class="ms-auto" color="primary" onclick={() => edit('new')}>
+            Add a masked secret
+        </Button>
+    {/if}
 </div>
 
 <p class="text-muted">
