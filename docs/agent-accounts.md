@@ -62,8 +62,10 @@ account, not a user token, for automation.
 
 ```yaml
 agents:
-  # Longest lifetime of an agent credential (default 30 days)
-  credential_max_lifetime: 30d
+  # Optional cap on agent credentials. Unset by default: no cap, and a
+  # credential may be issued without an expiry. When set, every credential
+  # needs an expiry within it.
+  # credential_max_lifetime: 30d
   # Let agent requests skip the human when the same request from a user
   # would be auto-approved. Off by default.
   auto_approve: false
@@ -77,6 +79,13 @@ agents:
 
 These limits live in the configuration file rather than in the admin
 interface, so a compromised administrator session cannot widen them.
+
+> **Changed default.** Agent credentials no longer have to expire:
+> `agents.credential_max_lifetime` is unset by default (it was 30 days). An
+> installation that upgrades without this key keeps its existing credentials
+> as they are, and new ones may be issued without an expiry. Add
+> `credential_max_lifetime: 30d` under `agents:` to keep the earlier mandatory
+> expiry.
 
 Enable self-service tickets (`ticket_self_service_enabled`). For SSH, the
 [short-lived access settings](ssh-short-lived-access.md) apply to agents too;
@@ -107,13 +116,17 @@ Model the tiers with targets and roles:
    roles are not granted to agents.
 3. **Issue a credential** on the agent's page, or
    `POST /@warpgate/admin/api/agents/<agent id>/credentials` with
-   `{"label": "ci", "expiry": "<RFC 3339>", "allowed_source_ranges":
-   ["100.64.0.0/10"]}`. The expiry is mandatory and capped by
-   `agents.credential_max_lifetime`. The secret is shown once and stored only
-   as a SHA-256 hash; the call needs a recent sign-in when made from the web
-   interface. Hand the secret to the agent through your secret store.
-4. **Rotate** before expiry: issue a second credential (an agent holds at
-   most two unexpired credentials), switch the agent, then revoke the old one.
+   `{"label": "ci", "allowed_source_ranges": ["100.64.0.0/10"]}`. By
+   default the credential does not expire and works until it is revoked; add
+   `"expiry": "<RFC 3339>"` to give it one. When the operator sets
+   `agents.credential_max_lifetime`, an expiry is required and capped by it.
+   Time limits on access belong on tickets, which have their own maxima. The
+   secret is shown once and stored only as a SHA-256 hash; the call needs a
+   recent sign-in when made from the web interface. Hand the secret to the
+   agent through your secret store.
+4. **Rotate** from time to time: issue a second credential (an agent holds at
+   most two usable credentials, counting those that do not expire), switch
+   the agent, then revoke the old one.
    The agent's page shows the last use time and source address of each
    credential.
 5. **Revoke** a credential or delete the agent at any time; it stops working

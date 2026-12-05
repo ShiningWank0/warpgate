@@ -16,8 +16,9 @@ pub struct Model {
     #[sea_orm(unique)]
     pub secret_hash: String,
     pub created: OffsetDateTime,
-    /// Mandatory: an agent credential always expires.
-    pub expiry: OffsetDateTime,
+    /// `None`: the credential does not expire and stays usable until it is
+    /// revoked (deleted). Required when `agents.credential_max_lifetime` is set.
+    pub expiry: Option<OffsetDateTime>,
     /// The administrator who created it.
     pub created_by_user_id: Option<UserId>,
     /// JSON array of CIDR strings, or null for no restriction beyond the
@@ -52,3 +53,14 @@ impl Related<super::User::Entity> for Entity {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+
+impl Model {
+    /// Whether the credential may be used at `now`: it has no expiry, or its
+    /// expiry is later.
+    pub fn is_current(&self, now: OffsetDateTime) -> bool {
+        warpgate_common::agent_policy::credential_is_current(
+            self.expiry.map(OffsetDateTime::unix_timestamp_nanos),
+            now.unix_timestamp_nanos(),
+        )
+    }
+}

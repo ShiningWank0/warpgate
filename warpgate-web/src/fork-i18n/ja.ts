@@ -392,8 +392,8 @@ const ja: Record<string, string> = {
     any: 'すべて',
     Revoke: '失効',
     'New credential': '新しい認証情報',
-    'At most two unexpired credentials at a time, so you can rotate: create the new one, switch the agent, revoke the old one.':
-        '有効な認証情報は同時に 2 つまで持てるため、ローテーションできます。新しい認証情報を作成し、エージェントを切り替えてから、古い認証情報を失効させてください。',
+    'At most two usable credentials at a time, so you can rotate: create the new one, switch the agent, revoke the old one.':
+        '使用できる認証情報は同時に 2 つまで持てるため、ローテーションできます。新しい認証情報を作成し、エージェントを切り替えてから、古い認証情報を失効させてください。',
     'Expires after': '有効期間',
     'Source networks for this credential': 'この認証情報の送信元ネットワーク',
     'Create credential': '認証情報を作成',

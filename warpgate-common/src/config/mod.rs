@@ -8,14 +8,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use defaults::{
-    _default_agent_credential_max_lifetime, _default_agent_report_max_per_agent,
-    _default_agent_report_retention, _default_audit_retention, _default_chat_approval_max_duration,
-    _default_cookie_max_age, _default_database_url, _default_discord_alert_events, _default_false,
-    _default_http_listen, _default_kubernetes_listen, _default_mysql_advertised_version,
-    _default_mysql_listen, _default_postgres_listen, _default_rdp_listen, _default_recordings_path,
-    _default_retention, _default_session_max_age, _default_slack_alert_events,
-    _default_ssh_inactivity_timeout, _default_ssh_listen, _default_ssh_target_handshake_timeout,
-    _default_vnc_listen,
+    _default_agent_report_max_per_agent, _default_agent_report_retention, _default_audit_retention,
+    _default_chat_approval_max_duration, _default_cookie_max_age, _default_database_url,
+    _default_discord_alert_events, _default_false, _default_http_listen,
+    _default_kubernetes_listen, _default_mysql_advertised_version, _default_mysql_listen,
+    _default_postgres_listen, _default_rdp_listen, _default_recordings_path, _default_retention,
+    _default_session_max_age, _default_slack_alert_events, _default_ssh_inactivity_timeout,
+    _default_ssh_listen, _default_ssh_target_handshake_timeout, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Enum, Object, Union};
@@ -1084,13 +1083,13 @@ pub struct WarpgateConfigStore {
 /// administrator session cannot widen them.
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct AgentsConfig {
-    /// Longest lifetime an administrator may give an agent credential.
-    #[serde(
-        default = "_default_agent_credential_max_lifetime",
-        with = "humantime_serde"
-    )]
-    #[schemars(with = "String")]
-    pub credential_max_lifetime: Duration,
+    /// Longest lifetime an administrator may give an agent credential. Unset
+    /// (the default): no cap, and a credential may be issued without an
+    /// expiry; revoke it to end it. Set: every credential needs an expiry
+    /// within this.
+    #[serde(default, with = "humantime_serde")]
+    #[schemars(with = "Option<String>")]
+    pub credential_max_lifetime: Option<Duration>,
 
     /// Let agent ticket requests be approved without a human when the same
     /// request from a human would be (the agent holds a role for the target,
@@ -1106,7 +1105,7 @@ pub struct AgentsConfig {
 impl Default for AgentsConfig {
     fn default() -> Self {
         Self {
-            credential_max_lifetime: _default_agent_credential_max_lifetime(),
+            credential_max_lifetime: None,
             auto_approve: false,
             reports: <_>::default(),
         }

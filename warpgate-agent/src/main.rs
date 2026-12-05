@@ -589,7 +589,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
                         identity.username,
                         identity.id,
                         identity.credential.label,
-                        identity.credential.expires_at
+                        identity.credential.expires_at.as_deref().unwrap_or("never")
                     );
                     for fp in &fingerprints {
                         text.push_str(&format!("\npinned gateway host key {fp}"));
