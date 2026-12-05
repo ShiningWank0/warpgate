@@ -1,10 +1,12 @@
 """Agent accounts end to end: the admin API, the agent API allow-list and the
-`warpgate-agent` CLI running a command over SSH with a human-approved ticket."""
+`warpgate-agent` CLI logging in over SSH with the agent's own key and running
+several commands over one shared connection."""
 
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -97,16 +99,22 @@ class _Gateway:
         assert resp.status_code == 201, resp.text
         return agent, resp.json()["secret"]
 
-    def pending_request(self, agent_id, timeout):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            resp = self.admin("GET", "/ticket-requests", params={"status": "Pending"})
-            assert resp.status_code == 200, resp.text
-            for request in resp.json():
-                if request["user_id"] == agent_id:
-                    return request["id"]
-            time.sleep(0.5)
-        raise AssertionError("no pending request from the agent")
+    def add_agent_key(self, agent):
+        """The operator's side: a key pair made with ssh-keygen on the agent's
+        machine, and only the public half registered with Warpgate."""
+        key_file = self.tmp / f"agent-key-{uuid4().hex[:8]}"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "e2e", "-f", str(key_file)],
+            check=True,
+        )
+        public_key = Path(f"{key_file}.pub").read_text().strip()
+        resp = self.admin(
+            "POST",
+            f"/users/{agent['id']}/credentials/public-keys",
+            json={"label": "e2e", "openssh_public_key": public_key},
+        )
+        assert resp.status_code == 201, resp.text
+        return key_file
 
     def cli_env(self, token: str):
         token_file = self.tmp / f"token-{uuid4().hex}"
@@ -129,9 +137,23 @@ class _Gateway:
                 "WARPGATE_AGENT_SSH_HOST_KEY": host_key.strip(),
                 # Keep the test independent of a config file on the machine
                 "XDG_CONFIG_HOME": str(self.tmp),
+                # Short enough for SSH control sockets on any system
+                "WARPGATE_AGENT_STATE_DIR": tempfile.mkdtemp(prefix="wga-", dir="/tmp"),
             }
         )
         return env
+
+    def agent_sessions(self, agent):
+        with admin_client(self.url) as api:
+            return api.get_sessions(username=agent["username"]).items
+
+    def exec_recordings(self, session_id):
+        with admin_client(self.url) as api:
+            return [
+                r
+                for r in api.get_session_recordings(session_id)
+                if json.loads(r.metadata or "{}").get("type") == "ssh-exec"
+            ]
 
 
 def _cli(env, *args, timeout=60):
@@ -150,7 +172,7 @@ def _json(output: bytes):
 
 
 class TestAgentCli:
-    def test_agent_runs_one_command_after_human_approval(
+    def test_commands_share_one_session_and_one_target_connection(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
         ssh_port = processes.start_ssh_server(
@@ -160,6 +182,7 @@ class TestAgentCli:
         gw = _Gateway(processes, tmp_path, ssh_port)
         agent, token = gw.create_agent()
         env = gw.cli_env(token)
+        env["WARPGATE_AGENT_SSH_KEY_FILE"] = str(gw.add_agent_key(agent))
 
         who = _cli(env, "--json", "whoami")
         assert who.returncode == 0, who.stderr
@@ -169,47 +192,69 @@ class TestAgentCli:
 
         targets = _cli(env, "--json", "targets")
         assert targets.returncode == 0, targets.stderr
-        listed = _json(targets.stdout)["data"]
-        assert [t["name"] for t in listed] == [gw.target.name]
-        assert listed[0]["requires_approval"] is True
+        assert [t["name"] for t in _json(targets.stdout)["data"]] == [gw.target.name]
 
-        run = subprocess.Popen(
-            [
-                str(_agent_binary()),
+        # The first command opens the connection, the others reuse it.
+        # sshd sets SSH_CONNECTION to "client-ip client-port server-ip
+        # server-port" of the connection it serves (sshd(8)): the same
+        # client port means Warpgate reached the target over one connection.
+        seen = []
+        for i, expected in enumerate(["opened", "reused", "reused"]):
+            run = _cli(
+                env,
                 "--json",
                 "ssh",
                 gw.target.name,
-                "--duration",
-                "5m",
-                "--reason",
-                "e2e: read the shell path",
-                "--timeout",
-                "2m",
                 "--",
-                "ls",
-                "/bin/sh",
-            ],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        request_id = gw.pending_request(agent["id"], timeout)
-        resp = gw.admin("POST", f"/ticket-requests/{request_id}/approve")
-        assert resp.status_code == 200, resp.text
-        stdout, stderr = run.communicate(timeout=timeout)
-        assert run.returncode == 0, stderr
-        assert stdout == b"/bin/sh\n"
-        summary = _json(stderr)
-        assert summary["ok"] is True
-        assert summary["data"]["remote_exit_status"] == 0
-        assert summary["data"]["request"]["id"] == request_id
+                "sh",
+                "-c",
+                f"'echo {i} $SSH_CONNECTION'",
+                timeout=timeout,
+            )
+            assert run.returncode == 0, run.stderr
+            summary = _json(run.stderr)
+            assert summary["ok"] is True
+            assert summary["data"]["connection"] == expected
+            assert summary["data"]["remote_exit_status"] == 0
+            number, *connection = run.stdout.decode().split()
+            assert number == str(i)
+            seen.append(tuple(connection))
+        assert len(set(seen)) == 1, seen
 
-        # The ticket was spent: the same request cannot be used again
-        again = _cli(env, "--json", "ssh", gw.target.name, "--request", request_id, "--", "true")
-        assert again.returncode == 7, again.stderr
-        assert _json(again.stderr)["error"]["kind"] == "expired"
+        # The remote exit status comes back unchanged
+        failed = _cli(env, "ssh", gw.target.name, "--", "sh", "-c", "'exit 3'")
+        assert failed.returncode == 3, failed.stderr
 
-    def test_remote_exit_status_and_denial(
+        # One Warpgate session for the agent, every command in it audited
+        # with its own exec recording
+        [session] = gw.agent_sessions(agent)
+        assert session.ended is None
+        deadline = time.monotonic() + timeout
+        while len(gw.exec_recordings(session.id)) < 4:
+            assert time.monotonic() < deadline, gw.exec_recordings(session.id)
+            time.sleep(0.5)
+        assert len(gw.exec_recordings(session.id)) == 4
+
+        check = _cli(env, "--json", "session", "check", gw.target.name)
+        assert _json(check.stdout)["data"]["open"] is True
+        closed = _cli(env, "--json", "session", "close", gw.target.name)
+        assert closed.returncode == 0, closed.stderr
+        assert _json(closed.stdout)["data"]["closed"] is True
+        check = _cli(env, "--json", "session", "check", gw.target.name)
+        assert _json(check.stdout)["data"]["open"] is False
+        deadline = time.monotonic() + timeout
+        while gw.agent_sessions(agent)[0].ended is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.5)
+
+        # The next command opens a new connection, and so a new session
+        again = _cli(env, "--json", "ssh", gw.target.name, "--", "true")
+        assert again.returncode == 0, again.stderr
+        assert _json(again.stderr)["data"]["connection"] == "opened"
+        assert len(gw.agent_sessions(agent)) == 2
+        _cli(env, "session", "close", gw.target.name)
+
+    def test_only_the_registered_key_logs_an_agent_in(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
         ssh_port = processes.start_ssh_server(
@@ -219,19 +264,37 @@ class TestAgentCli:
         gw = _Gateway(processes, tmp_path, ssh_port)
         agent, token = gw.create_agent()
         env = gw.cli_env(token)
+        gw.add_agent_key(agent)
 
-        # Approved first, then used: the remote status comes back unchanged
+        # A key that is not registered: refused, with a hint about keys
+        stranger = tmp_path / "stranger"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(stranger)], check=True
+        )
+        env["WARPGATE_AGENT_SSH_KEY_FILE"] = str(stranger)
+        env["WARPGATE_AGENT_NAME"] = agent["username"]
+        refused = _cli(env, "--json", "ssh", gw.target.name, "--", "true", timeout=timeout)
+        assert refused.returncode != 0
+        assert _json(refused.stderr)["error"]["kind"] == "ssh"
+        assert "KEY_FILE" in _json(refused.stderr)["error"]["hint"]
+
+        # A private key readable by others is not used at all
+        stranger.chmod(0o644)
+        loose = _cli(env, "--json", "ssh", gw.target.name, "--", "true")
+        assert loose.returncode == 3, loose.stderr
+
+    def test_requests_and_denial(
+        self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
+    ):
+        gw = _Gateway(processes, tmp_path, 1)
+        agent, token = gw.create_agent()
+        env = gw.cli_env(token)
+
+        # A denial is final and has its own exit code
         filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
         assert filed.returncode == 0, filed.stderr
         request = _json(filed.stdout)["data"]
         assert request["status"] == "pending"
-        assert gw.admin("POST", f"/ticket-requests/{request['id']}/approve").status_code == 200
-        failed = _cli(env, "ssh", gw.target.name, "--request", request["id"], "--", "sh", "-c", "'exit 3'")
-        assert failed.returncode == 3, failed.stderr
-
-        # A denial is final and has its own exit code
-        filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
-        request = _json(filed.stdout)["data"]
         resp = gw.admin("POST", f"/ticket-requests/{request['id']}/deny", json={"reason": "not now"})
         assert resp.status_code == 200, resp.text
         waited = _cli(env, "--json", "wait", request["id"], "--timeout", "10s")
@@ -288,6 +351,8 @@ class TestAgentCli:
             json={"password": "123"},
         )
         assert resp.status_code == 400, resp.text
+        # ...but it may hold an SSH public key: its one login credential
+        gw.add_agent_key(agent)
 
         # Use is recorded
         assert gw.admin("GET", f"/agents/{agent['id']}/credentials").json()[0]["last_used_at"]
