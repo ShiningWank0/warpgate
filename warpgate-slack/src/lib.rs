@@ -3,6 +3,9 @@
 //!
 //! * posts ticket requests to one configured channel and updates each
 //!   message when the request is decided (anywhere),
+//! * posts security alerts and the arrival of agent reports (title,
+//!   severity and a link only — never a report body) to channels of their
+//!   own, each kind switchable; these posts are output only,
 //! * lets linked people approve or deny the narrow class of requests the
 //!   operator allowed (see `warpgate_common::chat_approval_policy`, the same
 //!   policy as for Discord), through the same functions the admin interface
@@ -22,6 +25,7 @@
 mod api;
 mod lang;
 mod net;
+mod notices;
 mod notify;
 mod press;
 mod socket;
@@ -42,7 +46,9 @@ use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::slack_ids::{is_channel_id, is_team_id};
-use warpgate_common::{ChatLanguage, Secret, SecretRef, SlackConfig, StoredSecret, WarpgateConfig};
+use warpgate_common::{
+    ChatLanguage, ChatPosts, Secret, SecretRef, SlackConfig, StoredSecret, WarpgateConfig,
+};
 use warpgate_core::Services;
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
 use warpgate_db_entities::ChatIntegrationSettings;
@@ -63,8 +69,8 @@ pub const APP_TOKEN_ENV: &str = "WARPGATE_SLACK_APP_TOKEN";
 pub(crate) struct Settings {
     pub team_id: String,
     pub approvals_channel: String,
-    pub chat_targets: HashSet<String>,
-    pub chat_max_duration_seconds: u32,
+    /// The output-only posts: alerts and report notices
+    pub notices: Notices,
     /// Base of links into the admin interface, without a trailing slash.
     pub admin_url: Option<String>,
     pub proxy: Option<ProxyAddr>,
@@ -78,10 +84,12 @@ pub(crate) enum SettingsError {
     Team,
     #[error("slack.channels.approvals must be a Slack channel ID (C… or G…)")]
     Channel,
+    #[error("slack.channels.{0} must be a Slack channel ID (C… or G…)")]
+    KindChannel(&'static str),
+    #[error("slack.posts.{0} is switched on, so slack.channels.{0} is required")]
+    NoChannel(&'static str),
     #[error("slack.admin_url must be an https:// URL")]
     AdminUrl,
-    #[error("slack.chat_approval.max_duration must be between 1 second and 7 days")]
-    MaxDuration,
     #[error("slack.proxy must be http://host:port, without credentials or a path")]
     Proxy,
 }
@@ -106,6 +114,28 @@ impl Settings {
             .filter(|c| is_channel_id(c))
             .ok_or(SettingsError::Channel)?
             .to_string();
+        // A kind switched on needs its channel; one switched off has none here
+        let kind = |value: &Option<String>, switch: Option<bool>, name: &'static str| {
+            let id = match value.as_deref().map(str::trim) {
+                None => None,
+                Some(c) if is_channel_id(c) => Some(c.to_string()),
+                Some(_) => return Err(SettingsError::KindChannel(name)),
+            };
+            match (ChatPosts::on(switch, value.as_ref()), id) {
+                (false, _) => Ok(None),
+                (true, Some(id)) => Ok(Some(id)),
+                // While switched off, the channel may still be missing
+                (true, None) if config.enabled => Err(SettingsError::NoChannel(name)),
+                (true, None) => Ok(None),
+            }
+        };
+        let (c, p) = (&config.channels, &config.posts);
+        let alerts_channel = kind(&c.alerts, p.alerts, "alerts")?;
+        let periodic_checks_channel =
+            kind(&c.periodic_checks, p.periodic_checks, "periodic_checks")?;
+        let vulnerabilities_channel =
+            kind(&c.vulnerabilities, p.vulnerabilities, "vulnerabilities")?;
+        let work_logs_channel = kind(&c.work_logs, p.work_logs, "work_logs")?;
         let admin_url = match (&config.admin_url, external_host) {
             (Some(url), _) => {
                 let parsed = Url::parse(url).map_err(|_| SettingsError::AdminUrl)?;
@@ -122,10 +152,6 @@ impl Settings {
             }
             (None, _) => None,
         };
-        let max = config.chat_approval.max_duration.as_secs();
-        if max == 0 || max > 7 * 24 * 60 * 60 {
-            return Err(SettingsError::MaxDuration);
-        }
         let proxy = match &config.proxy {
             None => None,
             Some(p) => Some(ProxyAddr::parse(p).ok_or(SettingsError::Proxy)?),
@@ -133,14 +159,29 @@ impl Settings {
         Ok(Self {
             team_id,
             approvals_channel,
-            chat_targets: config.chat_approval.targets.iter().cloned().collect(),
-            chat_max_duration_seconds: u32::try_from(max)
-                .map_err(|_| SettingsError::MaxDuration)?,
+            notices: Notices {
+                alerts_channel,
+                periodic_checks_channel,
+                vulnerabilities_channel,
+                work_logs_channel,
+                alert_events: config.alert_events.iter().cloned().collect(),
+            },
             admin_url,
             proxy,
             language: config.language,
         })
     }
+}
+
+/// Where the output-only posts go. A kind's channel is `None` when the kind
+/// is switched off.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notices {
+    pub alerts_channel: Option<String>,
+    pub periodic_checks_channel: Option<String>,
+    pub vulnerabilities_channel: Option<String>,
+    pub work_logs_channel: Option<String>,
+    pub alert_events: HashSet<String>,
 }
 
 /// What the running app shares between its tasks.
@@ -648,6 +689,10 @@ pub(crate) async fn supervise(ctx: &Ctx) {
                 }
                 reported = None;
                 set_status(Status::Off);
+                // Switching it on later posts what happens from then on
+                if let Err(e) = notices::integration_off(&ctx.db).await {
+                    warn!(error = %e, "Could not move the Slack scan positions on");
+                }
             }
             Err(e) => {
                 if running.take().is_some() || reported.as_ref() != Some(&e) {
@@ -695,7 +740,7 @@ pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net) -> Vec<JoinHandle<()>> 
 }
 
 /// Posts new requests and shows decisions, every few seconds and right after
-/// a decision made from Slack.
+/// a decision made from Slack; also posts alerts and report notices.
 pub(crate) fn start_posting(bot: Arc<Bot>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {

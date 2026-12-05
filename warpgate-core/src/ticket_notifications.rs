@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
 use uuid::Uuid;
-use warpgate_db_entities::{Target, TicketRequest, TicketRequestNotification as Outbox, User};
+use warpgate_db_entities::{TicketRequest, TicketRequestNotification as Outbox, User};
 
 #[derive(Clone, Copy)]
 enum Destination {
@@ -217,22 +217,22 @@ async fn deliver_due(
             continue;
         };
         let user = User::Entity::find_by_id(request.user_id).one(db).await?;
-        let target = Target::Entity::find_by_id(request.target_id)
-            .one(db)
-            .await?;
+        let subject = crate::ticket_requests::request_subject(db, &request).await?;
         let user = user
             .as_ref()
             .map_or("deleted user", |user| user.username.as_str());
-        let target = target
-            .as_ref()
-            .map_or("deleted target", |target| target.name.as_str());
         // Reasons may contain sensitive content. Keep them in Warpgate.
         // One line each, so that a name cannot add lines of its own
         let user: String = warpgate_common::fork_names::one_line(user)
             .chars()
             .take(100)
             .collect();
-        let target: String = warpgate_common::fork_names::one_line(target)
+        let (label, name) = match &subject {
+            crate::ticket_requests::RequestSubject::Role(role) => ("Role", role.name.as_str()),
+            crate::ticket_requests::RequestSubject::Target(name) => ("Target", name.as_str()),
+            crate::ticket_requests::RequestSubject::Gone => ("Role", "deleted role"),
+        };
+        let name: String = warpgate_common::fork_names::one_line(name)
             .chars()
             .take(100)
             .collect();
@@ -242,7 +242,7 @@ async fn deliver_due(
             "temporary"
         };
         let message = format!(
-            "Warpgate {scope} access request\nUser: {user}\nTarget: {target}\nRequest: {request_id}"
+            "Warpgate {scope} access request\nUser: {user}\n{label}: {name}\nRequest: {request_id}"
         );
         let result = client
             .post(url.clone())

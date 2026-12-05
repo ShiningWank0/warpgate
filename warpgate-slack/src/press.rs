@@ -26,17 +26,18 @@ use warpgate_common::chat_approval_policy::{
     ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
 };
 use warpgate_common::chat_text::fill;
+use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::slack_ids::{is_app_id, is_channel_id, is_team_id, is_user_id};
-use warpgate_common::{AdminPermission, ChatLanguage};
+use warpgate_common::{AdminPermission, ChatLanguage, WarpgateError};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
-use warpgate_db_entities::{SlackPost, SlackUserLink, Target, TicketRequest};
+use warpgate_db_entities::{SlackPost, SlackUserLink, TicketRequest};
 
 use crate::api::is_message_ts;
 use crate::lang::{self, Msg};
-use crate::{Bot, Settings};
+use crate::{Bot, Settings, notify};
 
 pub const APPROVE_ACTION: &str = "wg_approve";
 pub const DENY_ACTION: &str = "wg_deny";
@@ -54,25 +55,25 @@ impl Action {
             Self::Deny => DENY_ACTION,
         }
     }
+}
 
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Approve => "approve",
-            Self::Deny => "deny",
-        }
+/// The button's `value`: `wg:approve:<uuid>:<shown>` or `wg:deny:<uuid>`.
+/// `<shown>` is the weight the message showed ([`RequestWeight::code`]), so
+/// an approval is refused when the role has become heavier since.
+pub fn button_value(action: Action, request_id: Uuid, shown: RequestWeight) -> String {
+    match action {
+        Action::Approve => format!("wg:approve:{}:{}", request_id.hyphenated(), shown.code()),
+        Action::Deny => format!("wg:deny:{}", request_id.hyphenated()),
     }
 }
 
-/// The button's `value`: `wg:approve:<uuid>` or `wg:deny:<uuid>`.
-pub fn button_value(action: Action, request_id: Uuid) -> String {
-    format!("wg:{}:{}", action.word(), request_id.hyphenated())
-}
-
 /// A button's `action_id` and `value`, if they are ours and agree with each
-/// other. Only the canonical form is accepted, so a request has one value.
-pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid)> {
+/// other, with the weight an approve button's message showed. An approve
+/// button without one was posted before buttons carried it: it showed no
+/// marker. Only the canonical form is accepted.
+pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid, RequestWeight)> {
     let rest = value.strip_prefix("wg:")?;
-    let (word, id) = rest.split_once(':')?;
+    let (word, rest) = rest.split_once(':')?;
     let action = match word {
         "approve" => Action::Approve,
         "deny" => Action::Deny,
@@ -81,8 +82,18 @@ pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid)> {
     if action.action_id() != action_id {
         return None;
     }
+    let (id, shown) = match (action, rest.split_once(':')) {
+        (_, None) => (rest, RequestWeight::default()),
+        (Action::Approve, Some((id, code))) => {
+            let [digit] = code.as_bytes() else {
+                return None;
+            };
+            (id, RequestWeight::from_code(digit.checked_sub(b'0')?)?)
+        }
+        (Action::Deny, Some(_)) => return None,
+    };
     let parsed = Uuid::parse_str(id).ok()?;
-    (parsed.hyphenated().to_string() == id).then_some((action, parsed))
+    (parsed.hyphenated().to_string() == id).then_some((action, parsed, shown))
 }
 
 /// Why a press was not accepted.
@@ -95,6 +106,13 @@ pub enum Refusal {
     WrongChannel,
     WrongMessage,
     NoSuchRequest,
+    /// The approval itself refused: the role is no longer requestable, the
+    /// requester no longer meets its requirement, or the request is for a
+    /// target
+    CannotApprove,
+    /// The role allows more now than the pressed message showed; the
+    /// message is updated to show it
+    HeavierThanShown,
     Policy(ChatRefusal),
 }
 
@@ -107,13 +125,12 @@ impl Refusal {
             Self::WrongChannel => "wrong_channel",
             Self::WrongMessage => "wrong_message",
             Self::NoSuchRequest => "no_such_request",
+            Self::CannotApprove => "cannot_approve",
+            Self::HeavierThanShown => "heavier_than_shown",
             Self::Policy(r) => match r {
                 ChatRefusal::Disabled => "disabled",
-                ChatRefusal::TargetNotListed => "target_not_listed",
                 ChatRefusal::Permanent => "permanent",
-                ChatRefusal::RoleHoldersOnly => "role_holders_only",
                 ChatRefusal::NoDuration => "no_duration",
-                ChatRefusal::TooLong => "too_long",
                 ChatRefusal::NotPending => "not_pending",
                 ChatRefusal::UnlinkedDecider => "unlinked",
                 ChatRefusal::NoPermission => "no_permission",
@@ -125,30 +142,19 @@ impl Refusal {
 
 /// The request side of the chat policy for a stored request, under the
 /// settings in force now (`None`: integration off or invalid, so disabled).
-pub async fn chat_request(
-    bot: &Bot,
+pub const fn chat_request(
     settings: Option<&Settings>,
     request: &TicketRequest::Model,
-) -> Result<ChatRequest, sea_orm::DbErr> {
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
-    Ok(ChatRequest {
-        chat_approval_enabled: settings.is_some_and(|s| !s.chat_targets.is_empty()),
-        target_listed: target
-            .as_ref()
-            .is_some_and(|t| settings.is_some_and(|s| s.chat_targets.contains(&t.name))),
+) -> ChatRequest {
+    ChatRequest {
+        chat_approval_enabled: settings.is_some(),
         permanent: request.permanent,
-        // A missing target counts as limited, which refuses
-        role_holders_only: target
-            .as_ref()
-            .is_none_or(|t| t.ticket_requests_role_holders_only),
-        duration_seconds: request
-            .requested_duration_seconds
-            .and_then(duration_for_policy),
-        max_duration_seconds: settings.map_or(0, |s| s.chat_max_duration_seconds),
-        pending: request.status == TicketRequestStatus::Pending,
-    })
+        duration_seconds: match request.requested_duration_seconds {
+            Some(seconds) => duration_for_policy(seconds),
+            None => None,
+        },
+        pending: matches!(request.status, TicketRequestStatus::Pending),
+    }
 }
 
 /// The parts of a block_actions payload the checks look at, each validated
@@ -167,6 +173,8 @@ pub struct Press {
     /// The container is a message in a channel, not ephemeral.
     pub in_channel_message: bool,
     pub button: Option<(Action, Uuid)>,
+    /// The weight the pressed message showed (approve buttons)
+    pub shown: RequestWeight,
 }
 
 fn checked(value: &Value, pointer: &str, valid: fn(&str) -> bool) -> Option<String> {
@@ -192,6 +200,8 @@ pub fn parse_press(payload: &Value) -> Press {
         }
         _ => None,
     };
+    let shown = button.map_or_else(RequestWeight::default, |b| b.2);
+    let button = button.map(|(action, id, _)| (action, id));
     Press {
         app_id: checked(payload, "/api_app_id", is_app_id),
         team_id: checked(payload, "/team/id", is_team_id),
@@ -204,6 +214,7 @@ pub fn parse_press(payload: &Value) -> Press {
             && crate::at(payload, "/container/type").as_str() == Some("message")
             && crate::at(payload, "/container/is_ephemeral").as_bool() != Some(true),
         button,
+        shown,
     }
 }
 
@@ -369,8 +380,7 @@ async fn decide(
         },
     };
     let user_id = link.as_ref().map(|l| l.user_id);
-    if let Err(refusal) = check_chat_decision(chat_request(bot, settings, &request).await?, decider)
-    {
+    if let Err(refusal) = check_chat_decision(chat_request(settings, &request), decider) {
         return refuse(Refusal::Policy(refusal), Some(request_id), user_id);
     }
     let Some(user_id) = user_id else {
@@ -383,7 +393,20 @@ async fn decide(
 
     let decided = match action {
         Action::Approve => {
-            approve_ticket_request(&bot.db, request_id, Some(user_id), Some(false)).await?
+            match approve_ticket_request(&bot.db, request_id, Some(user_id), press.shown).await {
+                Ok(decided) => decided,
+                Err(WarpgateError::RequestHeavierThanShown) => {
+                    // Show the marker; the next press on the message decides
+                    if let (Some(settings), Some(post)) = (settings, post.as_ref()) {
+                        notify::refresh(bot, settings, post).await;
+                    }
+                    return refuse(Refusal::HeavierThanShown, Some(request_id), Some(user_id));
+                }
+                Err(WarpgateError::InvalidRequest(_)) => {
+                    return refuse(Refusal::CannotApprove, Some(request_id), Some(user_id));
+                }
+                Err(e) => return Err(e),
+            }
         }
         Action::Deny => {
             deny_ticket_request(
@@ -421,8 +444,6 @@ async fn decide(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use time::OffsetDateTime;
 
     use super::*;
@@ -432,17 +453,30 @@ mod tests {
     #[test]
     fn button_values() {
         let id = Uuid::parse_str(ID).unwrap();
+        let none = RequestWeight::default();
         assert_eq!(
-            button_value(Action::Approve, id),
-            format!("wg:approve:{ID}")
+            button_value(Action::Approve, id, RequestWeight::ALL),
+            format!("wg:approve:{ID}:3")
         );
+        for code in 0..4 {
+            let shown = RequestWeight::from_code(code).unwrap();
+            assert_eq!(
+                parse_button(APPROVE_ACTION, &button_value(Action::Approve, id, shown)),
+                Some((Action::Approve, id, shown))
+            );
+        }
+        // Posted before buttons carried the weight: it showed none
         assert_eq!(
             parse_button(APPROVE_ACTION, &format!("wg:approve:{ID}")),
-            Some((Action::Approve, id))
+            Some((Action::Approve, id, none))
         );
         assert_eq!(
-            parse_button(DENY_ACTION, &button_value(Action::Deny, id)),
-            Some((Action::Deny, id))
+            button_value(Action::Deny, id, RequestWeight::ALL),
+            format!("wg:deny:{ID}")
+        );
+        assert_eq!(
+            parse_button(DENY_ACTION, &button_value(Action::Deny, id, none)),
+            Some((Action::Deny, id, none))
         );
         for (action_id, value) in [
             // The action id must agree with the value
@@ -457,6 +491,10 @@ mod tests {
             (APPROVE_ACTION, format!("wg:grant:{ID}")),
             (APPROVE_ACTION, format!("approve:{ID}")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:x")),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:4")),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:01")),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:")),
+            (DENY_ACTION, format!("wg:deny:{ID}:0")),
             (APPROVE_ACTION, "wg:approve:".to_string()),
             (APPROVE_ACTION, String::new()),
         ] {
@@ -468,8 +506,7 @@ mod tests {
         Settings {
             team_id: "T0TEAM".into(),
             approvals_channel: "C0APPROVE".into(),
-            chat_targets: HashSet::from(["db".to_string()]),
-            chat_max_duration_seconds: 3600,
+            notices: Default::default(),
             admin_url: None,
             proxy: None,
             language: ChatLanguage::En,

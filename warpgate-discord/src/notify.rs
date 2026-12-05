@@ -17,13 +17,14 @@ use warpgate_common::ChatLanguage;
 use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
+use warpgate_common::request_weight::RequestWeight;
+use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Target, Ticket,
-    TicketRequest, User,
+    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Ticket, TicketRequest, User,
 };
 
-use crate::interactions::chat_request;
+use crate::interactions::{approve_custom_id, chat_request};
 use crate::lang::{self, Msg};
 use crate::text::{inline, message};
 use crate::{Bot, Settings, http};
@@ -49,8 +50,9 @@ pub enum NotifyError {
     Db(#[from] sea_orm::DbErr),
 }
 
-/// Where a scan got to. A cursor first seen starts now: enabling the
-/// integration does not replay history.
+/// A stored time, created as `now` the first time it is asked for: a scan
+/// first seen starts now, so enabling the integration does not replay
+/// history.
 async fn cursor(bot: &Bot, name: &str) -> Result<OffsetDateTime, sea_orm::DbErr> {
     if let Some(c) = DiscordCursor::Entity::find_by_id(name.to_string())
         .one(&bot.db)
@@ -79,6 +81,46 @@ async fn advance(bot: &Bot, name: &str, to: OffsetDateTime) -> Result<(), sea_or
         .filter(DiscordCursor::Column::Name.eq(name))
         .filter(DiscordCursor::Column::Position.lt(to))
         .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
+/// The stored time below which a kind posts nothing: the last time it was
+/// seen switched off (or the integration off).
+fn floor_name(name: &str) -> String {
+    format!("{name}:off")
+}
+
+/// Where a scan starts: a look-back before its position, but never before
+/// its kind was last seen switched off, so that switching a kind on posts
+/// what happens from then on and not what happened while it was off.
+async fn scan_start(bot: &Bot, name: &str) -> Result<OffsetDateTime, sea_orm::DbErr> {
+    let position = cursor(bot, name).await?;
+    let floor = cursor(bot, &floor_name(name)).await?;
+    Ok((position - LOOKBACK).max(floor))
+}
+
+/// Sets a stored time to `now`, creating it if needed.
+async fn set_now(bot: &Bot, name: &str, now: OffsetDateTime) -> Result<(), sea_orm::DbErr> {
+    cursor(bot, name).await?;
+    advance(bot, name, now).await
+}
+
+/// A kind seen switched off: its position and floor move to now.
+async fn switched_off(bot: &Bot, name: &str, now: OffsetDateTime) -> Result<(), sea_orm::DbErr> {
+    set_now(bot, name, now).await?;
+    set_now(bot, &floor_name(name), now).await
+}
+
+/// The integration is off: every position and floor moves to now, so that
+/// switching it on posts what happens from then on. Only rows a scan already
+/// created are moved; nothing is created.
+pub async fn integration_off(db: &sea_orm::DatabaseConnection) -> Result<(), sea_orm::DbErr> {
+    let now = OffsetDateTime::now_utc();
+    DiscordCursor::Entity::update_many()
+        .col_expr(DiscordCursor::Column::Position, Expr::value(now))
+        .filter(DiscordCursor::Column::Position.lt(now))
+        .exec(db)
         .await?;
     Ok(())
 }
@@ -148,15 +190,25 @@ where
     }
 }
 
+/// The scan of agent reports and the stored floor of each report kind
+const REPORTS: &str = "reports";
+
+fn report_floor(kind: ReportKind) -> String {
+    format!("{REPORTS}.{}", kind.as_str())
+}
+
 /// Queues what happened since the last scan, under the settings in force now.
+/// A kind switched off queues nothing and its position moves on, so
+/// switching it on later does not replay what happened meanwhile.
 pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
     let Some(s) = bot.settings().await else {
         return Ok(());
     };
     let now = OffsetDateTime::now_utc();
 
+    // Approvals: on whenever the integration is enabled
     if s.approvals_channel.is_some() {
-        let since = cursor(bot, "requests_created").await? - LOOKBACK;
+        let since = scan_start(bot, "requests_created").await?;
         for r in window(
             &bot.db,
             TicketRequest::Entity::find(),
@@ -171,7 +223,7 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
         }
         advance(bot, "requests_created", now).await?;
 
-        let since = cursor(bot, "requests_resolved").await? - LOOKBACK;
+        let since = scan_start(bot, "requests_resolved").await?;
         for r in window(
             &bot.db,
             TicketRequest::Entity::find(),
@@ -187,7 +239,7 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
         advance(bot, "requests_resolved", now).await?;
 
         // A ticket handed out for a request reached its expiry
-        let since = cursor(bot, "tickets_expired").await? - LOOKBACK;
+        let since = scan_start(bot, "tickets_expired").await?;
         for t in window(
             &bot.db,
             Ticket::Entity::find(),
@@ -210,7 +262,7 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
     }
 
     if s.alerts_channel.is_some() && !s.alert_events.is_empty() {
-        let since = cursor(bot, "audit").await? - LOOKBACK;
+        let since = scan_start(bot, "audit").await?;
         for entry in window(
             &bot.db,
             LogEntry::Entity::find().filter(LogEntry::Column::Target.eq("audit")),
@@ -229,13 +281,22 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
             }
         }
         advance(bot, "audit", now).await?;
+    } else {
+        switched_off(bot, "audit", now).await?;
     }
 
-    if s.periodic_checks_channel.is_some()
-        || s.vulnerabilities_channel.is_some()
-        || s.work_logs_channel.is_some()
-    {
-        let since = cursor(bot, "reports").await? - LOOKBACK;
+    // One scan for the three report kinds; each kind has its own floor
+    let mut floors = vec![];
+    for kind in ReportKind::ALL {
+        let name = report_floor(kind);
+        if report_channel(&s, kind).is_some() {
+            floors.push((kind, cursor(bot, &name).await?));
+        } else {
+            set_now(bot, &name, now).await?;
+        }
+    }
+    if let Some(earliest) = floors.iter().map(|(_, f)| *f).min() {
+        let since = scan_start(bot, REPORTS).await?.max(earliest);
         for r in window(
             &bot.db,
             AgentReport::Entity::find(),
@@ -246,11 +307,26 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
         )
         .await?
         {
-            enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
+            let after_floor = floors
+                .iter()
+                .any(|(k, f)| ReportKind::parse(&r.kind) == Some(*k) && r.created > *f);
+            if after_floor {
+                enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
+            }
         }
-        advance(bot, "reports", now).await?;
+        advance(bot, REPORTS, now).await?;
+    } else {
+        switched_off(bot, REPORTS, now).await?;
     }
     Ok(())
+}
+
+fn report_channel(s: &Settings, kind: ReportKind) -> Option<&String> {
+    match kind {
+        ReportKind::PeriodicCheck => s.periodic_checks_channel.as_ref(),
+        ReportKind::Vulnerability => s.vulnerabilities_channel.as_ref(),
+        ReportKind::WorkLog => s.work_logs_channel.as_ref(),
+    }
 }
 
 /// A message ready to post, and whether to open a thread under it.
@@ -282,27 +358,45 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
         .map(|base| format!("<{base}#{fragment}>"))
 }
 
+/// The requester, whether it is an agent, the subject line and the name of
+/// what is asked for, and whether the request is heavy
 async fn names(
     bot: &Bot,
     l: ChatLanguage,
     request: &TicketRequest::Model,
-) -> Result<(String, bool, String), sea_orm::DbErr> {
+) -> Result<(String, bool, String, String, RequestWeight), sea_orm::DbErr> {
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
+    let subject = request_subject(&bot.db, request).await?;
+    let weight = request_weight(&subject);
+    let (line, name) = match &subject {
+        RequestSubject::Role(role) => {
+            let name = inline(&role.name, 100);
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Target(target) => {
+            let name = inline(target, 100);
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+        RequestSubject::Gone if request.role_id.is_some() => {
+            let name = Msg::DeletedRole.text(l).to_string();
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Gone => {
+            let name = Msg::DeletedTarget.text(l).to_string();
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+    };
     Ok((
         user.as_ref().map_or_else(
             || Msg::DeletedUser.text(l).into(),
             |u| inline(&u.username, 100),
         ),
         user.is_some_and(|u| u.is_agent),
-        target.map_or_else(
-            || Msg::DeletedTarget.text(l).into(),
-            |t| inline(&t.name, 100),
-        ),
+        line,
+        name,
+        weight,
     ))
 }
 
@@ -314,6 +408,47 @@ fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
         Some(s) if s % 60 == 0 => fill(Msg::Minutes.text(l), &[("n", &(s / 60).to_string())]),
         Some(s) => fill(Msg::Seconds.text(l), &[("n", &s.to_string())]),
         None => Msg::NotLimited.text(l).into(),
+    }
+}
+
+/// Rewrites a posted request's message as it stands now, so that it shows
+/// what changed (the marker of a role that became heavier) and its approve
+/// button carries the new weight. A failure is logged; the next press is
+/// checked again either way.
+pub(crate) async fn refresh_request(bot: &Bot, s: &Settings, request_id: Uuid) {
+    let posts = match DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+        .all(&bot.db)
+        .await
+    {
+        Ok(posts) => posts,
+        Err(e) => {
+            warn!(error = %e, "Could not find a Discord request message");
+            return;
+        }
+    };
+    let post = match compose(bot, s, KIND_REQUEST, &request_id.to_string()).await {
+        Ok(Some(post)) => post,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "Could not compose a Discord message again");
+            return;
+        }
+    };
+    let mut edit = post.body;
+    if let Some(object) = edit.as_object_mut() {
+        object.entry("components").or_insert_with(|| json!([]));
+    }
+    for p in posts {
+        if bot
+            .http
+            .edit_message(&p.channel_id, &p.message_id, &edit)
+            .await
+            .is_err()
+        {
+            warn!("Could not update a Discord message to show a change");
+        }
     }
 }
 
@@ -338,7 +473,7 @@ pub(crate) async fn compose(
             let Some(request) = TicketRequest::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let (user, is_agent, target) = names(bot, l, &request).await?;
+            let (user, is_agent, subject_line, target, weight) = names(bot, l, &request).await?;
             let who = if is_agent {
                 fill(Msg::Agent.text(l), &[("user", &user)])
             } else {
@@ -351,20 +486,24 @@ pub(crate) async fn compose(
             let mut thread_name = None;
             match kind {
                 KIND_REQUEST => {
+                    // Heavy access is said first, before anything else
+                    if let Some(marker) = weight.marker(l) {
+                        lines.push(format!("**{marker}**"));
+                    }
                     lines.push(fill(Msg::RequestTitle.text(l), &[("who", &who)]));
-                    lines.push(fill(Msg::TargetLine.text(l), &[("target", &target)]));
+                    lines.push(subject_line);
                     lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
                     lines.push(fill(
                         Msg::ReasonLine.text(l),
                         &[("reason", &inline(&request.description, 300))],
                     ));
                     lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
-                    match check_chat_request(chat_request(bot, Some(s), &request).await?) {
+                    match check_chat_request(chat_request(Some(s), &request)) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,
                                 "components": [
-                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": format!("wg:approve:{}", request.id)},
+                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": approve_custom_id(request.id, weight)},
                                     {"type": 2, "style": 4, "label": Msg::DenyButton.text(l), "custom_id": format!("wg:deny:{}", request.id)},
                                 ]
                             }]));
@@ -470,14 +609,10 @@ pub(crate) async fn compose(
             let Some(report) = AgentReport::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let kind = ReportKind::parse(&report.kind);
-            let channel = match kind {
-                Some(ReportKind::PeriodicCheck) => &s.periodic_checks_channel,
-                Some(ReportKind::Vulnerability) => &s.vulnerabilities_channel,
-                Some(ReportKind::WorkLog) => &s.work_logs_channel,
-                None => &None,
-            };
-            let Some(channel_id) = channel.clone() else {
+            // A kind switched off since it was queued posts nothing
+            let Some(channel_id) =
+                ReportKind::parse(&report.kind).and_then(|k| report_channel(s, k).cloned())
+            else {
                 return Ok(None);
             };
             // Title, severity and a link only: the body stays in Warpgate

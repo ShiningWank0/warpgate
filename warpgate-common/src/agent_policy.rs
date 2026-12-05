@@ -13,8 +13,10 @@ pub const AGENT_TOKEN_PREFIX: &str = "wgagent_";
 /// place a username appears (logs, approval notifications, session lists).
 pub const AGENT_USERNAME_PREFIX: &str = "agent-";
 
-/// At most this many unexpired credentials per agent: enough to rotate without
-/// downtime, few enough that forgotten credentials do not accumulate.
+/// At most this many usable credentials per agent, counting those that do not
+/// expire and those not yet expired: enough to rotate without downtime, few
+/// enough that forgotten credentials do not accumulate. A credential that does
+/// not expire counts until it is revoked.
 pub const MAX_LIVE_CREDENTIALS_PER_AGENT: usize = 2;
 
 /// Upper bound of the free-text reason an agent attaches to a request.
@@ -28,7 +30,7 @@ pub enum AgentEndpoint {
     ListRequests,
     CreateRequest,
     GetRequest,
-    ActivateRequest,
+    ListRequestableRoles,
     SubmitReport,
     ListReports,
     GetReport,
@@ -41,7 +43,7 @@ impl AgentEndpoint {
         Self::ListRequests,
         Self::CreateRequest,
         Self::GetRequest,
-        Self::ActivateRequest,
+        Self::ListRequestableRoles,
         Self::SubmitReport,
         Self::ListReports,
         Self::GetReport,
@@ -56,7 +58,7 @@ impl AgentEndpoint {
             Self::ListRequests => ("GET", "/agent/ticket-requests"),
             Self::CreateRequest => ("POST", "/agent/ticket-requests"),
             Self::GetRequest => ("GET", "/agent/ticket-requests/{id}"),
-            Self::ActivateRequest => ("POST", "/agent/ticket-requests/{id}/activate"),
+            Self::ListRequestableRoles => ("GET", "/agent/requestable-roles"),
             Self::SubmitReport => ("POST", "/agent/reports"),
             Self::ListReports => ("GET", "/agent/reports"),
             Self::GetReport => ("GET", "/agent/reports/{id}"),
@@ -89,9 +91,7 @@ pub fn agent_endpoint(method: &str, path: &str) -> Option<AgentEndpoint> {
         ("GET", "ticket-requests", Some(id), None) if is_canonical_uuid(id) => {
             Some(AgentEndpoint::GetRequest)
         }
-        ("POST", "ticket-requests", Some(id), Some("activate")) if is_canonical_uuid(id) => {
-            Some(AgentEndpoint::ActivateRequest)
-        }
+        ("GET", "requestable-roles", None, None) => Some(AgentEndpoint::ListRequestableRoles),
         ("POST", "reports", None, None) => Some(AgentEndpoint::SubmitReport),
         ("GET", "reports", None, None) => Some(AgentEndpoint::ListReports),
         ("GET", "reports", Some(id), None) if is_canonical_uuid(id) => {
@@ -269,13 +269,19 @@ pub fn is_canonical_uuid(s: &str) -> bool {
 }
 
 /// Whether a credential may be used at `now`. Both are UTC unix nanoseconds.
-/// The expiry instant itself is excluded.
-pub const fn credential_is_current(expiry: i128, now: i128) -> bool {
+/// The expiry instant itself is excluded. A credential without an expiry
+/// stays usable until it is revoked.
+pub const fn credential_is_current(expiry: Option<i128>, now: i128) -> bool {
+    let Some(expiry) = expiry else {
+        return true;
+    };
     now < expiry
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpiryRejection {
+    /// No expiry was given, but the operator set a maximum lifetime.
+    Required,
     /// The expiry is not in the future.
     NotInFuture,
     /// The expiry is further away than the configured maximum lifetime.
@@ -283,15 +289,27 @@ pub enum ExpiryRejection {
 }
 
 /// Checks the expiry an administrator asks for when creating a credential.
-/// All values are UTC unix seconds; `max_lifetime` is in seconds.
+/// All values are UTC unix seconds; `max_lifetime` is in seconds. Without a
+/// maximum (`agents.credential_max_lifetime` unset, the default) an expiry is
+/// optional; with one it is required and capped.
 pub const fn check_credential_expiry(
     now: i64,
-    expiry: i64,
-    max_lifetime: u64,
+    expiry: Option<i64>,
+    max_lifetime: Option<u64>,
 ) -> Result<(), ExpiryRejection> {
+    let Some(expiry) = expiry else {
+        return if max_lifetime.is_some() {
+            Err(ExpiryRejection::Required)
+        } else {
+            Ok(())
+        };
+    };
     if expiry <= now {
         return Err(ExpiryRejection::NotInFuture);
     }
+    let Some(max_lifetime) = max_lifetime else {
+        return Ok(());
+    };
     // `expiry > now`, so the difference is positive and fits in u64.
     let lifetime = expiry.abs_diff(now);
     if lifetime > max_lifetime {
@@ -300,10 +318,9 @@ pub const fn check_credential_expiry(
     Ok(())
 }
 
-// Which targets an agent may request, that it never asks for permanent
-// access, and when its requests are approved without a human are decided
-// with everyone else's in `crate::ticket_request_policy`
-// (`may_request_target`, `may_request_permanent`, `auto_approves_request`).
+// Which roles an agent may request, and for how long, is decided with
+// everyone else's in `crate::ticket_request_policy`: the same rules apply to
+// people and agents.
 
 /// `agent-` followed by 1-58 lowercase letters, digits or hyphens, starting
 /// with a letter or digit. The narrow alphabet keeps agent names inert in
@@ -369,6 +386,12 @@ mod tests {
                 "GET",
                 format!("/@warpgate/api/agent/ticket-requests/{ID}/activate"),
             ),
+            // Approval grants a role; there is nothing to activate
+            (
+                "POST",
+                format!("/@warpgate/api/agent/ticket-requests/{ID}/activate"),
+            ),
+            ("POST", "/@warpgate/api/agent/requestable-roles".to_string()),
             (
                 "POST",
                 format!("/@warpgate/api/agent/ticket-requests/{ID}/activate/"),
@@ -503,34 +526,51 @@ mod tests {
 
     #[test]
     fn credential_currency_excludes_the_expiry_instant() {
-        assert!(credential_is_current(10, 9));
-        assert!(!credential_is_current(10, 10));
-        assert!(!credential_is_current(10, 11));
+        assert!(credential_is_current(Some(10), 9));
+        assert!(!credential_is_current(Some(10), 10));
+        assert!(!credential_is_current(Some(10), 11));
+        assert!(credential_is_current(None, i128::MAX));
     }
 
     #[test]
     fn credential_expiry_bounds() {
+        let cap = Some(50);
         assert_eq!(
-            check_credential_expiry(100, 100, 50),
+            check_credential_expiry(100, Some(100), cap),
             Err(ExpiryRejection::NotInFuture)
         );
         assert_eq!(
-            check_credential_expiry(100, 99, 50),
+            check_credential_expiry(100, Some(99), cap),
             Err(ExpiryRejection::NotInFuture)
         );
-        assert_eq!(check_credential_expiry(100, 101, 50), Ok(()));
-        assert_eq!(check_credential_expiry(100, 150, 50), Ok(()));
+        assert_eq!(check_credential_expiry(100, Some(101), cap), Ok(()));
+        assert_eq!(check_credential_expiry(100, Some(150), cap), Ok(()));
         assert_eq!(
-            check_credential_expiry(100, 151, 50),
+            check_credential_expiry(100, Some(151), cap),
             Err(ExpiryRejection::BeyondMaximum)
         );
         assert_eq!(
-            check_credential_expiry(i64::MIN, i64::MAX, u64::MAX),
+            check_credential_expiry(i64::MIN, Some(i64::MAX), Some(u64::MAX)),
             Ok(())
         );
         assert_eq!(
-            check_credential_expiry(i64::MIN, i64::MAX, u64::MAX - 1),
+            check_credential_expiry(i64::MIN, Some(i64::MAX), Some(u64::MAX - 1)),
             Err(ExpiryRejection::BeyondMaximum)
+        );
+        // With a maximum set, an expiry is required
+        assert_eq!(
+            check_credential_expiry(100, None, cap),
+            Err(ExpiryRejection::Required)
+        );
+    }
+
+    #[test]
+    fn credential_expiry_without_a_maximum() {
+        assert_eq!(check_credential_expiry(100, None, None), Ok(()));
+        assert_eq!(check_credential_expiry(100, Some(i64::MAX), None), Ok(()));
+        assert_eq!(
+            check_credential_expiry(100, Some(100), None),
+            Err(ExpiryRejection::NotInFuture)
         );
     }
 

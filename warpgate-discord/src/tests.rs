@@ -17,14 +17,13 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
 use warpgate_common::{
-    ChatLanguage, DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, DiscordConfig, RoleId, Secret, UserId, WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
     AdminRole, AgentReport, ChatIntegrationSettings, DiscordComment, DiscordOutbox, DiscordPost,
-    DiscordUserLink, LogEntry, Target, TicketRequest, User, UserAdminRoleAssignment,
+    DiscordUserLink, LogEntry, RequestableRole, Role, TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::{Bot, Settings, http, notify};
@@ -264,38 +263,53 @@ async fn link(db: &DatabaseConnection, discord: &str, user_id: UserId) {
     .unwrap();
 }
 
-async fn target(db: &DatabaseConnection, name: &str) -> TargetId {
-    target_with(db, name, false).await
+/// A requestable role `name`, with ticket requests switched on
+async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
+    heavy_target(db, name, false, false).await
 }
 
-async fn target_with(db: &DatabaseConnection, name: &str, role_holders_only: bool) -> TargetId {
-    let id = TargetId(Uuid::new_v4());
-    Target::ActiveModel {
+/// A requestable role that may allow any command or show secrets unmasked
+async fn heavy_target(
+    db: &DatabaseConnection,
+    name: &str,
+    any_command: bool,
+    secrets_unmasked: bool,
+) -> RoleId {
+    let id = RoleId(Uuid::new_v4());
+    Role::ActiveModel {
         id: Set(id),
         name: Set(name.into()),
         description: Set(String::new()),
-        kind: Set(TargetKind::Ssh),
-        options: Set(json!({})),
-        rate_limit_bytes_per_second: Set(None),
-        group_id: Set(None),
-        ticket_max_duration_seconds: Set(None),
-        ticket_requests_disabled: Set(false),
-        ticket_require_approval: Set(true),
-        ticket_max_uses: Set(None),
-        require_approval: Set(false),
+        is_default: Set(false),
         provider: Set(None),
-        ticket_requests_role_holders_only: Set(role_holders_only),
+        any_command: Set(any_command),
+        secrets_unmasked: Set(secrets_unmasked),
     }
     .insert(db)
     .await
     .unwrap();
+    RequestableRole::ActiveModel {
+        role_id: Set(id),
+        max_duration_seconds: Set(None),
+        requestable_by_role_id: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    let mut parameters: warpgate_db_entities::Parameters::ActiveModel =
+        warpgate_db_entities::Parameters::Entity::get(db)
+            .await
+            .unwrap()
+            .into();
+    parameters.ticket_self_service_enabled = Set(true);
+    parameters.update(db).await.unwrap();
     id
 }
 
 async fn request(
     db: &DatabaseConnection,
     user_id: UserId,
-    target_id: TargetId,
+    role_id: RoleId,
     seconds: i64,
     permanent: bool,
 ) -> Uuid {
@@ -303,7 +317,8 @@ async fn request(
     TicketRequest::ActiveModel {
         id: Set(id),
         user_id: Set(user_id),
-        target_id: Set(target_id),
+        target_id: Set(None),
+        role_id: Set(Some(role_id)),
         requested_duration_seconds: Set((!permanent).then_some(seconds)),
         permanent: Set(permanent),
         description: Set("check disk @everyone **now** https://example.invalid".into()),
@@ -325,8 +340,6 @@ fn discord_config() -> DiscordConfig {
     let mut config = DiscordConfig::default();
     config.enabled = true;
     config.channels.approvals = Some(CHANNEL.into());
-    config.chat_approval.targets = vec!["db-replica".into(), "db-limited".into()];
-    config.chat_approval.max_duration = Duration::from_secs(3600);
     config.alert_events = vec![];
     config.record_thread_comments = true;
     config.admin_url = Some("https://gateway.example.invalid/@warpgate/admin".into());
@@ -398,15 +411,14 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     let agent = user(&db, "agent-ci", true).await;
     let listed = target(&db, "db-replica").await;
     let unlisted = target(&db, "prod-db").await;
-    let limited = target_with(&db, "db-limited", true).await;
 
     // Positions start now: nothing from before is posted
     notify::scan(&bot).await.unwrap();
     let eligible = request(&db, agent, listed, 600, false).await;
-    let too_long = request(&db, agent, listed, 7200, false).await;
-    let elsewhere = request(&db, agent, unlisted, 600, false).await;
+    // Long: the chat maximum no longer applies (the request's own cap does)
+    let long = request(&db, agent, unlisted, 7200, false).await;
+    let elsewhere = request(&db, agent, unlisted, 600, true).await;
     let own = request(&db, human, listed, 600, false).await;
-    let holders_only = request(&db, agent, limited, 600, false).await;
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
 
@@ -417,7 +429,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
         .map(|(_, _, b)| b.clone())
         .collect();
-    assert_eq!(posted.len(), 5);
+    assert_eq!(posted.len(), 4);
     for body in &posted {
         assert_eq!(body["allowed_mentions"], json!({"parse": []}));
         let content = body["content"].as_str().unwrap();
@@ -429,13 +441,15 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .iter()
         .filter(|b| b.get("components").is_some())
         .collect();
-    // The eligible one and the human's own request (anyone else linked may decide it)
-    assert_eq!(with_buttons.len(), 2);
-    for (id, reason) in [
-        (too_long, "over the chat approval limit"),
-        (elsewhere, "not enabled for chat approval"),
-        (holders_only, "limited to role holders"),
-    ] {
+    // Every pending request for a limited time, the human's own included
+    // (anyone else linked may decide it)
+    assert_eq!(with_buttons.len(), 3);
+    assert!(
+        with_buttons
+            .iter()
+            .any(|b| b["content"].as_str().unwrap().contains(&long.to_string()))
+    );
+    for (id, reason) in [(elsewhere, "permanent access is decided in Warpgate only")] {
         let body = posted
             .iter()
             .find(|b| b["content"].as_str().unwrap().contains(&id.to_string()))
@@ -444,18 +458,18 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         assert!(body["content"].as_str().unwrap().contains(reason));
     }
     // A thread under each request, and a record of what was posted
-    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 5);
+    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 4);
     let threads = calls
         .lock()
         .await
         .iter()
         .filter(|(_, p, _)| p.ends_with("/threads"))
         .count();
-    assert_eq!(threads, 5);
+    assert_eq!(threads, 4);
     // Posting again does nothing
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
-    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 5);
+    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 4);
 
     let (gateway_url, identify, events) = mock_gateway().await;
     let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
@@ -488,29 +502,15 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
             .await
             .contains("your own request")
     );
-    // Not eligible for chat at all
-    events
-        .send(press("9003", APPROVER, "approve", too_long))
-        .await
-        .unwrap();
-    assert!(
-        followup_text(&calls, "9003")
-            .await
-            .contains("over the chat approval limit")
-    );
+    // Not for chat at all
     events
         .send(press("9004", APPROVER, "approve", elsewhere))
         .await
         .unwrap();
-    assert!(followup_text(&calls, "9004").await.contains("not enabled"));
-    events
-        .send(press("9007", APPROVER, "approve", holders_only))
-        .await
-        .unwrap();
     assert!(
-        followup_text(&calls, "9007")
+        followup_text(&calls, "9004")
             .await
-            .contains("limited to role holders")
+            .contains("decided in Warpgate only")
     );
 
     // Two presses at once decide the request once
@@ -546,9 +546,9 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(_, p, _)| p.ends_with("/callback"))
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(callbacks.len(), 7);
+    assert_eq!(callbacks.len(), 5);
     assert!(callbacks.iter().all(|(_, _, b)| b["type"] == 6));
-    for id in [too_long, elsewhere, own, holders_only] {
+    for id in [long, elsewhere, own] {
         let r = TicketRequest::Entity::find_by_id(id)
             .one(&db)
             .await
@@ -626,7 +626,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
             edit(&mut config.store.discord);
         }
     };
-    change(|d| d.chat_approval.targets = vec!["db-limited".into()]).await;
+    change(|d| d.enabled = false).await;
     events
         .send(press("9101", APPROVER, "approve", fresh))
         .await
@@ -634,11 +634,11 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     assert!(
         followup_text(&calls_for_reload, "9101")
             .await
-            .contains("not enabled")
+            .contains("chat approval is off")
     );
     change(|d| {
-        d.chat_approval.targets = vec!["db-replica".into()];
-        d.chat_approval.max_duration = Duration::from_secs(300);
+        d.enabled = true;
+        d.channels.approvals = None;
     })
     .await;
     events
@@ -647,34 +647,6 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .unwrap();
     assert!(
         followup_text(&calls_for_reload, "9102")
-            .await
-            .contains("over the chat approval limit")
-    );
-    change(|d| {
-        d.chat_approval.max_duration = Duration::from_secs(3600);
-        d.enabled = false;
-    })
-    .await;
-    events
-        .send(press("9103", APPROVER, "approve", fresh))
-        .await
-        .unwrap();
-    assert!(
-        followup_text(&calls_for_reload, "9103")
-            .await
-            .contains("chat approval is off")
-    );
-    change(|d| {
-        d.enabled = true;
-        d.chat_approval.targets = vec![];
-    })
-    .await;
-    events
-        .send(press("9104", APPROVER, "approve", fresh))
-        .await
-        .unwrap();
-    assert!(
-        followup_text(&calls_for_reload, "9104")
             .await
             .contains("chat approval is off")
     );
@@ -687,8 +659,14 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
             .status,
         TicketRequestStatus::Pending
     );
-    // And back: the same press now decides
-    change(|d| d.chat_approval.targets = vec!["db-replica".into()]).await;
+    // And back: the same press now decides. The old per-target list and
+    // chat maximum are ignored
+    change(|d| {
+        d.channels.approvals = Some(CHANNEL.into());
+        d.chat_approval.targets = vec!["something-else".into()];
+        d.chat_approval.max_duration = Duration::from_secs(60);
+    })
+    .await;
     events
         .send(press("9105", APPROVER, "approve", fresh))
         .await
@@ -724,7 +702,7 @@ async fn japanese_posts_and_refusals() {
 
     notify::scan(&bot).await.unwrap();
     let eligible = request(&db, agent, listed, 600, false).await;
-    let elsewhere = request(&db, agent, unlisted, 90, false).await;
+    let elsewhere = request(&db, agent, unlisted, 90, true).await;
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
 
@@ -750,7 +728,7 @@ async fn japanese_posts_and_refusals() {
         lines[0],
         "**アクセス申請**（申請者：agent\\-ci（エージェント））"
     );
-    assert_eq!(lines[1], "ターゲット：db\\-replica");
+    assert_eq!(lines[1], "ロール：db\\-replica");
     assert_eq!(lines[2], "期間：10 分");
     assert!(lines[3].starts_with("理由：check disk"), "{lines:?}");
     assert_eq!(lines[4], format!("申請 ID：`{eligible}`"));
@@ -758,13 +736,13 @@ async fn japanese_posts_and_refusals() {
     assert_eq!(buttons[0]["label"], "承認");
     assert_eq!(buttons[1]["label"], "却下");
     // Custom IDs stay as they are
-    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}"));
+    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}:0"));
     let other = content_for(elsewhere);
     let other = other["content"].as_str().unwrap();
-    assert!(other.contains("期間：90 秒"), "{other}");
+    assert!(other.contains("期間：無期限"), "{other}");
     assert!(
         other.contains(
-            "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
+            "Warpgate の管理画面で承認・却下してください（無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます）。"
         ),
         "{other}"
     );
@@ -799,7 +777,7 @@ async fn japanese_posts_and_refusals() {
         .unwrap();
     assert_eq!(
         followup_text(&calls, "9202").await,
-        "実行しませんでした：このターゲットはチャットでの承認の対象外です。"
+        "実行しませんでした：無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます。"
     );
     events
         .send(press("9203", APPROVER, "approve", Uuid::new_v4()))
@@ -951,7 +929,7 @@ async fn japanese_posts_and_refusals() {
         .unwrap();
     let denial = denial["content"].as_str().unwrap();
     assert!(
-        denial.starts_with("**Request denied**: agent\\-ci (agent) → prod\\-db (90 s)\nDecided by alice\nReason: not now"),
+        denial.starts_with("**Request denied**: agent\\-ci (agent) → prod\\-db (permanent)\nDecided by alice\nReason: not now"),
         "{denial}"
     );
 }
@@ -1274,7 +1252,8 @@ async fn a_burst_larger_than_a_page_is_queued_once_and_the_scan_moves_on() {
         TicketRequest::ActiveModel {
             id: Set(id),
             user_id: Set(agent),
-            target_id: Set(listed),
+            target_id: Set(None),
+            role_id: Set(Some(listed)),
             requested_duration_seconds: Set(Some(600)),
             permanent: Set(false),
             description: Set(format!("burst {i}")),
@@ -1377,7 +1356,6 @@ async fn a_silent_gateway_is_left_and_reconnected() {
 fn settings_are_checked() {
     let mut config = warpgate_common::DiscordConfig::default();
     assert!(!config.enabled);
-    assert!(config.chat_approval.targets.is_empty());
     assert!(
         config
             .alert_events
@@ -1396,6 +1374,315 @@ fn settings_are_checked() {
     config.admin_url = Some("http://insecure.example.invalid".into());
     assert!(Settings::from_config(&config, None).is_err());
     config.admin_url = None;
+    // Ignored now: any value loads
     config.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600);
-    assert!(Settings::from_config(&config, None).is_err());
+    assert!(Settings::from_config(&config, None).is_ok());
+}
+
+async fn audit_entry(db: &DatabaseConnection) -> Uuid {
+    let id = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(id),
+        text: Set("Agent credential refused outside the agent API".into()),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn work_log(db: &DatabaseConnection) -> Uuid {
+    let id = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(id),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("work_log".into()),
+        severity: Set("info".into()),
+        title: Set("rotated logs".into()),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("details".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+/// A kind switched off posts nothing; switched on again, it posts what
+/// happens from then on and not what happened while it was off. The same
+/// for the whole integration.
+#[tokio::test]
+async fn switched_off_kinds_post_nothing_and_switching_on_does_not_replay() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.record_thread_comments = false;
+    discord.channels.alerts = Some("200".into());
+    discord.channels.work_logs = Some("300".into());
+    discord.alert_events = vec!["AgentRequestRefused1".into()];
+    discord.posts.work_logs = Some(false);
+    let bot = bot_with(&db, rest, discord);
+    let set = |edit: fn(&mut DiscordConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.discord) }
+    };
+    let run = || {
+        let bot = bot.clone();
+        async move {
+            notify::scan(&bot).await.unwrap();
+            notify::deliver_due(&bot).await.unwrap();
+        }
+    };
+    let posted = |channel: &'static str, id: Uuid| {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, b)| {
+                    m == "POST"
+                        && p == &format!("channels/{channel}/messages")
+                        && b.to_string().contains(&id.to_string())
+                })
+                .count()
+        }
+    };
+
+    run().await;
+    let alert = audit_entry(&db).await;
+    let log_while_off = work_log(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert).await, 1);
+    assert_eq!(posted("300", log_while_off).await, 0);
+
+    set(|c| c.posts.alerts = Some(false)).await;
+    run().await;
+    let alert_while_off = audit_entry(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert_while_off).await, 0);
+
+    set(|c| {
+        c.posts.alerts = None;
+        c.posts.work_logs = Some(true);
+    })
+    .await;
+    run().await;
+    run().await;
+    assert_eq!(posted("200", alert_while_off).await, 0);
+    assert_eq!(posted("300", log_while_off).await, 0);
+    let alert_after = audit_entry(&db).await;
+    let log_after = work_log(&db).await;
+    run().await;
+    assert_eq!(posted("200", alert_after).await, 1);
+    assert_eq!(posted("300", log_after).await, 1);
+
+    // The whole integration off, then on again
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    set(|c| c.enabled = false).await;
+    run().await;
+    let alert_disabled = audit_entry(&db).await;
+    let request_disabled = request(&db, agent, listed, 600, false).await;
+    notify::integration_off(&db).await.unwrap();
+    set(|c| c.enabled = true).await;
+    run().await;
+    assert_eq!(posted("200", alert_disabled).await, 0);
+    assert_eq!(posted(CHANNEL, request_disabled).await, 0);
+    let request_after = request(&db, agent, listed, 600, false).await;
+    run().await;
+    assert_eq!(posted(CHANNEL, request_after).await, 1);
+}
+
+#[test]
+fn approvals_are_required_and_switched_on_kinds_need_a_channel() {
+    let mut config = discord_config();
+    assert!(Settings::from_config(&config, None).is_ok());
+    config.channels.approvals = None;
+    let refused = Settings::from_config(&config, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("channels.approvals"), "{refused}");
+    // Switched off, it may be missing
+    config.enabled = false;
+    assert!(Settings::from_config(&config, None).is_ok());
+
+    let mut config = discord_config();
+    config.posts.alerts = Some(true);
+    let refused = Settings::from_config(&config, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("channels.alerts"), "{refused}");
+    config.channels.alerts = Some("200".into());
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel.as_deref(), Some("200"));
+    // A channel set and the switch off: not posted
+    config.posts.alerts = Some(false);
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel, None);
+    // No switch: follows the channel, as before the switches existed
+    config.posts.alerts = None;
+    let s = Settings::from_config(&config, None).unwrap();
+    assert_eq!(s.alerts_channel.as_deref(), Some("200"));
+}
+
+/// A request for a role that allows any command or shows secrets unmasked
+/// says so on the post's first line, in the configured language.
+#[tokio::test]
+async fn a_heavy_request_says_so_first() {
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let plain = target(&db, "db-replica").await;
+    let any = heavy_target(&db, "root", true, false).await;
+    let both = heavy_target(&db, "break-glass", true, true).await;
+    let plain_request = request(&db, agent, plain, 600, false).await;
+    let any_request = request(&db, agent, any, 600, false).await;
+    let both_request = request(&db, agent, both, 600, false).await;
+    let rest = Url::parse("http://127.0.0.1:9/").unwrap();
+
+    let first_line = |bot: Arc<Bot>, id: Uuid| async move {
+        let s = bot.settings().await.unwrap();
+        let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        post.body["content"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let bot = bot_with(&db, rest.clone(), discord_config());
+    assert!(
+        first_line(bot.clone(), plain_request)
+            .await
+            .starts_with("**Access request**")
+    );
+    assert_eq!(
+        first_line(bot.clone(), any_request).await,
+        "**⚠️ Heavy request: any command**"
+    );
+    assert_eq!(
+        first_line(bot, both_request).await,
+        "**⚠️ Heavy request: any command, secrets not masked**"
+    );
+    let mut ja = discord_config();
+    ja.language = ChatLanguage::Ja;
+    let bot = bot_with(&db, rest, ja);
+    assert_eq!(
+        first_line(bot, both_request).await,
+        "**⚠️ 重い申請：任意のコマンド・シークレットのマスクなし**"
+    );
+}
+
+/// A role made heavier after its request was posted is not granted by a
+/// press on the old post: the presser is told it changed, the post is edited
+/// to show the marker, and a press on the edited post decides.
+#[tokio::test]
+async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    let id = request(&db, agent, role, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let old_id = calls
+        .lock()
+        .await
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+        .map(|(_, _, b)| b["components"][0]["components"][0]["custom_id"].clone())
+        .unwrap();
+    assert_eq!(old_id, json!(format!("wg:approve:{id}:0")));
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // An administrator lets the role show secrets unmasked after the post
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.secrets_unmasked = Set(true);
+    model.update(&db).await.unwrap();
+
+    let status = |db: DatabaseConnection| async move {
+        TicketRequest::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    };
+    let mut pressed = press("9301", APPROVER, "approve", id);
+    pressed["d"]["data"]["custom_id"] = old_id;
+    events.send(pressed).await.unwrap();
+    let answer = followup_text(&calls, "9301").await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
+    // A post from before buttons carried the weight counts as showing none
+    events
+        .send(press("9302", APPROVER, "approve", id))
+        .await
+        .unwrap();
+    let answer = followup_text(&calls, "9302").await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
+
+    // The post now shows the marker first, and its button the new weight
+    let edited = calls
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|(m, _, b)| m == "PATCH" && b["content"].is_string())
+        .map(|(_, _, b)| b.clone())
+        .unwrap();
+    assert_eq!(
+        edited["content"].as_str().unwrap().lines().next().unwrap(),
+        "**⚠️ Heavy request: secrets not masked**"
+    );
+    let new_id = edited["components"][0]["components"][0]["custom_id"].clone();
+    assert_eq!(new_id, json!(format!("wg:approve:{id}:2")));
+
+    let mut pressed = press("9303", APPROVER, "approve", id);
+    pressed["d"]["data"]["custom_id"] = new_id;
+    events.send(pressed).await.unwrap();
+    assert_eq!(
+        followup_text(&calls, "9303").await,
+        format!("Approved request {id}.")
+    );
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Approved);
 }

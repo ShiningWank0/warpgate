@@ -12,33 +12,27 @@ mfa_policy	warpgate-common/src/auth/mfa_policy.rs	        required: !required_ve
 mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    if !missing.required && !missing.primary {	    if !missing.required {
 mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    let separate = missing.primary && !inner_offers_separate;	    let separate = missing.primary;
 mfa_policy	warpgate-common/src/auth/mfa_policy.rs	    if separate && !separate_available {	    if false {
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role || (show_all_targets && !role_holders_only)	holds_role || show_all_targets
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	holds_role && auto_approve_existing_access && !target_requires_approval	holds_role && auto_approve_existing_access
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	!permanent && holds_role && auto_approve_existing_access	holds_role && auto_approve_existing_access
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	if !caller_is_requester || permanent || 	if permanent || 
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, RequestStatus::Approved)	matches!(status, RequestStatus::Denied)
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => Err(	Some(max) if false => Err(
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => Some(max),	Some(max) if false => Some(max),
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	let duration = if duration < MIN_REQUESTED_SECONDS {	let duration = if false {
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(duration) => Ok(Some(duration)),	Some(_) => Ok(max),
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !self_service_enabled {	    if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !requestable {	    if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !holds_required_role {	    if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if holds_role {	    if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	(Some(role), Some(global)) => Some(if role < global { role } else { global }),	(Some(role), Some(global)) => Some(role),
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => return Err(	Some(max) if false => return Err(
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	return Err(DurationError::BelowMinimum);	();
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if duration < 1 {	    if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	            if duration < max {	            if true {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	(None, _) => return None,	(None, _) => 1,
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	        Assignment::Standing => None,	        Assignment::Standing => Some(grant_ends),
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	            if until < grant_ends {	            if true {
 ssh_channel_policy	warpgate-common/src/ssh_channel_policy.rs	&& !self.sftp	
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	        && (!requester_is_agent || holds_role)	        
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	    ) && (!requester_is_agent || agents_auto_approve)	    )
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	    !requester_is_agent	    true
 agent_policy	warpgate-common/src/agent_policy.rs	    now < expiry	    now <= expiry
 agent_policy	warpgate-common/src/agent_policy.rs	    if lifetime > max_lifetime {	    if false {
 agent_policy	warpgate-common/src/agent_policy.rs	    if expiry <= now {	    if expiry < now {
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if !still_eligible {	    if false {
 agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.stored >= shape.max_stored {	    } else if shape.stored > shape.max_stored {
 agent_policy	warpgate-common/src/agent_policy.rs	    } else if shape.body_bytes > MAX_REPORT_BODY_BYTES	    } else if false
 agent_policy	warpgate-common/src/agent_policy.rs	        || shape.body_json_bytes > MAX_REPORT_BODY_JSON_BYTES	        || false
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.chat_approval_enabled {	    if false {
-chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.target_listed {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.permanent {	    if false {
-chat_approval	warpgate-common/src/chat_approval_policy.rs	    if r.role_holders_only {	    if false {
-chat_approval	warpgate-common/src/chat_approval_policy.rs	    if duration > r.max_duration_seconds {	    if duration > r.max_duration_seconds + 1 {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !r.pending {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.linked {	    if false {
 chat_approval	warpgate-common/src/chat_approval_policy.rs	    if !d.may_manage_requests {	    if false {
@@ -73,6 +67,7 @@ secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	while let Some((byte, masked)) = self.held.pop_front() {	while let Some((byte, masked)) = None::<(u8, bool)> {
 secret_mask::a_value_found_through_failure_links	warpgate-common/src/secret_mask.rs	at = self.nodes[at as usize].fail;	at = ROOT;
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let start = self.held.len() - longest;	let start = self.held.len() - longest.min(1);
+agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,

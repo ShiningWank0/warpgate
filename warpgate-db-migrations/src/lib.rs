@@ -131,10 +131,14 @@ mod m00105_sso_credential_subject;
 // by the fork at v0.31.1 already has m00104/m00105, so these come after them.
 mod mfork00008_slack;
 mod mfork00009_chat_integration_settings;
+mod mfork00010_slack_outbox;
 mod mfork00011_ticket_request_denied_via;
+mod mfork00012_agent_credential_optional_expiry;
 mod mfork00013_role_command_permission;
 mod mfork00014_registered_commands;
 mod mfork00015_masked_secrets;
+mod mfork00017_role_requests;
+mod mfork00018_requestable_roles;
 
 pub(crate) mod helpers;
 
@@ -263,10 +267,14 @@ impl MigratorTrait for Migrator {
             // Fork migrations after the upstream ones (see above)
             Box::new(mfork00008_slack::Migration),
             Box::new(mfork00009_chat_integration_settings::Migration),
+            Box::new(mfork00010_slack_outbox::Migration),
             Box::new(mfork00011_ticket_request_denied_via::Migration),
+            Box::new(mfork00012_agent_credential_optional_expiry::Migration),
             Box::new(mfork00013_role_command_permission::Migration),
             Box::new(mfork00014_registered_commands::Migration),
             Box::new(mfork00015_masked_secrets::Migration),
+            Box::new(mfork00017_role_requests::Migration),
+            Box::new(mfork00018_requestable_roles::Migration),
         ]
     }
 }
@@ -508,13 +516,17 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 6] = [
+    const FORK_AFTER_V0311: [&str; 10] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
+        "mfork00010_slack_outbox",
         "mfork00011_ticket_request_denied_via",
+        "mfork00012_agent_credential_optional_expiry",
         "mfork00013_role_command_permission",
         "mfork00014_registered_commands",
         "mfork00015_masked_secrets",
+        "mfork00017_role_requests",
+        "mfork00018_requestable_roles",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:

@@ -354,7 +354,8 @@ pub enum AuditEvent {
         label: String,
         user_id: UserId,
         username: String,
-        expires_at: OffsetDateTime,
+        /// `None`: the credential does not expire.
+        expires_at: Option<OffsetDateTime>,
         source_restricted: bool,
         actor_user_id: UserId,
     },
@@ -382,12 +383,20 @@ pub enum AuditEvent {
     /// A valid agent credential called an endpoint outside the agent allow-list
     /// An approved request was not activated because its requester could no
     /// longer request the target (a role removed after approval, ...).
-    TicketActivationRefused {
+    /// An approved ticket request granted its role for a limited time
+    TicketRoleGranted {
         request_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
-        requester_is_agent: bool,
+        role_id: RoleId,
+        role_name: String,
+        /// When the grant ends
+        expires_at: OffsetDateTime,
+        /// False when the requester already held the role for at least as
+        /// long, which the approval left as it was
+        assignment_changed: bool,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
     },
     /// A way in through an entry point the user's credential policy disables
     EntryPointRefused {
@@ -511,6 +520,15 @@ pub enum AuditEvent {
         secrets_unmasked: bool,
         /// Names of the registered commands assigned, after the change
         commands: Vec<String>,
+        actor_user_id: UserId,
+    },
+    /// Whether and how a role can be requested was changed
+    RequestableRoleChanged {
+        role_id: RoleId,
+        role_name: String,
+        requestable: bool,
+        max_duration_seconds: Option<i64>,
+        requestable_by_role_id: Option<RoleId>,
         actor_user_id: UserId,
     },
 }
@@ -1276,7 +1294,7 @@ impl AuditEvent {
                     credential_name = %label,
                     user_id = %user_id,
                     username = %username,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                     source_restricted = *source_restricted,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created agent credential"
@@ -1337,23 +1355,32 @@ impl AuditEvent {
                     "Agent credential presented from a disallowed address"
                 );
             }
-            Self::TicketActivationRefused {
+            Self::TicketRoleGranted {
                 request_id,
                 user_id,
                 username,
-                target,
-                requester_is_agent,
+                role_id,
+                role_name,
+                expires_at,
+                assignment_changed,
+                actor_user_id,
             } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
                 info!(
                     target: "audit",
-                    _type = "TicketActivationRefused1",
+                    _type = "TicketRoleGranted1",
                     request_id = %request_id,
                     user_id = %user_id,
                     username = %username,
-                    target_name = %target,
-                    principal_kind = if *requester_is_agent { "agent" } else { "user" },
-                    related_users = %format_related_ids(&[*user_id]),
-                    "Approved ticket request not activated: the requester may no longer request the target"
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    expires_at = %rfc3339(*expires_at),
+                    assignment_changed,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Granted a role through an approved ticket request"
                 );
             }
             Self::EntryPointRefused {
@@ -1650,6 +1677,31 @@ impl AuditEvent {
                     related_users = %format_related_ids(&[*actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
                     "Role command permissions changed"
+                );
+            }
+            Self::RequestableRoleChanged {
+                role_id,
+                role_name,
+                requestable,
+                max_duration_seconds,
+                requestable_by_role_id,
+                actor_user_id,
+            } => {
+                let related_roles: Vec<RoleId> = std::iter::once(*role_id)
+                    .chain(*requestable_by_role_id)
+                    .collect();
+                info!(
+                    target: "audit",
+                    _type = "RequestableRoleChanged1",
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    requestable,
+                    max_duration_seconds = ?max_duration_seconds,
+                    requestable_by_role_id = ?requestable_by_role_id,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    related_access_roles = %format_related_ids(&related_roles),
+                    "Requestable role changed"
                 );
             }
         }

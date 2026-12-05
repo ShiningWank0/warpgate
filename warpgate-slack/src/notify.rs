@@ -14,8 +14,9 @@ use uuid::Uuid;
 use warpgate_common::ChatLanguage;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
+use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{SlackCursor, SlackPost, Target, TicketRequest, User};
+use warpgate_db_entities::{SlackCursor, SlackPost, TicketRequest, User};
 
 use crate::lang::{self, Msg};
 use crate::press::{Action, button_value, chat_request};
@@ -86,6 +87,8 @@ pub async fn run_once(bot: &Bot) -> Result<(), NotifyError> {
     scan(bot, &s).await?;
     deliver_due(bot, &s).await?;
     show_decisions(bot, &s).await?;
+    crate::notices::scan(bot, &s).await?;
+    crate::notices::deliver_due(bot, &s).await?;
     Ok(())
 }
 
@@ -162,9 +165,8 @@ pub async fn compose(
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
+    let subject = request_subject(&bot.db, &request).await?;
+    let weight = request_weight(&subject);
     // The language in force now: a message updated after a reload is
     // written in the new language
     let l = s.language;
@@ -175,10 +177,21 @@ pub async fn compose(
     if user.as_ref().is_some_and(|u| u.is_agent) {
         who = fill(Msg::Agent.text(l), &[("user", &who)]);
     }
-    let target = target.map_or_else(
-        || Msg::DeletedTarget.text(l).into(),
-        |t| inline(&t.name, 100),
-    );
+    let subject_line = match &subject {
+        RequestSubject::Role(role) => {
+            fill(Msg::RoleLine.text(l), &[("role", &inline(&role.name, 100))])
+        }
+        RequestSubject::Target(name) => {
+            fill(Msg::TargetLine.text(l), &[("target", &inline(name, 100))])
+        }
+        RequestSubject::Gone if request.role_id.is_some() => {
+            fill(Msg::RoleLine.text(l), &[("role", Msg::DeletedRole.text(l))])
+        }
+        RequestSubject::Gone => fill(
+            Msg::TargetLine.text(l),
+            &[("target", Msg::DeletedTarget.text(l))],
+        ),
+    };
     let id = request.id.to_string();
 
     let decided = request.status != TicketRequestStatus::Pending;
@@ -189,7 +202,7 @@ pub async fn compose(
     };
     let mut lines = vec![
         fill(Msg::RequesterLine.text(l), &[("who", &who)]),
-        fill(Msg::TargetLine.text(l), &[("target", &target)]),
+        subject_line,
         fill(
             Msg::DurationLine.text(l),
             &[("duration", &duration_text(l, &request))],
@@ -219,19 +232,23 @@ pub async fn compose(
             ));
         }
     }
-    let mut blocks = vec![
-        json!({"type": "header", "text": plain(title.text(l))}),
-        fields(&lines),
-    ];
+    let mut blocks = vec![];
+    // Heavy access is said first, before anything else in the message
+    let marker = weight.marker(l);
+    if let Some(marker) = marker {
+        blocks.push(json!({"type": "section", "text": plain(marker)}));
+    }
+    blocks.push(json!({"type": "header", "text": plain(title.text(l))}));
+    blocks.push(fields(&lines));
     if !decided {
-        match check_chat_request(chat_request(bot, Some(s), &request).await?) {
+        match check_chat_request(chat_request(Some(s), &request)) {
             Ok(()) => blocks.push(json!({
                 "type": "actions",
                 "elements": [
                     {"type": "button", "style": "primary", "text": plain(Msg::ApproveButton.text(l)),
-                     "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id)},
+                     "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id, weight)},
                     {"type": "button", "style": "danger", "text": plain(Msg::DenyButton.text(l)),
-                     "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id)},
+                     "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id, weight)},
                 ],
             })),
             Err(refusal) => blocks.push(json!({
@@ -250,7 +267,10 @@ pub async fn compose(
         ));
     }
     // The fallback text (notifications) carries nothing untrusted
-    let text = fill(notice.text(l), &[("id", &id)]);
+    let mut text = fill(notice.text(l), &[("id", &id)]);
+    if let Some(marker) = marker {
+        text = format!("{marker}\n{text}");
+    }
     Ok(Some((
         json!({
             "text": text,
@@ -337,6 +357,31 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
         }
     }
     Ok(())
+}
+
+/// Rewrites a posted request's message as it stands now, so that it shows
+/// what changed (the marker of a role that became heavier) and its approve
+/// button carries the new weight. A failure is logged; the next press is
+/// checked again either way.
+pub async fn refresh(bot: &Bot, s: &Settings, post: &SlackPost::Model) {
+    let Some(ts) = post.message_ts.clone() else {
+        return;
+    };
+    let body = match compose(bot, s, post.request_id).await {
+        Ok(Some((mut body, _))) => {
+            insert(&mut body, "channel", json!(post.channel_id));
+            insert(&mut body, "ts", json!(ts));
+            body
+        }
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "Could not compose a Slack message again");
+            return;
+        }
+    };
+    if let Err(e) = bot.api.update_message(&body).await {
+        warn!(error = %e, "Could not update a Slack message to show a change");
+    }
 }
 
 /// Updates posted messages whose request was decided since.

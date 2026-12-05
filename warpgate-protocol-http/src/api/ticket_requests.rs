@@ -4,13 +4,13 @@ use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::{Secret, Target as TargetConfig, TargetId, UserId, WarpgateError};
+use warpgate_common::{RoleId, TargetId, UserId, WarpgateError};
 use warpgate_common_http::SessionAuthorization;
 use warpgate_common_http::auth::AuthenticatedRequestContext;
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::ticket_requests::{
-    ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
-    activate_ticket_request, create_ticket_request,
+    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, create_ticket_request,
+    grant_ends_at, request_subject,
 };
 use warpgate_db_entities::{Target, Ticket, TicketRequest};
 
@@ -28,44 +28,11 @@ pub struct Api;
 
 #[derive(Object)]
 struct CreateTicketRequestBody {
-    target_name: String,
+    /// The role asked for (see `/ticket-request-roles`)
+    role_name: String,
+    /// The configured default, or else the maximum, when unset
     duration_seconds: Option<i64>,
-    permanent: Option<bool>,
     description: Option<String>,
-}
-
-#[derive(Object)]
-struct ActivatedTicketModel {
-    request: TicketRequest::Model,
-    target: ActivatedTicketTargetInfo,
-    secret: Option<String>,
-}
-
-/// Just the slim view of fields that the UI needs to show connection instructions
-/// since the user might not have full role based access to the target
-#[derive(Object)]
-struct ActivatedTicketTargetInfo {
-    pub name: String,
-    pub kind: Target::TargetKind,
-    pub external_host: Option<String>,
-    pub default_database_name: Option<String>,
-}
-
-impl TryFrom<Target::Model> for ActivatedTicketTargetInfo {
-    type Error = WarpgateError;
-
-    fn try_from(model: Target::Model) -> Result<Self, Self::Error> {
-        let target = TargetConfig::try_from(model)?;
-        Ok(Self {
-            name: target.name,
-            kind: (&target.options).into(),
-            external_host: target.options.external_host().map(ToString::to_string),
-            default_database_name: target
-                .options
-                .default_database_name()
-                .map(ToString::to_string),
-        })
-    }
 }
 
 #[derive(Object)]
@@ -77,8 +44,15 @@ struct TicketRequestResponse {
 struct TicketRequestModel {
     pub id: Uuid,
     pub user_id: UserId,
-    pub target_id: TargetId,
-    pub target_name: String,
+    pub role_id: Option<RoleId>,
+    /// Empty if the role has been deleted
+    pub role_name: Option<String>,
+    /// Set instead of the role on requests for a target, filed before
+    /// requests asked for a role
+    pub target_id: Option<TargetId>,
+    pub target_name: Option<String>,
+    /// When the grant from an approved request ends
+    pub grant_expires_at: Option<OffsetDateTime>,
     pub requested_duration_seconds: Option<i64>,
     pub permanent: bool,
     pub description: String,
@@ -103,8 +77,7 @@ struct MyTicketModel {
 #[derive(Object)]
 struct CreatedRequest {
     pub request: TicketRequest::Model,
-    pub target: ActivatedTicketTargetInfo,
-    pub auto_approved_ticket_secret: Option<Secret<String>>,
+    pub role_name: String,
 }
 
 #[derive(ApiResponse)]
@@ -118,6 +91,12 @@ enum CreateTicketRequestResponse {
     Unauthorized,
     #[oai(status = 403)]
     Forbidden(Json<String>),
+    /// No such requestable role for this user
+    #[oai(status = 404)]
+    RoleNotFound(Json<String>),
+    /// The user already holds the role
+    #[oai(status = 409)]
+    AlreadyHeld(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -138,23 +117,6 @@ enum GetTicketRequestResponse {
 enum GetMyTicketsResponse {
     #[oai(status = 200)]
     Ok(Json<Vec<MyTicketModel>>),
-}
-
-#[derive(ApiResponse)]
-#[allow(clippy::large_enum_variant)]
-enum ActivateTicketRequestResponse {
-    #[oai(status = 200)]
-    Ok(Json<ActivatedTicketModel>),
-    #[oai(status = 404)]
-    NotFound,
-    #[oai(status = 409)]
-    AlreadyActivated(Json<String>),
-    #[oai(status = 410)]
-    TargetGone(Json<String>),
-    /// The requester may no longer request the target (a role was removed
-    /// after approval, ...); the approval cannot be used.
-    #[oai(status = 403)]
-    NoLongerEligible(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -191,24 +153,21 @@ impl Api {
             return Ok(CreateTicketRequestResponse::Unauthorized);
         };
 
-        let target_name = body.target_name.trim().to_string();
-        if target_name.is_empty() {
+        let role_name = body.role_name.trim().to_string();
+        if role_name.is_empty() {
             return Ok(CreateTicketRequestResponse::BadRequest(bad_request(
-                "target_name is required",
+                "role_name is required",
             )));
         }
 
         let result = create_ticket_request(
             &ctx.services().db,
-            &ctx.services().config_provider,
             CreateTicketRequestParams {
                 user_id: user_model.id,
                 username: user_model.username.clone(),
-                target_name,
+                role_name,
                 duration_seconds: body.duration_seconds,
-                permanent: body.permanent.unwrap_or_default(),
                 description: body.description.clone().unwrap_or_default(),
-                agents_auto_approve: ctx.services().config.lock().await.store.agents.auto_approve,
             },
         )
         .await;
@@ -216,14 +175,16 @@ impl Api {
         match result {
             Ok(result) => Ok(CreateTicketRequestResponse::Created(Json(CreatedRequest {
                 request: result.request,
-                target: result.target.try_into()?,
-                auto_approved_ticket_secret: result.auto_approved_secret,
+                role_name: result.role.name,
             }))),
             Err(CreateTicketRequestError::InvalidInput(msg)) => {
                 Ok(CreateTicketRequestResponse::BadRequest(bad_request(msg)))
             }
-            Err(CreateTicketRequestError::TargetNotFound) => Ok(
-                CreateTicketRequestResponse::BadRequest(bad_request("Target not found")),
+            Err(CreateTicketRequestError::RoleNotFound) => Ok(
+                CreateTicketRequestResponse::RoleNotFound(Json("Role not found".into())),
+            ),
+            Err(CreateTicketRequestError::AlreadyHeld) => Ok(
+                CreateTicketRequestResponse::AlreadyHeld(Json("You already hold this role".into())),
             ),
             Err(CreateTicketRequestError::Internal(e)) => Err(e),
         }
@@ -249,14 +210,18 @@ impl Api {
 
         let mut views = Vec::with_capacity(requests.len());
         for req in requests {
-            let target_name = req
-                .find_related(Target::Entity)
-                .one(db)
-                .await?
-                .map_or_default(|t| t.name);
+            let subject = request_subject(db, &req).await?;
+            let (role_name, target_name) = match subject {
+                RequestSubject::Role(role) => (Some(role.name), None),
+                RequestSubject::Target(name) => (None, Some(name)),
+                RequestSubject::Gone => (None, None),
+            };
             views.push(TicketRequestModel {
+                grant_expires_at: grant_ends_at(&req),
                 id: req.id,
                 user_id: req.user_id,
+                role_id: req.role_id,
+                role_name,
                 target_id: req.target_id,
                 target_name,
                 requested_duration_seconds: req.requested_duration_seconds,
@@ -298,46 +263,6 @@ impl Api {
         Ok(GetTicketRequestResponse::Ok(Json(TicketRequestResponse {
             request,
         })))
-    }
-
-    #[oai(
-        path = "/ticket-requests/:id/activate",
-        method = "post",
-        operation_id = "activate_ticket_request"
-    )]
-    async fn api_activate_ticket_request(
-        &self,
-        ctx: FullUser,
-        id: Path<Uuid>,
-    ) -> Result<ActivateTicketRequestResponse, WarpgateError> {
-        match activate_ticket_request(&ctx.services().db, id.0, ctx.user.id).await {
-            Ok(activated) => Ok(ActivateTicketRequestResponse::Ok(Json(
-                ActivatedTicketModel {
-                    request: activated.request,
-                    target: activated.target.try_into()?,
-                    secret: Some(activated.secret.expose_secret().clone()),
-                },
-            ))),
-            Err(ActivateTicketRequestError::NotFound) => {
-                Ok(ActivateTicketRequestResponse::NotFound)
-            }
-            Err(ActivateTicketRequestError::AlreadyActivated) => {
-                Ok(ActivateTicketRequestResponse::AlreadyActivated(Json(
-                    "This ticket has already been activated".into(),
-                )))
-            }
-            Err(ActivateTicketRequestError::TargetGone) => {
-                Ok(ActivateTicketRequestResponse::TargetGone(Json(
-                    "The target no longer exists".into(),
-                )))
-            }
-            Err(ActivateTicketRequestError::NoLongerEligible) => {
-                Ok(ActivateTicketRequestResponse::NoLongerEligible(Json(
-                    "You can no longer request this target, so the approval cannot be used".into(),
-                )))
-            }
-            Err(ActivateTicketRequestError::Internal(e)) => Err(e),
-        }
     }
 
     #[oai(path = "/my-tickets", method = "get", operation_id = "get_my_tickets")]

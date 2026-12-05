@@ -1,5 +1,6 @@
 import asyncio
 import time
+from uuid import uuid4
 
 import aiohttp
 import pytest
@@ -338,10 +339,12 @@ class Test:
         )
         with admin_client(url) as api:
             api.update_parameters(
-                default_params(
-                    ticket_self_service_enabled=True,
-                    ticket_auto_approve_existing_access=False,
-                )
+                default_params(ticket_self_service_enabled=True)
+            )
+            # A role the user does not hold, which they may request
+            role = api.create_role(sdk.RoleDataRequest(name=f"requestable-{uuid4()}"))
+            api.update_role_request_settings(
+                role.id, sdk.RoleRequestSettings(requestable=True)
             )
 
         session = requests.Session()
@@ -354,7 +357,11 @@ class Test:
         # One pending ticket request...
         created = session.post(
             f"{url}/@warpgate/api/ticket-requests",
-            json={"target_name": target.name, "description": "inbox test"},
+            json={
+                "role_name": role.name,
+                "duration_seconds": 600,
+                "description": "inbox test",
+            },
         )
         assert created.status_code == 201
 
@@ -383,7 +390,7 @@ class Test:
             f"{url}/@warpgate/admin/api/ticket-requests?status=Pending"
         ).json()
         assert pending[0]["username"] == user.username
-        assert pending[0]["target_name"] == target.name
+        assert pending[0]["role_name"] == role.name
         assert pending[0]["resolved_by_username"] is None
 
         # Resolving one kind leaves the other counted.

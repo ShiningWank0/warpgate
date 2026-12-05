@@ -18,15 +18,13 @@
 | Rust | アカウントの認証ポリシーと MFA を組み合わせ、TOTP 単独を拒否し、検証済みのブラウザー承認を扱える。TOTP しか持たないユーザーは、Web では拒否され、SSH・RDP・VNC ではブラウザー承認を求められ、TOTP だけでは受け入れられない |
 | Kani | SFTP 監査のパーサの、長さ・上限・表の大きさについての判定（`sftp_rules.rs` の関数）は、引数のすべての値で、オーバーフローせず、取り出す範囲がデータの中にあり、表が上限を超えず、規則どおりのときだけ拒否する。最初のエラーの後は、どの呼び出しも中の処理を実行せずに拒否する。長さ付きの文字列の読み取りは 8 バイトまでの任意の入力でバイトの扱いまで確認する（詳しくは下の「SFTP 監査のパーサ」） |
 | Rust | SFTP 監査のパーサは、2500〜5000 組の要求と応答からなるランダムなセッション（表を 1024 件まで埋め、パス・ハンドル・パケットを上限ちょうどにする）を変更前の実装と同じイベントで同じ順に報告し、同じ区切りで止まり、上限を 1 つ超えた所でちょうど拒否する。壊したストリームでも、壊れる前までは同じに報告する。各上限ちょうどと 1 つ超え、読み書きと名前の変更で記録する項目、エラー後の停止は名前付きのテストでも確認する |
-| Kani | ロール保持者限定のターゲットは、ロールのないユーザーには申請対象にならない。ロール保持者は常に申請できる |
-| Kani | 自動承認されるのは、ロールを持ち、承認必須でなく、恒久でない申請だけ |
-| Kani | 有効化できるのは申請者本人の、承認済みで一時アクセスの申請だけで、有効化は1回まで。有効化の時点で申請し直せない状態（ロールを外された、ロール保持者限定になった等）なら有効化しない |
-| Kani | エージェントが申請できるのは自分のロールで許可されたターゲットだけで、恒久の申請はできない。エージェントの自動承認は `agents.auto_approve` を有効にしたときだけで、人間の規則より広くならない |
-| Kani | エージェント認証情報は有効期限の瞬間から使えず、発行時の有効期限は未来かつ設定上限以内に限る |
+| Kani | ロールの申請ができるのは、申請が有効で、管理者が申請できるようにしたロールを、その条件のロールを持ち、まだそのロールを持たない人（エージェントも同じ）が申請した場合だけ。承認は同じ設定を読み直し、満たさなければ承認しない |
+| Kani | 申請の期間は常に正で、上限（ロールの上限と全体の上限の小さい方）を超えない。承認時の期間は申請の期間とその時点の上限の両方を超えない。承認は付与済みの期限を縮めず、期限のない割り当てに期限を付けず、期限付きの割り当てを期限なしにしない |
+| Kani | 有効期限のあるエージェント認証情報はその瞬間から使えず、ないものは失効させるまで使える。発行時の有効期限は指定すれば未来に限り、`agents.credential_max_lifetime` を設定したときは必須かつ上限以内に限る |
 | Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が 32 KiB 以内かつ JSON にした長さが 48 KiB 以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける。JSON にした長さの測り方（`json_string_bytes`）が serde_json と一致することは Rust のテストで確かめる |
-| Kani | Discord のボタンで決定できるのは、設定ファイルで許可したターゲットの未決定・一時的・上限時間以内の申請を、紐づけ済みで申請を決定する権限を持つ申請者以外の人が押した場合だけ。既定(未設定)では何も決定できない。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
-| SQLite | エージェントはロール外の接続先や恒久アクセスを申請できず、承認必須の接続先は人間の承認を待つ。標準の認証情報（パスワード等）ではログインできない |
-| Kani | 発行されるチケットの有効期間は、有効化の時点の上限を超えない。恒久の申請を一時として承認した場合は5分も超えない |
+| Kani | Slack・Discord のボタンで決定できるのは、連携が有効で承認用チャンネルがあり、未決定で期間付きの申請を、紐づけ済みで申請を決定する権限を持つ申請者以外の人が押した場合だけ。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
+| SQLite | エージェントは標準の認証情報（パスワード等）ではログインできない。有効期限のない認証情報も、使える認証情報の上限（2 つ）に数える |
+| SQLite | 承認すると申請者にロールが付き、その期限は承認時刻に期間を足した時刻。期限のない割り当ては縮めない。期限切れの付与は新しい承認で付け直す。承認時に設定を読み直す。ターゲットへの申請は承認しない |
 | Kani | 登録コマンド: ターゲットでの権限は、そのターゲットを含む持っているロールすべての和（「任意のコマンド」はどれか 1 つにあれば付き、伏せ字はどれか 1 つが外していなければ残る）。ロールが 1 つもなければ何も許さない |
 | Kani | 登録コマンド: 「任意のコマンド」がなければ、通るのは exec だけで、それも割り当てた登録コマンドに限る |
 | Kani | 登録コマンド: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
@@ -35,8 +33,7 @@
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
 | 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
-| SQLite | 並行した消費の成功は1回。申請の本人、承認済み、一時アクセスという条件を満たす場合に限って有効化でき、同時に有効化しても発行されるチケットは1枚 |
-| SQLite | 実際の DB 経由で発行したチケットも、5分の上限と、承認後に下げた上限に従う |
+| SQLite | 並行した消費の成功は1回 |
 | 変異テスト | 判定を1行だけ壊した版（`security/kani/mutations.tsv`）では、対応する Kani の検証が必ず失敗する |
 | Rust | セッションの中身を読む端末エミュレータ（シェルコマンドの検出、録画のスナップショット）の中で失敗が起きても、そのチャネル（録画）の検出（スナップショット）が止まり監査イベントが 1 つ出るだけで、通信・録画・SFTP の監査・他のチャネルは続く |
 | ソース検査 | ゲートウェイのコードはプロセスを起動しない（除外は下の「プロセスを起動しない」を参照） |
@@ -58,7 +55,7 @@ flowchart LR
     M -->|許可| N["ターゲットへ転送"]
     M -->|拒否| O["SSH の失敗応答と監査イベント"]
     M -. 同じソースを読み込む .-> F
-    P["チケット申請・承認・有効化"] --> Q{"申請の判定"}
+    P["ロールの申請・承認"] --> Q{"申請の判定"}
     Q -. 同じソースを読み込む .-> F
     Q --> B
 ```
@@ -80,21 +77,18 @@ flowchart LR
 | 要求とチャネルの種類の対応、拒否応答 | `warpgate-protocol-ssh/src/server/russh_handler.rs`（`policy_kind`、`refuse`） | Rust、e2e。証明の範囲外 |
 | メニュー経由の要求の再確認 | `warpgate-protocol-ssh/src/server/channel_policy.rs` と `ssh_channel_policy.rs` の `first_refused` | Kani（`first_refused`）、Rust、e2e |
 | SFTP 監査のパーサ（パケットの区切り、要求と応答の対応、表の上限、エラー後の停止） | `warpgate-protocol-ssh/src/sftp_parser.rs`。`sftp_audit.rs` の `SftpAudit` が `Session::observe` を呼び、`channel_audit.rs` の `observe_sftp` はエラーでパーサを捨て、通信はそのまま転送する | Kani（`sftp_audit`。判定の関数とエラー後の停止はすべての値、文字列の読み取りは 8 バイトまで）、clippy の禁止設定、Rust（上限ごとのテスト、ランダムテスト、変更前の実装との比較、`ChannelAudit` のテスト）。パケットの区切り、要求と応答の解析、表の操作は Rust のテストだけ。監査イベントの書き出し（`tracing`）と表示用の文字列への変換は証明の範囲外 |
-| チケットを申請できるか（`may_request_ticket_for`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請対象一覧で使う | Kani、Rust、SQLite、e2e |
-| `ticket_requests_disabled` | `warpgate-core/src/ticket_requests.rs`、`ticket_request_targets.rs` | e2e |
-| 自動承認の条件 | `ticket_request_policy.rs` の `auto_approves` | Kani、Rust、e2e |
-| エージェントの申請範囲と自動承認（人間の規則に条件を足すだけ） | `ticket_request_policy.rs` の `may_request_target`、`may_request_permanent`、`auto_approves_request`。`ticket_requests.rs` は申請のたびにこれだけを呼ぶ | Kani、Rust、SQLite、e2e |
+| ロールを申請できるか（`may_request_role`） | `warpgate-common/src/ticket_request_policy.rs`。申請時と申請できるロールの一覧で使う。人とエージェントで同じ | Kani、Rust、SQLite、e2e |
+| 申請できるロールの設定の変更 | `warpgate-admin/src/api/requestable_roles.rs`（`AccessRolesAssign` 権限、監査イベント `RequestableRoleChanged1`） | e2e。証明の範囲外 |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
-| Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数（条件付き UPDATE）で行う | Kani、Rust、模擬 Discord |
+| Slack・Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数で行う | Kani、Rust、模擬 Slack・模擬 Discord |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
-| 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
-| 承認時の期間（恒久を一時で承認すると5分） | `ticket_request_policy.rs` の `resolved_duration` | Kani、SQLite |
-| 有効化時の期間の再上限 | `ticket_request_policy.rs` の `activation_duration` | Kani、SQLite |
-| 期間から有効期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `ticket_expiry`。申請時と有効化時に、書き込みの前に使う | Rust（境界値と乱数の総当たり `ticket_expiry_is_total_and_exact`）、SQLite（`security_invariant_an_unrepresentable_ticket_lifetime_is_refused`、`security_invariant_activation_refuses_an_unrepresentable_lifetime`）。`time` クレートの日時は Kani の範囲外 |
+| 申請の期間の検証（60秒以上、上限以下、必ず期限がある） | `ticket_request_policy.rs` の `requested_duration`、`max_duration` | Kani、Rust、SQLite、e2e |
+| 承認時の期間の再上限 | `ticket_request_policy.rs` の `grant_duration` | Kani、SQLite |
+| 承認でロールの割り当てに書く期限（縮めない、期限なしにしない） | `ticket_request_policy.rs` の `granted_expiry`。割り当ての行を書き込みトランザクションの中で読む（PostgreSQL・MySQL は `FOR UPDATE`） | Kani、SQLite |
+| 期間から期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `grant_end` | Rust（`grant_end_is_total_and_exact`）。`time` クレートの日時は Kani の範囲外 |
 | 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
-| 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `resolve_ticket_request`（`status = pending` の条件付き UPDATE） | e2e（承認・却下の流れ、権限）。同時に決定した場合のテストはなし。DB の条件なので証明の範囲外 |
-| 誰がどの状態で有効化できるか | `ticket_request_policy.rs` の `activation`。有効化の時点で `may_request_target` を書き込みトランザクションの中で評価し直す（ロールの割り当ての行は PostgreSQL・MySQL で `FOR UPDATE`）。同時実行は条件付き UPDATE | Kani、SQLite |
+| 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `approve_ticket_request`、`deny_ticket_request`（`status = pending` の条件付き UPDATE） | SQLite、模擬 Slack・模擬 Discord（同時の押下）、e2e。DB の条件なので証明の範囲外 |
 | ロールの期限と取り消し | SQL の条件（`UserRoleAssignment` の `revoked_at`、`expires_at`） | e2e（`test_role_expiry.py`、`test_role_access_ends_sessions.py`）。証明の範囲外 |
 | 管理者による接続ごとの承認（`require_approval`） | `warpgate-core/src/approvals` | SQLite、e2e |
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |
@@ -132,21 +126,21 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
 | `mfa_policy` | 検証済みかどうかと、出せる要素があるかどうかの真偽値の全組み合わせ。認証要素の集合から真偽値への変換（`MfaEnforcementPolicy`）は範囲外で、Rust のテストで 5 種類の要素の全部分集合を確かめる |
-| `ticket_requests` | 真偽値の全組み合わせ、申請の 3 状態、期間と上限は `Option<i64>` の全値。ロールを持つか、本人か、エージェントかは呼び出し側の DB 照会の結果を前提にする。期間から有効期限の時刻を計算する部分（`ticket_expiry`）は範囲外で、Rust のテストで扱う（上の表） |
-| `chat_approval` | 真偽値の全組み合わせ、申請時間と上限は `u32`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
+| `ticket_requests` | 真偽値の全組み合わせ、期間と上限は `Option<i64>` の全値、既存の割り当ては 3 種類（なし・期限なし・期限付きで期限は `i64` の全値）。ロールを持つか、条件のロールを持つか、申請できるロールかは呼び出し側の DB 照会の結果を前提にする。期間から期限の時刻を計算する部分（`grant_end`）は範囲外で、Rust のテストで扱う（上の表） |
+| `chat_approval` | 真偽値の全組み合わせ、申請時間は `Option<u32>`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |
 | `sftp_audit` | 判定の関数は引数（`u32`・`usize`・真偽値）のすべての値。文字列の読み取りは 8 バイトまでの入力。詳しくは下の「SFTP 監査のパーサ」の表のとおり。専用のジョブ（`KANI_SUITE=sftp`）で、ハーネス 1 本ごとに実行する |
 | `terminal_input` | フィルタの状態はすべての種類、数（引数の値と本体の長さ）は上限以内の `u16` の全値、入力は任意の 1 バイト。1 ステップだけを検証し、ループは数を 10 進で書き出す 4 回だけ。専用のジョブ（`KANI_SUITE=terminal`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 5 件で 45 分（ジョブの上限は 60 分） |
 | `registered_commands` | ロールは 3 個までの真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv の引数番号は 0〜2（2 以上はどれも範囲外として同じに振る舞う）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。コマンド行は 2 バイトの要素 2 個（中身は任意のバイト）で、行が `'e1' 'e2'` の形にちょうどなることを確かめる。長さを任意にすると 5 分の上限を超えたため形は固定し、空の要素は別のハーネスで扱う。文字の判定は 256 通りすべて。文字列の解析と型の検査は範囲外（Rust のテストで確認）。シェルが単一引用符の中身をそのまま読むことは前提。専用のジョブ（`KANI_SUITE=commands`）で 1 本ずつ実行し、最悪の合計はハーネス 7 本 + 変異 15 件で 110 分（ジョブの上限は 115 分） |
 | `entry_point_policy` | 7 つの入り口それぞれを無効にするかどうかの全組み合わせ（128 通り）、全部の入り口、奥のポリシーの 3 種類の答え（通す・追加を求める・拒否）。奥のポリシーの答えは任意なので、認証情報・MFA・アカウントのポリシーがどうであっても成り立つ。設定の文字列から入り口への対応は範囲外で、Rust のテストで 7 つすべてを確かめる。専用のジョブ（`KANI_SUITE=entry`）で 1 本ずつ実行し、最悪の合計はハーネス 2 本 + 変異 5 件で 35 分（ジョブの上限は 50 分） |
 
-上の `sftp_audit` 以外の 8 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
+上の `sftp_audit` 以外の既定のジョブの 7 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
-`check.sh` は、その 8 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
+`check.sh` は、その 7 つは検証ファイルごとに、伏せ字ビューはハーネス 1 本ごとに実行します。
 どの実行にも 5 分（伏せ字ビューの `version_alphabet_and_length` だけ 10 分）の制限時間と、
 10 GiB のアドレス空間の上限を付けます（GitHub のランナーは 16 GB）。時間切れ、メモリ上限での停止、
 満たされない cover、到達できない cover は、どれもその実行の失敗として扱い、ログにその旨を表示します。
-最悪の場合の合計（8 ファイル + 変異 49 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 350 分）より、
+最悪の場合の合計（7 ファイル + 変異 39 件 + 伏せ字ビュー 11 本で各 5 分、1 本 10 分 = 295 分）より、
 ジョブの上限（360 分。GitHub のジョブの上限）を長くしています。証明を通すためにこれらの上限を引き上げることはしません。Kani は大量のメモリを使うことがあるため、
 GitHub Actions（Linux x86-64）でだけ実行し、開発用のマシンでは実行しません。
 

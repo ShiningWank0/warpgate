@@ -7,15 +7,14 @@ use std::str::FromStr;
 
 use ipnet::IpNet;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
+    QueryFilter, QuerySelect, Set,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::{error, warn};
 use uuid::Uuid;
 use warpgate_common::agent_policy::{
     AGENT_TOKEN_PREFIX, ExpiryRejection, MAX_LIVE_CREDENTIALS_PER_AGENT, check_credential_expiry,
-    credential_is_current,
 };
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
 use warpgate_common::{Secret, User, UserId, WarpgateError};
@@ -37,7 +36,8 @@ pub struct AuthenticatedAgent {
     pub user: User,
     pub credential_id: Uuid,
     pub credential_label: String,
-    pub credential_expiry: OffsetDateTime,
+    /// `None`: the credential does not expire.
+    pub credential_expiry: Option<OffsetDateTime>,
 }
 
 /// Whether the account is an agent. A missing account is not one.
@@ -155,10 +155,7 @@ pub async fn authenticate_agent_token(
     let user = User::try_from(user_model)?;
 
     let now = OffsetDateTime::now_utc();
-    if !credential_is_current(
-        credential.expiry.unix_timestamp_nanos(),
-        now.unix_timestamp_nanos(),
-    ) {
+    if !credential.is_current(now) {
         AuditEvent::AgentCredentialExpired {
             credential_id: credential.id,
             user_id: user.id,
@@ -225,17 +222,20 @@ impl From<sea_orm::DbErr> for CreateAgentCredentialError {
 
 pub struct NewAgentCredential {
     pub label: String,
-    pub expiry: OffsetDateTime,
+    /// `None`: the credential does not expire. Refused when `max_lifetime`
+    /// is set.
+    pub expiry: Option<OffsetDateTime>,
     pub allowed_source_ranges: Option<Vec<String>>,
 }
 
 /// Creates a credential for an agent. The secret is returned once and only
-/// its hash is stored.
+/// its hash is stored. `max_lifetime` is `agents.credential_max_lifetime`:
+/// unset, an expiry is optional and uncapped.
 pub async fn create_agent_credential(
     db: &DatabaseConnection,
     agent_id: UserId,
     request: NewAgentCredential,
-    max_lifetime: std::time::Duration,
+    max_lifetime: Option<std::time::Duration>,
     actor_user_id: Option<UserId>,
 ) -> Result<(AgentCredential::Model, Secret<String>), CreateAgentCredentialError> {
     let Some(agent) = UserEntity::Entity::find_by_id(agent_id).one(db).await? else {
@@ -259,10 +259,15 @@ pub async fn create_agent_credential(
     let now = OffsetDateTime::now_utc();
     match check_credential_expiry(
         now.unix_timestamp(),
-        request.expiry.unix_timestamp(),
-        max_lifetime.as_secs(),
+        request.expiry.map(OffsetDateTime::unix_timestamp),
+        max_lifetime.map(|max| max.as_secs()),
     ) {
         Ok(()) => {}
+        Err(ExpiryRejection::Required) => {
+            return Err(CreateAgentCredentialError::InvalidInput(
+                "expiry is required while agents.credential_max_lifetime is set".into(),
+            ));
+        }
         Err(ExpiryRejection::NotInFuture) => {
             return Err(CreateAgentCredentialError::InvalidInput(
                 "expiry must be in the future".into(),
@@ -271,7 +276,7 @@ pub async fn create_agent_credential(
         Err(ExpiryRejection::BeyondMaximum) => {
             return Err(CreateAgentCredentialError::InvalidInput(format!(
                 "expiry exceeds agents.credential_max_lifetime ({} seconds)",
-                max_lifetime.as_secs()
+                max_lifetime.map_or(0, |max| max.as_secs())
             )));
         }
     }
@@ -290,12 +295,17 @@ pub async fn create_agent_credential(
         .await?;
     let live = AgentCredential::Entity::find()
         .filter(AgentCredential::Column::UserId.eq(agent.id))
-        .filter(AgentCredential::Column::Expiry.gt(now))
+        // Usable credentials: those that do not expire count too
+        .filter(
+            Condition::any()
+                .add(AgentCredential::Column::Expiry.is_null())
+                .add(AgentCredential::Column::Expiry.gt(now)),
+        )
         .count(&txn)
         .await?;
     if usize::try_from(live).unwrap_or(usize::MAX) >= MAX_LIVE_CREDENTIALS_PER_AGENT {
         return Err(CreateAgentCredentialError::InvalidInput(format!(
-            "An agent can hold at most {MAX_LIVE_CREDENTIALS_PER_AGENT} unexpired credentials; revoke one first"
+            "An agent can hold at most {MAX_LIVE_CREDENTIALS_PER_AGENT} usable credentials; revoke one first"
         )));
     }
 
@@ -425,7 +435,10 @@ mod db_tests {
     use super::*;
     use crate::resources::tests::db;
 
-    const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+    /// `agents.credential_max_lifetime` set by the operator
+    const DAY: Option<std::time::Duration> = Some(std::time::Duration::from_secs(86_400));
+    /// `agents.credential_max_lifetime` unset (the default)
+    const NO_CAP: Option<std::time::Duration> = None;
 
     async fn account(db: &DatabaseConnection, username: &str, is_agent: bool) -> UserId {
         let id = UserId(Uuid::new_v4());
@@ -447,10 +460,13 @@ mod db_tests {
         id
     }
 
-    fn new(expiry: OffsetDateTime, ranges: Option<Vec<String>>) -> NewAgentCredential {
+    fn new(
+        expiry: impl Into<Option<OffsetDateTime>>,
+        ranges: Option<Vec<String>>,
+    ) -> NewAgentCredential {
         NewAgentCredential {
             label: "ci".into(),
-            expiry,
+            expiry: expiry.into(),
             allowed_source_ranges: ranges,
         }
     }
@@ -467,13 +483,17 @@ mod db_tests {
         let human = account(&db, "alice", false).await;
         let now = OffsetDateTime::now_utc();
 
-        // Humans never get one; expiry is mandatory and capped.
+        // Humans never get one; with a maximum set, expiry is mandatory and capped.
         assert!(
             create_agent_credential(&db, human, new(now + Duration::hours(1), None), DAY, None)
                 .await
                 .is_err()
         );
-        for expiry in [now - Duration::seconds(1), now + Duration::days(2)] {
+        for expiry in [
+            Some(now - Duration::seconds(1)),
+            Some(now + Duration::days(2)),
+            None,
+        ] {
             assert!(
                 create_agent_credential(&db, bot, new(expiry, None), DAY, None)
                     .await
@@ -549,7 +569,7 @@ mod db_tests {
 
         // Expired: refused
         let mut model = used.into_active_model();
-        model.expiry = Set(now - Duration::seconds(1));
+        model.expiry = Set(Some(now - Duration::seconds(1)));
         model.update(&db).await.unwrap();
         assert!(auth(secret.expose_secret().clone(), None).await.is_none());
 
@@ -581,32 +601,117 @@ mod db_tests {
             .unwrap()
             .into_active_model();
         stray.user_id = Set(human);
-        stray.expiry = Set(now + Duration::hours(1));
+        stray.expiry = Set(Some(now + Duration::hours(1)));
         stray.update(&db).await.unwrap();
         assert!(auth(secret.expose_secret().clone(), None).await.is_none());
     }
 
     #[tokio::test]
     async fn security_invariant_concurrent_issuance_respects_the_live_credential_cap() {
+        for (expiry, cap) in [
+            (Some(OffsetDateTime::now_utc() + Duration::hours(1)), DAY),
+            (None, NO_CAP),
+        ] {
+            let db = db().await;
+            let bot = account(&db, "agent-bot", true).await;
+            let results = futures::future::join_all(
+                (0..4).map(|_| create_agent_credential(&db, bot, new(expiry, None), cap, None)),
+            )
+            .await;
+            assert_eq!(
+                results.iter().filter(|r| r.is_ok()).count(),
+                MAX_LIVE_CREDENTIALS_PER_AGENT
+            );
+            assert_eq!(
+                AgentCredential::Entity::find()
+                    .all(&db)
+                    .await
+                    .unwrap()
+                    .len(),
+                MAX_LIVE_CREDENTIALS_PER_AGENT
+            );
+        }
+    }
+
+    /// With `agents.credential_max_lifetime` unset (the default) a credential
+    /// may be issued without an expiry. It works until revoked, counts toward
+    /// the limit on usable credentials, and keeps its source restriction.
+    #[tokio::test]
+    async fn security_invariant_credentials_without_expiry_last_until_revoked() {
         let db = db().await;
+        let lp = std::sync::Arc::new(LoginProtectionService::new(db.clone()).await.unwrap());
         let bot = account(&db, "agent-bot", true).await;
-        let expiry = OffsetDateTime::now_utc() + Duration::hours(1);
-        let results = futures::future::join_all(
-            (0..4).map(|_| create_agent_credential(&db, bot, new(expiry, None), DAY, None)),
-        )
-        .await;
-        assert_eq!(
-            results.iter().filter(|r| r.is_ok()).count(),
-            MAX_LIVE_CREDENTIALS_PER_AGENT
+        let human = account(&db, "alice", false).await;
+        let now = OffsetDateTime::now_utc();
+
+        // Humans still never get one, and a given expiry must be in the future.
+        assert!(
+            create_agent_credential(&db, human, new(None, None), NO_CAP, None)
+                .await
+                .is_err()
         );
-        assert_eq!(
-            AgentCredential::Entity::find()
-                .all(&db)
+        assert!(
+            create_agent_credential(
+                &db,
+                bot,
+                new(now - Duration::seconds(1), None),
+                NO_CAP,
+                None
+            )
+            .await
+            .is_err()
+        );
+
+        let (forever, secret) = create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
+            .await
+            .unwrap();
+        assert_eq!(forever.expiry, None);
+        assert_ne!(forever.secret_hash, *secret.expose_secret());
+        // Without a cap, a far expiry is accepted as given
+        let (dated, _) = create_agent_credential(
+            &db,
+            bot,
+            new(
+                now + Duration::days(3650),
+                Some(vec!["100.64.0.0/10".into()]),
+            ),
+            NO_CAP,
+            None,
+        )
+        .await
+        .unwrap();
+        // The limit counts credentials that never expire
+        assert!(
+            create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
+                .await
+                .is_err()
+        );
+
+        let agent = authenticate_agent_token(&db, &lp, secret.expose_secret(), ip("192.0.2.1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(agent.user.id, bot);
+        assert_eq!(agent.credential_expiry, None);
+
+        // Revoked: refused, and room for another
+        assert!(
+            revoke_agent_credential(&db, bot, forever.id, human)
                 .await
                 .unwrap()
-                .len(),
-            MAX_LIVE_CREDENTIALS_PER_AGENT
         );
+        assert!(
+            authenticate_agent_token(&db, &lp, secret.expose_secret(), ip("192.0.2.1"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
+                .await
+                .is_ok()
+        );
+        assert!(dated.expiry.is_some());
     }
 
     #[tokio::test]

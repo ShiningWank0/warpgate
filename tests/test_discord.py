@@ -53,9 +53,23 @@ class TestDiscord:
             assert api.get_ticket_requests() is not None
 
     def test_a_token_in_the_config_file_is_refused(self, processes: ProcessManager):
-        wg = _start(processes, {"enabled": True, "bot_token": "not-a-reference"})
+        # With an approvals channel, so that the token is what is checked
+        wg = _start(
+            processes,
+            {
+                "enabled": True,
+                "bot_token": "not-a-reference",
+                "channels": {"approvals": "100000000000000001"},
+            },
+        )
         assert _log_mentions(wg, "must be a secret:// reference")
         assert "not-a-reference" not in wg.log_path.read_text(errors="replace")
+
+    def test_enabled_without_an_approvals_channel_is_refused(
+        self, processes: ProcessManager
+    ):
+        wg = _start(processes, {"enabled": True})
+        assert _log_mentions(wg, "discord.channels.approvals is required")
 
     def test_discord_accounts_are_linked_by_administrators(self, processes: ProcessManager):
         wg = _start(processes, {"enabled": False})
