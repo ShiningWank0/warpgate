@@ -1148,6 +1148,11 @@ pub struct DiscordConfig {
     /// intent enabled for the bot in the Discord developer portal.
     #[serde(default)]
     pub record_thread_comments: bool,
+
+    /// Language of what the bot shows in Discord: messages, button labels
+    /// and replies to button presses. Records and logs stay in English.
+    #[serde(default)]
+    pub language: ChatLanguage,
 }
 
 impl Default for DiscordConfig {
@@ -1160,6 +1165,7 @@ impl Default for DiscordConfig {
             chat_approval: <_>::default(),
             alert_events: _default_discord_alert_events(),
             record_thread_comments: false,
+            language: ChatLanguage::default(),
         }
     }
 }
@@ -1264,6 +1270,22 @@ pub struct SlackConfig {
 
     #[serde(default)]
     pub chat_approval: ChatApprovalConfig,
+
+    /// Language of what the app shows in Slack: messages, button labels
+    /// and replies to button presses. Records and logs stay in English.
+    #[serde(default)]
+    pub language: ChatLanguage,
+}
+
+/// The language of a chat integration's messages.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatLanguage {
+    /// English (the default)
+    #[default]
+    En,
+    /// Japanese
+    Ja,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]

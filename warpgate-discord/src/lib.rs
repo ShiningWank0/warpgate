@@ -17,6 +17,7 @@ mod comments;
 mod gateway;
 mod http;
 mod interactions;
+mod lang;
 mod notify;
 mod text;
 
@@ -33,7 +34,7 @@ use tokio::sync::{Mutex, RwLock, mpsc};
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
-use warpgate_common::{DiscordConfig, Secret, SecretRef, WarpgateConfig};
+use warpgate_common::{ChatLanguage, DiscordConfig, Secret, SecretRef, WarpgateConfig};
 use warpgate_core::Services;
 
 pub use crate::http::is_snowflake;
@@ -60,6 +61,8 @@ pub(crate) struct Settings {
     pub record_thread_comments: bool,
     /// Base of links into the admin interface, without a trailing slash.
     pub admin_url: Option<String>,
+    /// The language of what the bot shows people.
+    pub language: ChatLanguage,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -114,6 +117,7 @@ impl Settings {
             alert_events: config.alert_events.iter().cloned().collect(),
             record_thread_comments: config.record_thread_comments,
             admin_url,
+            language: config.language,
         })
     }
 
@@ -130,6 +134,7 @@ impl Settings {
             alert_events: HashSet::new(),
             record_thread_comments: false,
             admin_url: None,
+            language: ChatLanguage::En,
         }
     }
 

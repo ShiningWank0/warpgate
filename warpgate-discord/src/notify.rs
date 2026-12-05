@@ -13,15 +13,18 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::{debug, warn};
 use uuid::Uuid;
+use warpgate_common::ChatLanguage;
 use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
+use warpgate_common::chat_text::fill;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
     AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Target, Ticket,
     TicketRequest, User,
 };
 
-use crate::interactions::{chat_request, refusal_text};
+use crate::interactions::chat_request;
+use crate::lang::{self, Msg};
 use crate::text::{inline, message};
 use crate::{Bot, Settings, http};
 
@@ -281,6 +284,7 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
 
 async fn names(
     bot: &Bot,
+    l: ChatLanguage,
     request: &TicketRequest::Model,
 ) -> Result<(String, bool, String), sea_orm::DbErr> {
     let user = User::Entity::find_by_id(request.user_id)
@@ -290,21 +294,26 @@ async fn names(
         .one(&bot.db)
         .await?;
     Ok((
-        user.as_ref()
-            .map_or_else(|| "deleted user".into(), |u| inline(&u.username, 100)),
+        user.as_ref().map_or_else(
+            || Msg::DeletedUser.text(l).into(),
+            |u| inline(&u.username, 100),
+        ),
         user.is_some_and(|u| u.is_agent),
-        target.map_or_else(|| "deleted target".into(), |t| inline(&t.name, 100)),
+        target.map_or_else(
+            || Msg::DeletedTarget.text(l).into(),
+            |t| inline(&t.name, 100),
+        ),
     ))
 }
 
-fn duration_text(request: &TicketRequest::Model) -> String {
+fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
     if request.permanent {
-        return "permanent".into();
+        return Msg::Permanent.text(l).into();
     }
     match request.requested_duration_seconds {
-        Some(s) if s % 60 == 0 => format!("{} min", s / 60),
-        Some(s) => format!("{s} s"),
-        None => "not limited".into(),
+        Some(s) if s % 60 == 0 => fill(Msg::Minutes.text(l), &[("n", &(s / 60).to_string())]),
+        Some(s) => fill(Msg::Seconds.text(l), &[("n", &s.to_string())]),
+        None => Msg::NotLimited.text(l).into(),
     }
 }
 
@@ -319,6 +328,8 @@ pub(crate) async fn compose(
     let Ok(id) = Uuid::parse_str(ref_id) else {
         return Ok(None);
     };
+    // The language in force now, also for a message posted after a reload
+    let l = s.language;
     match kind {
         KIND_REQUEST | KIND_DECISION | KIND_EXPIRED => {
             let Some(channel_id) = s.approvals_channel.clone() else {
@@ -327,36 +338,41 @@ pub(crate) async fn compose(
             let Some(request) = TicketRequest::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let (user, is_agent, target) = names(bot, &request).await?;
+            let (user, is_agent, target) = names(bot, l, &request).await?;
             let who = if is_agent {
-                format!("{user} (agent)")
+                fill(Msg::Agent.text(l), &[("user", &user)])
             } else {
                 user
             };
+            let id = request.id.to_string();
+            let duration = duration_text(l, &request);
             let mut lines = vec![];
             let mut components = None;
             let mut thread_name = None;
             match kind {
                 KIND_REQUEST => {
-                    lines.push(format!("**Access request** from {who}"));
-                    lines.push(format!("Target: {target}"));
-                    lines.push(format!("Duration: {}", duration_text(&request)));
-                    lines.push(format!("Reason: {}", inline(&request.description, 300)));
-                    lines.push(format!("Request: `{}`", request.id));
+                    lines.push(fill(Msg::RequestTitle.text(l), &[("who", &who)]));
+                    lines.push(fill(Msg::TargetLine.text(l), &[("target", &target)]));
+                    lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
+                    lines.push(fill(
+                        Msg::ReasonLine.text(l),
+                        &[("reason", &inline(&request.description, 300))],
+                    ));
+                    lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
                     match check_chat_request(chat_request(bot, Some(s), &request).await?) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,
                                 "components": [
-                                    {"type": 2, "style": 3, "label": "Approve", "custom_id": format!("wg:approve:{}", request.id)},
-                                    {"type": 2, "style": 4, "label": "Deny", "custom_id": format!("wg:deny:{}", request.id)},
+                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": format!("wg:approve:{}", request.id)},
+                                    {"type": 2, "style": 4, "label": Msg::DenyButton.text(l), "custom_id": format!("wg:deny:{}", request.id)},
                                 ]
                             }]));
                         }
                         Err(refusal) => {
-                            lines.push(format!(
-                                "Decide in the Warpgate admin interface ({}).",
-                                refusal_text(refusal)
+                            lines.push(fill(
+                                Msg::DecideInAdmin.text(l),
+                                &[("refusal", lang::refusal(refusal).text(l))],
                             ));
                         }
                     }
@@ -364,35 +380,44 @@ pub(crate) async fn compose(
                         lines.push(l);
                     }
                     if s.record_thread_comments {
-                        thread_name = Some(format!("request {}", request.id));
+                        thread_name = Some(fill(Msg::RequestThread.text(l), &[("id", &id)]));
                     }
                 }
                 KIND_DECISION => {
-                    let verdict = match request.status {
-                        TicketRequestStatus::Approved => "approved",
-                        TicketRequestStatus::Denied => "denied",
+                    let title = match request.status {
+                        TicketRequestStatus::Approved => Msg::ApprovedTitle,
+                        TicketRequestStatus::Denied => Msg::DeniedTitle,
                         TicketRequestStatus::Pending => return Ok(None),
                     };
                     let by = match request.resolved_by_user_id {
                         Some(uid) => User::Entity::find_by_id(uid)
                             .one(&bot.db)
                             .await?
-                            .map_or_else(|| "a deleted user".into(), |u| inline(&u.username, 100)),
-                        None => "automatic approval".into(),
+                            .map_or_else(
+                                || Msg::DeletedDecider.text(l).into(),
+                                |u| inline(&u.username, 100),
+                            ),
+                        None => Msg::AutomaticApproval.text(l).into(),
                     };
-                    lines.push(format!(
-                        "**Request {verdict}**: {who} → {target} ({})",
-                        duration_text(&request)
+                    lines.push(fill(
+                        title.text(l),
+                        &[("who", &who), ("target", &target), ("duration", &duration)],
                     ));
-                    lines.push(format!("Decided by {by}"));
+                    lines.push(fill(Msg::DecidedBy.text(l), &[("by", &by)]));
                     if let Some(reason) = &request.deny_reason {
-                        lines.push(format!("Reason: {}", inline(reason, 300)));
+                        lines.push(fill(
+                            Msg::ReasonLine.text(l),
+                            &[("reason", &inline(reason, 300))],
+                        ));
                     }
-                    lines.push(format!("Request: `{}`", request.id));
+                    lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
                 }
                 _ => {
-                    lines.push(format!("**Ticket expired**: {who} → {target}"));
-                    lines.push(format!("Request: `{}`", request.id));
+                    lines.push(fill(
+                        Msg::ExpiredTitle.text(l),
+                        &[("who", &who), ("target", &target)],
+                    ));
+                    lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
                 }
             }
             Ok(Some(Post {
@@ -410,9 +435,9 @@ pub(crate) async fn compose(
             };
             let event = crate::at(&entry.values, "/_type")
                 .as_str()
-                .unwrap_or("unknown");
+                .unwrap_or(Msg::UnknownEvent.text(l));
             let mut lines = vec![
-                format!("**Security alert**: {}", inline(event, 64)),
+                fill(Msg::AlertTitle.text(l), &[("event", &inline(event, 64))]),
                 inline(&entry.text, 200),
             ];
             if let Some(user) = entry
@@ -420,12 +445,18 @@ pub(crate) async fn compose(
                 .as_deref()
                 .or(crate::at(&entry.values, "/username").as_str())
             {
-                lines.push(format!("User: {}", inline(user, 100)));
+                lines.push(fill(Msg::UserLine.text(l), &[("user", &inline(user, 100))]));
             }
             if let Some(target) = crate::at(&entry.values, "/target_name").as_str() {
-                lines.push(format!("Target: {}", inline(target, 100)));
+                lines.push(fill(
+                    Msg::TargetLine.text(l),
+                    &[("target", &inline(target, 100))],
+                ));
             }
-            lines.push(format!("Log entry: `{}`", entry.id));
+            lines.push(fill(
+                Msg::LogEntryLine.text(l),
+                &[("id", &entry.id.to_string())],
+            ));
             if let Some(l) = link(s, "/log") {
                 lines.push(l);
             }
@@ -451,17 +482,28 @@ pub(crate) async fn compose(
             };
             // Title, severity and a link only: the body stays in Warpgate
             let mut lines = vec![
-                format!(
-                    "**Agent report** [{}] {}",
-                    inline(&report.severity, 16),
-                    inline(&report.title, 200)
+                fill(
+                    Msg::ReportTitle.text(l),
+                    &[
+                        ("severity", &inline(&report.severity, 16)),
+                        ("title", &inline(&report.title, 200)),
+                    ],
                 ),
-                format!("Agent: {}", inline(&report.agent_username, 100)),
+                fill(
+                    Msg::AgentLine.text(l),
+                    &[("agent", &inline(&report.agent_username, 100))],
+                ),
             ];
             if let Some(target) = &report.target_name {
-                lines.push(format!("Target: {}", inline(target, 100)));
+                lines.push(fill(
+                    Msg::TargetLine.text(l),
+                    &[("target", &inline(target, 100))],
+                ));
             }
-            lines.push(format!("Report: `{}`", report.id));
+            lines.push(fill(
+                Msg::ReportLine.text(l),
+                &[("id", &report.id.to_string())],
+            ));
             if let Some(l) = link(s, &format!("/status/agent-reports/{}", report.id)) {
                 lines.push(l);
             }
@@ -470,7 +512,7 @@ pub(crate) async fn compose(
                 body: body(&lines, None),
                 thread_name: s
                     .record_thread_comments
-                    .then(|| format!("report {}", report.id)),
+                    .then(|| fill(Msg::ReportThread.text(l), &[("id", &report.id.to_string())])),
             }))
         }
         _ => Ok(None),

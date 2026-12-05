@@ -82,17 +82,22 @@ pub fn fields(lines: &[String]) -> Value {
     })
 }
 
-/// A link into the admin interface. The URL comes from the configuration;
-/// the characters Slack gives a meaning to are escaped anyway.
-pub fn admin_link(url: &str) -> Value {
+/// A link into the admin interface. The URL comes from the configuration
+/// and the label from the message table; the characters Slack gives a
+/// meaning to are escaped anyway.
+pub fn admin_link(url: &str, label: &str) -> Value {
     let url = url
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('|', "%7C");
+    let label = label
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     json!({
         "type": "context",
-        "elements": [{"type": "mrkdwn", "text": format!("<{url}|Open in Warpgate>"), "verbatim": true}],
+        "elements": [{"type": "mrkdwn", "text": format!("<{url}|{label}>"), "verbatim": true}],
     })
 }
 
@@ -146,7 +151,10 @@ mod tests {
 
     #[test]
     fn links() {
-        let link = admin_link("https://gw.example.invalid/@warpgate/admin#/x?a=1&b=<2>|3");
+        let link = admin_link(
+            "https://gw.example.invalid/@warpgate/admin#/x?a=1&b=<2>|3",
+            "Open in Warpgate",
+        );
         let text = link["elements"][0]["text"].as_str().unwrap();
         assert_eq!(
             text,
