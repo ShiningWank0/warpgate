@@ -2,7 +2,10 @@
     export interface Field {
         key: string
         label: string
-        kind: 'bool' | 'language' | 'text' | 'list'
+        /** `post`: a kind's switch; unset, it is on when `channel` is set */
+        kind: 'bool' | 'post' | 'language' | 'text' | 'list'
+        /** For `post`: the key of the kind's channel */
+        channel?: string
     }
 
     export interface Token {
@@ -36,9 +39,29 @@
     let error: string | null = $state(null)
     let saved = $state(false)
 
+    /** Whether a kind is posted, as the server decides it */
+    function postInForce(
+        value: unknown,
+        channel: string | boolean | undefined,
+    ): boolean {
+        if (value === true || value === false) {
+            return value
+        }
+        return String(channel ?? '').trim() !== ''
+    }
+
     function fromValue(field: Field, value: unknown): string | boolean {
         if (field.kind === 'bool') {
             return value === true
+        }
+        if (field.kind === 'post') {
+            return postInForce(
+                value,
+                fromValue(
+                    { key: '', label: '', kind: 'text' },
+                    setting(field.channel ?? '')?.value,
+                ),
+            )
         }
         if (field.kind === 'list') {
             return Array.isArray(value) ? value.join('\n') : ''
@@ -47,7 +70,7 @@
     }
 
     function toValue(field: Field, input: string | boolean): unknown {
-        if (field.kind === 'bool') {
+        if (field.kind === 'bool' || field.kind === 'post') {
             return input === true
         }
         const text = String(input).trim()
@@ -118,6 +141,19 @@
     function changed(): ChatSettingsUpdate {
         const values: Record<string, unknown> = {}
         for (const field of fields) {
+            if (field.kind === 'post') {
+                // Saved only when what is shown differs from what would be
+                // in force with the channel as it is shown now
+                const after = shown[field.key] === true
+                const inForce = postInForce(
+                    setting(field.key)?.value,
+                    shown[field.channel ?? ''],
+                )
+                if (after !== inForce) {
+                    values[field.key] = after
+                }
+                continue
+            }
             const before = JSON.stringify(
                 toValue(field, fromValue(field, setting(field.key)?.value)),
             )
@@ -171,7 +207,7 @@
                     >{field.label}</label
                 >
                 <div class="col-sm-5">
-                    {#if field.kind === 'bool'}
+                    {#if field.kind === 'bool' || field.kind === 'post'}
                         <Input
                             id={field.key}
                             type="switch"

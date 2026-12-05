@@ -44,6 +44,12 @@
         },
         "enabled": false,
         "language": "en",
+        "posts": {
+          "alerts": null,
+          "periodic_checks": null,
+          "vulnerabilities": null,
+          "work_logs": null
+        },
         "record_thread_comments": false
       }
     },
@@ -143,10 +149,21 @@
       "$ref": "#/$defs/SlackConfig",
       "default": {
         "admin_url": null,
+        "alert_events": [
+          "SshChannelDenied1",
+          "AgentRequestRefused1",
+          "AgentCredentialSourceRejected1",
+          "AgentCredentialExpired1",
+          "ChatTicketDecisionRefused1"
+        ],
         "app_token": null,
         "bot_token": null,
         "channels": {
-          "approvals": null
+          "alerts": null,
+          "approvals": null,
+          "periodic_checks": null,
+          "vulnerabilities": null,
+          "work_logs": null
         },
         "chat_approval": {
           "max_duration": "1h",
@@ -154,6 +171,12 @@
         },
         "enabled": false,
         "language": "en",
+        "posts": {
+          "alerts": null,
+          "periodic_checks": null,
+          "vulnerabilities": null,
+          "work_logs": null
+        },
         "proxy": null,
         "team_id": null
       }
@@ -273,11 +296,50 @@
         }
       ]
     },
+    "ChatPosts": {
+      "description": "Which kinds of post a chat integration sends besides ticket requests\n(which are always posted while the integration is enabled). Each switch\nleft unset is on exactly when the kind's channel is set, so a\nconfiguration written before these switches existed keeps behaving the\nsame. A switch set to `true` needs the kind's channel. A kind switched on\nposts what happens from then on, never what happened while it was off.",
+      "type": "object",
+      "properties": {
+        "alerts": {
+          "description": "Security alerts: the audit events listed in `alert_events`. Each\nreports an attempt Warpgate refused, never access it allowed.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "periodic_checks": {
+          "description": "Agent reports of kind `periodic_check` (title and link, never the body).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "vulnerabilities": {
+          "description": "Agent reports of kind `vulnerability` (title and link, never the body).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "work_logs": {
+          "description": "Agent reports of kind `work_log` (title and link, never the body).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "DiscordChannels": {
       "type": "object",
       "properties": {
         "alerts": {
-          "description": "Security alerts (see `alert_events`).",
+          "description": "Security alerts: attempts Warpgate refused (see `alert_events`).",
           "type": [
             "string",
             "null"
@@ -285,7 +347,7 @@
           "default": null
         },
         "approvals": {
-          "description": "Ticket requests and their decisions.",
+          "description": "Ticket requests and their decisions. Required while the integration\nis enabled.",
           "type": [
             "string",
             "null"
@@ -354,7 +416,7 @@
           "default": null
         },
         "channels": {
-          "description": "Channel IDs (numeric) per kind of notification. A kind without a\nchannel is not posted.",
+          "description": "Channel IDs (numeric) per kind of post. `approvals` is required\nwhile the integration is enabled.",
           "$ref": "#/$defs/DiscordChannels",
           "default": {
             "alerts": null,
@@ -379,6 +441,16 @@
           "description": "Language of what the bot shows in Discord: messages, button labels\nand replies to button presses. Records and logs stay in English.",
           "$ref": "#/$defs/ChatLanguage",
           "default": "en"
+        },
+        "posts": {
+          "description": "Which kinds besides approvals are posted (see [`ChatPosts`]).",
+          "$ref": "#/$defs/ChatPosts",
+          "default": {
+            "alerts": null,
+            "periodic_checks": null,
+            "vulnerabilities": null,
+            "work_logs": null
+          }
         },
         "record_thread_comments": {
           "description": "Open a thread under each request and report message and keep what\npeople write there in Warpgate. Needs the privileged Message Content\nintent enabled for the bot in the Discord developer portal.",
@@ -702,8 +774,40 @@
     "SlackChannels": {
       "type": "object",
       "properties": {
+        "alerts": {
+          "description": "Security alerts: attempts Warpgate refused (see `alert_events`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "approvals": {
-          "description": "The one channel (ID, such as `C0123ABCD`) where ticket requests are\nposted and decided. Button presses from any other channel are refused.",
+          "description": "The one channel (ID, such as `C0123ABCD`) where ticket requests are\nposted and decided. Button presses from any other channel are refused.\nRequired while the integration is enabled.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "periodic_checks": {
+          "description": "Agent reports of kind `periodic_check`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "vulnerabilities": {
+          "description": "Agent reports of kind `vulnerability`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "work_logs": {
+          "description": "Agent reports of kind `work_log`.",
           "type": [
             "string",
             "null"
@@ -714,7 +818,7 @@
       "additionalProperties": false
     },
     "SlackConfig": {
-      "description": "The Slack integration: a Slack app inside Warpgate that connects out to\nSlack over Socket Mode to post ticket requests to one channel and receive\nApprove/Deny button presses. Warpgate opens no inbound endpoint for Slack.\nOff by default.\n\nThe tokens never go in this file: they come from the\n`WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`\n(`xapp-`) environment variables, or from `secret://` references to a\nconfigured secret backend in `bot_token` and `app_token`.",
+      "description": "The Slack integration: a Slack app inside Warpgate that connects out to\nSlack over Socket Mode to post ticket requests to one channel and receive\nApprove/Deny button presses there. It can also post security alerts and\nagent report notices to channels of their own; those posts are output\nonly. Warpgate opens no inbound endpoint for Slack. Off by default.\n\nThe tokens never go in this file: they come from the\n`WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`\n(`xapp-`) environment variables, or from `secret://` references to a\nconfigured secret backend in `bot_token` and `app_token`.",
       "type": "object",
       "properties": {
         "admin_url": {
@@ -724,6 +828,20 @@
             "null"
           ],
           "default": null
+        },
+        "alert_events": {
+          "description": "Audit event types posted to the alerts channel.",
+          "type": "array",
+          "default": [
+            "SshChannelDenied1",
+            "AgentRequestRefused1",
+            "AgentCredentialSourceRejected1",
+            "AgentCredentialExpired1",
+            "ChatTicketDecisionRefused1"
+          ],
+          "items": {
+            "type": "string"
+          }
         },
         "app_token": {
           "description": "A `secret://backend/mount/path#field` reference to the app-level token\n(`xapp-`). Without it the token is read from `WARPGATE_SLACK_APP_TOKEN`.",
@@ -744,7 +862,11 @@
         "channels": {
           "$ref": "#/$defs/SlackChannels",
           "default": {
-            "approvals": null
+            "alerts": null,
+            "approvals": null,
+            "periodic_checks": null,
+            "vulnerabilities": null,
+            "work_logs": null
           }
         },
         "chat_approval": {
@@ -762,6 +884,16 @@
           "description": "Language of what the app shows in Slack: messages, button labels\nand replies to button presses. Records and logs stay in English.",
           "$ref": "#/$defs/ChatLanguage",
           "default": "en"
+        },
+        "posts": {
+          "description": "Which kinds besides approvals are posted (see [`ChatPosts`]).",
+          "$ref": "#/$defs/ChatPosts",
+          "default": {
+            "alerts": null,
+            "periodic_checks": null,
+            "vulnerabilities": null,
+            "work_logs": null
+          }
         },
         "proxy": {
           "description": "An HTTP proxy, such as `http://127.0.0.1:3128`, through which every\nconnection to Slack (Web API and Socket Mode) is opened with CONNECT.\nWhen set there is no direct connection, also not when the proxy fails.\nWhen unset Warpgate connects directly; proxy environment variables are\nnever used. Read at start only.",
