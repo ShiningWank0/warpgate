@@ -202,6 +202,30 @@ pub async fn load_client_keys(
     Ok(keys)
 }
 
+/// Fork: exactly the stored key `id`, with no fallback to the default keys.
+/// For a test of one key, where a fallback would report another key's success.
+pub async fn load_one_client_key(
+    db: &DatabaseConnection,
+    id: SshClientKeyId,
+    secret_backend: &dyn SecretResolver,
+) -> Result<PrivateKey, WarpgateError> {
+    let model = SshClientKey::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+            WarpgateError::InconsistentState("the SSH client key does not exist".into())
+        })?;
+    match &model.secret_key {
+        MaybeSecretRef::Reference(reference) => {
+            load_and_sync_referenced_client_key(db, &model, reference, secret_backend).await
+        }
+        stored => {
+            let pem = stored.resolve(secret_backend).await?;
+            Ok(decode_secret_key(pem.expose_secret(), None)?)
+        }
+    }
+}
+
 /// Resolves a reference row's key, and syncs the stored public key with what the
 /// backend currently holds so the admin UI and `client-keys` show the key targets
 /// actually see after a rotation in the backend.

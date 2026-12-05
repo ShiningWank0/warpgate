@@ -1221,6 +1221,32 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={201},
     ),
     AdminApiTestCase(
+        id="create_target_ssh_replacement_key",
+        permission="targets_edit",
+        also_requires=("config_edit",),
+        call=lambda api, r: api.create_target_ssh_replacement_key_with_http_info(
+            str(uuid4())
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="switch_target_ssh_own_key",
+        permission="targets_edit",
+        also_requires=("config_edit",),
+        call=lambda api, r: api.switch_target_ssh_own_key_with_http_info(
+            str(uuid4()), sdk.SwitchTargetSSHKeyRequest(key_id=str(uuid4()))
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="test_ssh_client_key",
+        permission="targets_edit",
+        call=lambda api, r: api.test_ssh_client_key_with_http_info(
+            sdk.TestSSHClientKeyRequest(target_id=str(uuid4()), key_id=str(uuid4()))
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),

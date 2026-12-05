@@ -328,6 +328,20 @@
     </div>
 
     {#if options.auth.kind === 'PublicKey'}
+        <FormGroup floating label="Public key location (a note)">
+            <input
+                class="form-control"
+                maxlength="512"
+                placeholder="~/.ssh/authorized_keys"
+                data-testid="key-location-input"
+                bind:value={options.auth.keyLocation}
+            >
+        </FormGroup>
+        <OnboardingHint>
+            Where the public key is registered on the target, for example the
+            path of its authorized_keys file. It is shown when the key is
+            replaced. Warpgate never reads or changes that place.
+        </OnboardingHint>
         {#if createKeyError}
             <Alert color="danger">{createKeyError}</Alert>
         {/if}
