@@ -10524,6 +10524,7 @@ dependencies = [
  "warpgate-protocol-rdp",
  "warpgate-protocol-ssh",
  "warpgate-protocol-vnc",
+ "warpgate-slack",
  "warpgate-tls",
  "yaml_serde",
 ]
@@ -11259,6 +11260,31 @@ dependencies = [
  "tracing",
  "vaultrs",
  "warpgate-common",
+]
+
+[[package]]
+name = "warpgate-slack"
+version = "0.31.1"
+dependencies = [
+ "futures",
+ "rcgen",
+ "reqwest 0.13.5",
+ "rustls",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "url",
+ "uuid",
+ "warpgate-common",
+ "warpgate-core",
+ "warpgate-db-entities",
+ "warpgate-db-migrations",
 ]
 
 [[package]]

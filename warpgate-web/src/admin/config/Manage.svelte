@@ -43,6 +43,9 @@
         '/discord': wrap({
             asyncComponent: () => import('./discord/DiscordLinks.svelte'),
         }),
+        '/slack': wrap({
+            asyncComponent: () => import('./slack/SlackLinks.svelte'),
+        }),
         '/agents': wrap({
             asyncComponent: () => import('./agents/Agents.svelte'),
         }),
@@ -99,6 +102,10 @@
         {
             title: 'Discord',
             href: '/manage/discord',
+        },
+        {
+            title: 'Slack',
+            href: '/manage/slack',
         },
         {
             title: 'Access roles',

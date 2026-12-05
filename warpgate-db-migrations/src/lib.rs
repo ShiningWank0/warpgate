@@ -127,6 +127,9 @@ mod mfork00007_ticket_default_duration;
 // already migrated.
 mod m00104_ticket_origin;
 mod m00105_sso_credential_subject;
+// Fork migrations added after the upstream ones above. A database migrated
+// by the fork at v0.31.1 already has m00104/m00105, so these come after them.
+mod mfork00008_slack;
 
 pub(crate) mod helpers;
 
@@ -252,6 +255,8 @@ impl MigratorTrait for Migrator {
             // Upstream migrations merged after the fork's (see above)
             Box::new(m00104_ticket_origin::Migration),
             Box::new(m00105_sso_credential_subject::Migration),
+            // Fork migrations after the upstream ones (see above)
+            Box::new(mfork00008_slack::Migration),
         ]
     }
 }
@@ -492,17 +497,69 @@ mod tests {
         );
     }
 
+    /// Fork migrations added after the fork merged upstream v0.31.1
+    const FORK_AFTER_V0311: [&str; 1] = ["mfork00008_slack"];
+
     /// The migration list the fork shipped before it merged upstream v0.31.1:
-    /// every `mfork*` migration applied, upstream's m00104/m00105 not yet
+    /// `mfork00001`-`mfork00007` applied, upstream's m00104/m00105 not yet
     struct ForkBeforeV0311;
 
     impl MigratorTrait for ForkBeforeV0311 {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|m| !UPSTREAM_V0311.contains(&m.name()))
+                .filter(|m| {
+                    !UPSTREAM_V0311.contains(&m.name()) && !FORK_AFTER_V0311.contains(&m.name())
+                })
                 .collect()
         }
+    }
+
+    /// The migration list of the fork's v0.31.1 release: everything up to
+    /// upstream's m00105
+    struct ForkV0311;
+
+    impl MigratorTrait for ForkV0311 {
+        fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+            Migrator::migrations()
+                .into_iter()
+                .filter(|m| !FORK_AFTER_V0311.contains(&m.name()))
+                .collect()
+        }
+    }
+
+    /// A database migrated by the fork's v0.31.1 release takes exactly the
+    /// fork migrations added since, and ends with every migration applied.
+    #[tokio::test]
+    async fn fork_v0311_database_takes_the_later_fork_migrations() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("fork.sqlite3"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+
+        let tx = db.begin().await.unwrap();
+        ForkV0311::up(&tx, None).await.unwrap();
+        tx.commit().await.unwrap();
+        let pending: Vec<String> = Migrator::get_pending_migrations(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.name().to_owned())
+            .collect();
+        assert_eq!(pending, FORK_AFTER_V0311.map(String::from).to_vec());
+
+        migrate_database(&db).await.unwrap();
+        assert_eq!(
+            Migrator::get_applied_migrations(&db).await.unwrap().len(),
+            Migrator::migrations().len()
+        );
     }
 
     /// A database migrated by the fork before v0.31.1 picks up exactly
@@ -530,7 +587,12 @@ mod tests {
             .iter()
             .map(|m| m.name().to_owned())
             .collect();
-        assert_eq!(pending, UPSTREAM_V0311.map(String::from).to_vec());
+        let expected: Vec<String> = UPSTREAM_V0311
+            .iter()
+            .chain(FORK_AFTER_V0311.iter())
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(pending, expected);
 
         migrate_database(&db).await.unwrap();
         assert!(
