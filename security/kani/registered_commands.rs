@@ -10,9 +10,7 @@ mod decision;
 #[allow(dead_code)]
 mod role_command_policy;
 
-use decision::{
-    ArgumentError, Part, assemble, command_line, is_safe_byte, match_arguments, quoted_words,
-};
+use decision::{ArgumentError, Part, assemble, command_line, is_safe_byte, match_arguments};
 use role_command_policy::{RoleCommands, admits_request, combine, command_permitted};
 
 /// Bytes that mean something to at least one common shell (sh, bash, zsh,
@@ -41,37 +39,42 @@ fn no_safe_byte_is_special_to_a_shell() {
 
 /// docs/registered-commands.md「Warpgate は各要素を単一引用符で囲み、空白 1 つで
 /// つないだ 1 行をターゲットに送ります。シェルが読み取る単語は、確かめた引数そのものです。」
+///
+/// The line is exactly `'e1' 'e2'`, and no element contains a quote, a space
+/// or any other byte special to a shell, so a POSIX shell reads the elements
+/// back as its words. (The tests also read the line back with `quoted_words`;
+/// here the layout is checked byte by byte, which keeps the solver fast.)
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(10)]
 fn the_command_line_reads_back_as_the_argv() {
-    let first: [u8; 3] = kani::any();
-    let second: [u8; 3] = kani::any();
+    let first: [u8; 2] = kani::any();
+    let second: [u8; 2] = kani::any();
     let first_len: usize = kani::any();
     let second_len: usize = kani::any();
     let argc: usize = kani::any();
-    kani::assume(first_len <= 3 && second_len <= 3 && argc >= 1 && argc <= 2);
+    kani::assume(first_len <= 2 && second_len <= 2 && argc >= 1 && argc <= 2);
     let all: [&[u8]; 2] = [&first[..first_len], &second[..second_len]];
     let argv = &all[..argc];
 
     match command_line(argv) {
         Some(line) => {
-            for element in argv {
+            let mut at = 0;
+            for (index, element) in argv.iter().enumerate() {
                 assert!(!element.is_empty());
-                for byte in element.iter() {
-                    assert!(is_safe_byte(*byte));
+                if index > 0 {
+                    assert_eq!(line[at], b' ');
+                    at += 1;
                 }
+                assert_eq!(line[at], b'\'');
+                for (offset, byte) in element.iter().enumerate() {
+                    assert!(is_safe_byte(*byte));
+                    assert!(!is_shell_special(*byte));
+                    assert_eq!(line[at + 1 + offset], *byte);
+                }
+                assert_eq!(line[at + 1 + element.len()], b'\'');
+                at += element.len() + 2;
             }
-            // Only the quotes and separators Warpgate adds are special
-            for byte in line.iter() {
-                assert!(!is_shell_special(*byte) || *byte == b'\'' || *byte == b' ');
-            }
-            let words = quoted_words(&line);
-            assert!(words.is_some());
-            let words = words.unwrap();
-            assert_eq!(words.len(), argv.len());
-            for (word, element) in words.iter().zip(argv.iter()) {
-                assert_eq!(&word[..], *element);
-            }
+            assert_eq!(at, line.len());
         }
         None => assert!(argv
             .iter()

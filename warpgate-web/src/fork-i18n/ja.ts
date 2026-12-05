@@ -1893,7 +1893,8 @@ const ja: Record<string, string> = {
     'No commands registered': '登録されたコマンドはありません',
     'New command': '新しいコマンド',
     Add: '追加',
-    "Any command on this role's targets": 'このロールのターゲットで任意のコマンド',
+    "Any command on this role's targets":
+        'このロールのターゲットで任意のコマンド',
     'No commands registered. Without any, this role allows nothing on its targets.':
         '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
     'Do not mask secrets in output': '出力の秘密情報をマスクしない',
