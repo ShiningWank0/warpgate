@@ -264,6 +264,18 @@
                         30m, 8h, 1d, 2h30m.
                     </HelpText>
 
+                    <DurationInput
+                        label="Default ticket duration (blank = none)"
+                        seconds={parameters.ticketDefaultDurationSeconds}
+                        onChange={v => {
+                            parameters.ticketDefaultDurationSeconds = v
+                        }}
+                    />
+                    <HelpText>
+                        Prefilled in the request form. Capped by the max
+                        duration.
+                    </HelpText>
+
                     <FormGroup
                         floating
                         label="Max uses per ticket (blank = unlimited)"

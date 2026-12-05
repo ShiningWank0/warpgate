@@ -147,18 +147,21 @@ pub async fn create_ticket_request(
     let max_duration = target
         .ticket_max_duration_seconds
         .or(policy.ticket_max_duration_seconds);
-    let effective_duration =
-        requested_duration(params.duration_seconds, params.permanent, max_duration).map_err(
-            |error| {
-                CreateTicketRequestError::InvalidInput(match error {
-                    DurationError::NotPositive => "Duration must be a positive number".into(),
-                    DurationError::BelowMinimum => "Minimum ticket duration is 60 seconds".into(),
-                    DurationError::AboveMaximum { max } => {
-                        format!("Requested duration exceeds maximum of {max} seconds")
-                    }
-                })
-            },
-        )?;
+    let effective_duration = requested_duration(
+        params.duration_seconds,
+        params.permanent,
+        policy.ticket_default_duration_seconds,
+        max_duration,
+    )
+    .map_err(|error| {
+        CreateTicketRequestError::InvalidInput(match error {
+            DurationError::NotPositive => "Duration must be a positive number".into(),
+            DurationError::BelowMinimum => "Minimum ticket duration is 60 seconds".into(),
+            DurationError::AboveMaximum { max } => {
+                format!("Requested duration exceeds maximum of {max} seconds")
+            }
+        })
+    })?;
 
     // Refused here rather than when the ticket is minted: a lifetime past the
     // last representable time cannot be issued as asked
