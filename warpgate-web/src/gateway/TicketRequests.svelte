@@ -273,31 +273,29 @@
                     </FormGroup>
 
                     <FormGroup floating label="Duration">
-                            <input
-                                type="text"
-                                bind:value={durationText}
-                                class="form-control"
-                                class:is-invalid={!!durationError}
-                                placeholder="e.g. 8h, 30m, 1d"
-                                oninput={() => (durationTouched = true)}
-                            >
-                            {#if durationError}
-                                <div class="invalid-feedback">
-                                    {durationError}
-                                </div>
-                            {:else if maxDurationSeconds}
-                                <small class="form-text text-muted">
-                                    Maximum:
-                                    {formatDurationAsHumantime(
-                                        maxDurationSeconds,
-                                    )}
-                                </small>
-                            {:else}
-                                <small class="form-text text-muted">
-                                    Examples: 30m, 8h, 1d, 2h30m
-                                </small>
-                            {/if}
-                        </FormGroup>
+                        <input
+                            type="text"
+                            bind:value={durationText}
+                            class="form-control"
+                            class:is-invalid={!!durationError}
+                            placeholder="e.g. 8h, 30m, 1d"
+                            oninput={() => (durationTouched = true)}
+                        >
+                        {#if durationError}
+                            <div class="invalid-feedback">
+                                {durationError}
+                            </div>
+                        {:else if maxDurationSeconds}
+                            <small class="form-text text-muted">
+                                Maximum:
+                                {formatDurationAsHumantime(maxDurationSeconds)}
+                            </small>
+                        {:else}
+                            <small class="form-text text-muted">
+                                Examples: 30m, 8h, 1d, 2h30m
+                            </small>
+                        {/if}
+                    </FormGroup>
                 </form>
             {:else if requestableRoles}
                 <EmptyState
@@ -356,8 +354,7 @@
                                     TicketRequestStatus.Approved &&
                                     request.grantExpiresAt}
                                     {@const ended =
-                                        request.grantExpiresAt.getTime() <=
-                                        now}
+                                        request.grantExpiresAt.getTime() <= now}
                                     · {ended ? 'Ended' : 'Ends'}
                                     {#key ended}
                                         <RelativeDate

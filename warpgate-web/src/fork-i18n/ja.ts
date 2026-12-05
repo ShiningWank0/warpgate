@@ -565,7 +565,8 @@ const ja: Record<string, string> = {
     'Roles that can be requested': '申請できるロール',
     'Saved per role, apart from this form. Changing it needs the permission to assign roles.':
         'ロールごとに、このフォームとは別に保存されます。変更にはロールを割り当てる権限が必要です。',
-    'Max duration (blank = global maximum)': '最大期間（空欄 = 全体の最大期間）',
+    'Max duration (blank = global maximum)':
+        '最大期間（空欄 = 全体の最大期間）',
     'Who may request it': '申請できる人',
     Anyone: '誰でも',
     'Holders of {0}': '{0} の保持者',
@@ -1360,8 +1361,7 @@ const ja: Record<string, string> = {
         '無期限の申請は承認できなくなりました。却下してください。申請者は期間を指定して申請できます。',
     'The role is removed again when the time is up.':
         '期間が過ぎるとロールは外されます。',
-    'Deny the request from {0} for {1}?':
-        '{0} の {1} の申請を却下しますか？',
+    'Deny the request from {0} for {1}?': '{0} の {1} の申請を却下しますか？',
     Review: '審査',
     to: '→',
     'Reason (optional)': '理由（任意）',

@@ -421,24 +421,26 @@
             {/if}
             <p>
                 {#if approvalRequest.requestedDurationSeconds}
-                    Grant {subject(approvalRequest)} to {approvalRequest.username ??
-                        approvalRequest.userId} for {formatDurationAsHumantime(
+                    Grant {subject(approvalRequest)} to
+                    {approvalRequest.username ?? approvalRequest.userId}
+                    for
+                    {formatDurationAsHumantime(
                         approvalRequest.requestedDurationSeconds,
                     )}?
                 {:else}
-                    Grant {subject(approvalRequest)} to {approvalRequest.username ??
-                        approvalRequest.userId}?
+                    Grant {subject(approvalRequest)} to
+                    {approvalRequest.username ?? approvalRequest.userId}?
                 {/if}
             </p>
             {#if !approvalRequest.roleId}
                 <p class="mb-0 text-muted">
-                    Requests for a target can no longer be approved. Deny
-                    it; the requester can ask for a role instead.
+                    Requests for a target can no longer be approved. Deny it;
+                    the requester can ask for a role instead.
                 </p>
             {:else if approvalRequest.permanent}
                 <p class="mb-0 text-muted">
-                    Permanent requests can no longer be approved. Deny it;
-                    the requester can ask for a limited time instead.
+                    Permanent requests can no longer be approved. Deny it; the
+                    requester can ask for a limited time instead.
                 </p>
             {:else}
                 <p class="mb-0 text-muted">
@@ -471,8 +473,9 @@
         {/if}
         {#if denyModalRequest}
             <p>
-                Deny the request from {denyModalRequest.username ??
-                    denyModalRequest.userId} for {subject(denyModalRequest)}?
+                Deny the request from
+                {denyModalRequest.username ?? denyModalRequest.userId}
+                for {subject(denyModalRequest)}?
             </p>
             <FormGroup floating label="Reason (optional)">
                 <input

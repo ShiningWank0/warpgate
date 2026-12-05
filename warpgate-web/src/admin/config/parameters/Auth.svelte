@@ -202,8 +202,8 @@
             </label>
             <InfoBox class="mt-3 mb-3">
                 A request asks for a role the requester does not hold, for a
-                limited time. Approving it grants the role until the time is
-                up; sessions that need it then end.
+                limited time. Approving it grants the role until the time is up;
+                sessions that need it then end.
             </InfoBox>
 
             {#if parameters.ticketSelfServiceEnabled}
@@ -229,8 +229,8 @@
                         }}
                     />
                     <HelpText>
-                        Applies to every role, with the role's own maximum.
-                        With neither, a request must name its duration.
+                        Applies to every role, with the role's own maximum. With
+                        neither, a request must name its duration.
                     </HelpText>
 
                     <DurationInput
@@ -248,8 +248,8 @@
 
                 <Subsection title="Roles that can be requested">
                     <HelpText>
-                        Saved per role, apart from this form. Changing it
-                        needs the permission to assign roles.
+                        Saved per role, apart from this form. Changing it needs
+                        the permission to assign roles.
                     </HelpText>
                     <RequestableRoles />
                 </Subsection>
