@@ -147,6 +147,43 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="get_discord_settings",
+        permission="config_edit",
+        call=lambda api, r: api.get_discord_settings_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_discord_settings",
+        permission="config_edit",
+        call=lambda api, r: api.update_discord_settings_with_http_info(
+            sdk.ChatSettingsUpdate()
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_discord_settings_decisions",
+        permission="config_edit",
+        also_requires=("admin_roles_manage",),
+        call=lambda api, r: api.update_discord_settings_with_http_info(
+            sdk.ChatSettingsUpdate(reset=["chat_approval.targets"])
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_slack_settings",
+        permission="config_edit",
+        call=lambda api, r: api.get_slack_settings_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_slack_settings",
+        permission="config_edit",
+        call=lambda api, r: api.update_slack_settings_with_http_info(
+            sdk.ChatSettingsUpdate()
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_discord_comments",
         permission="sessions_view",
         call=lambda api, r: api.get_discord_comments_with_http_info(

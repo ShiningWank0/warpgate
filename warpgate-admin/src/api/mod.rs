@@ -6,6 +6,7 @@ mod agent_reports;
 mod agents;
 mod appearance_marks;
 mod certificate_credentials;
+mod chat_settings;
 pub mod cluster_notifications;
 pub mod cluster_proxy;
 mod discord;
@@ -103,7 +104,13 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::ListApi,
             certificate_credentials::DetailApi,
         ),
-        (secret_backends::Api, gitops::Api, discord::Api, slack::Api),
+        (
+            secret_backends::Api,
+            gitops::Api,
+            discord::Api,
+            slack::Api,
+            chat_settings::Api,
+        ),
         (appearance_marks::Api, fork_target_keys::Api),
     )
 }

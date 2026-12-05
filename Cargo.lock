@@ -10566,8 +10566,10 @@ dependencies = [
  "warpgate-core",
  "warpgate-db-entities",
  "warpgate-db-migrations",
+ "warpgate-discord",
  "warpgate-ldap",
  "warpgate-protocol-ssh",
+ "warpgate-slack",
  "warpgate-tls",
 ]
 
@@ -10900,6 +10902,7 @@ dependencies = [
 name = "warpgate-discord"
 version = "0.31.1"
 dependencies = [
+ "async-trait",
  "futures",
  "poem",
  "reqwest 0.13.5",
@@ -11266,6 +11269,7 @@ dependencies = [
 name = "warpgate-slack"
 version = "0.31.1"
 dependencies = [
+ "async-trait",
  "futures",
  "rcgen",
  "reqwest 0.13.5",

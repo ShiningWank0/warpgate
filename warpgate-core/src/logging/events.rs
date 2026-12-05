@@ -480,6 +480,17 @@ pub enum AuditEvent {
         username: String,
         actor_user_id: Option<UserId>,
     },
+    /// Settings of a chat integration changed in the admin interface. Names
+    /// the keys only: never a value (tokens are among the keys).
+    ChatSettingsChanged {
+        /// `discord` or `slack`
+        integration: String,
+        /// Keys saved (a token key means a new token was saved)
+        saved: Vec<String>,
+        /// Keys whose saved value was removed (back to the file or environment)
+        reset: Vec<String>,
+        actor_user_id: UserId,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1555,6 +1566,23 @@ impl AuditEvent {
                     actor_user_id = actor_user_id.map(|id| id.to_string()),
                     related_users = %format_related_ids(&related),
                     "Unlinked a Slack account from a user"
+                );
+            }
+            Self::ChatSettingsChanged {
+                integration,
+                saved,
+                reset,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "ChatSettingsChanged1",
+                    integration = %integration,
+                    saved = %saved.join(","),
+                    reset = %reset.join(","),
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    "Changed chat integration settings"
                 );
             }
         }

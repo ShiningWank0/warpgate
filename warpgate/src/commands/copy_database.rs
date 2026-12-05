@@ -63,6 +63,7 @@ macro_rules! with_every_table_in_order {
             SlackUserLink,
             SlackPost,
             SlackCursor,
+            ChatIntegrationSettings,
         ];
     };
 }

@@ -126,12 +126,16 @@ pub async fn run(bot: &Bot, net: &Net, events: mpsc::Sender<Event>) {
         let outcome = match bot.api.connections_open().await {
             Err(e) => {
                 warn!(error = %e, "Could not open a Slack Socket Mode connection");
+                bot.set_problem(Some(format!(
+                    "could not open a Socket Mode connection: {e}"
+                )));
                 Outcome::Lost
             }
             Ok(raw) => match check_socket_url(&raw) {
                 Err(why) => {
                     // The URL itself is not logged: it carries a ticket
                     error!(reason = %why, "Refused the Socket Mode URL Slack returned");
+                    bot.set_problem(Some(format!("refused the Socket Mode URL: {why}")));
                     Outcome::Lost
                 }
                 Ok(url) => connection(net, &url, &events, &mut backoff).await,

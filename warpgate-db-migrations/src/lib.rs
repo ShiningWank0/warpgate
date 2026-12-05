@@ -130,6 +130,7 @@ mod m00105_sso_credential_subject;
 // Fork migrations added after the upstream ones above. A database migrated
 // by the fork at v0.31.1 already has m00104/m00105, so these come after them.
 mod mfork00008_slack;
+mod mfork00009_chat_integration_settings;
 
 pub(crate) mod helpers;
 
@@ -257,6 +258,7 @@ impl MigratorTrait for Migrator {
             Box::new(m00105_sso_credential_subject::Migration),
             // Fork migrations after the upstream ones (see above)
             Box::new(mfork00008_slack::Migration),
+            Box::new(mfork00009_chat_integration_settings::Migration),
         ]
     }
 }
@@ -498,7 +500,8 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 1] = ["mfork00008_slack"];
+    const FORK_AFTER_V0311: [&str; 2] =
+        ["mfork00008_slack", "mfork00009_chat_integration_settings"];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:
     /// `mfork00001`-`mfork00007` applied, upstream's m00104/m00105 not yet
