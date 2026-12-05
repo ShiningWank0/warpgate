@@ -334,7 +334,9 @@
                                     {#if entry.ticket.operationGrantLabel}
                                         {entry.ticket.operationGrantLabel}
                                     {/if}
-                                    {#each entry.ticket.operationGrant.split('\n') as line, i (i)}
+                                    {#each entry.ticket.operationGrant.split(
+                                        '\n',
+                                    ) as line, i (i)}
                                         <div><code>{line}</code></div>
                                     {/each}
                                 </div>
@@ -413,11 +415,14 @@
                     {#if approvalRequest.operationGrantLabel}
                         {approvalRequest.operationGrantLabel}
                     {/if}
-                    {#each approvalRequest.operationGrant.split('\n') as line, i (i)}
+                    {#each approvalRequest.operationGrant.split(
+                        '\n',
+                    ) as line, i (i)}
                         <div><code>{line}</code></div>
                     {/each}
                     <small class="text-muted">
-                        Warpgate enforces this grant; the target itself only checks its allow-change list.
+                        Warpgate enforces this grant; the target itself only
+                        checks its allow-change list.
                     </small>
                 </div>
             {/if}
