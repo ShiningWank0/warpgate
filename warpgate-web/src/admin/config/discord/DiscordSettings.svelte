@@ -53,16 +53,6 @@
             label: 'Work logs channel ID',
             kind: 'text',
         },
-        {
-            key: 'chat_approval.targets',
-            label: 'Targets decided in Discord',
-            kind: 'list',
-        },
-        {
-            key: 'chat_approval.max_duration',
-            label: 'Longest duration decided in Discord',
-            kind: 'text',
-        },
         { key: 'alert_events', label: 'Alert events', kind: 'list' },
         {
             key: 'record_thread_comments',

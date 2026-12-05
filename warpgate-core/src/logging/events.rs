@@ -521,6 +521,15 @@ pub enum AuditEvent {
         commands: Vec<String>,
         actor_user_id: UserId,
     },
+    /// Whether and how a role can be requested was changed
+    RequestableRoleChanged {
+        role_id: RoleId,
+        role_name: String,
+        requestable: bool,
+        max_duration_seconds: Option<i64>,
+        requestable_by_role_id: Option<RoleId>,
+        actor_user_id: UserId,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1667,6 +1676,31 @@ impl AuditEvent {
                     related_users = %format_related_ids(&[*actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
                     "Role command permissions changed"
+                );
+            }
+            Self::RequestableRoleChanged {
+                role_id,
+                role_name,
+                requestable,
+                max_duration_seconds,
+                requestable_by_role_id,
+                actor_user_id,
+            } => {
+                let related_roles: Vec<RoleId> = std::iter::once(*role_id)
+                    .chain(*requestable_by_role_id)
+                    .collect();
+                info!(
+                    target: "audit",
+                    _type = "RequestableRoleChanged1",
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    requestable,
+                    max_duration_seconds = ?max_duration_seconds,
+                    requestable_by_role_id = ?requestable_by_role_id,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    related_access_roles = %format_related_ids(&related_roles),
+                    "Requestable role changed"
                 );
             }
         }

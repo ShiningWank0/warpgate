@@ -7234,6 +7234,144 @@
         ],
         "operationId": "update_role_commands"
       }
+    },
+    "/requestable-roles": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RequestableRoleView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_requestable_roles"
+      }
+    },
+    "/role/{id}/requests": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleRequestSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The settings are refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_role_request_settings"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleRequestSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleRequestSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The settings are refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_role_request_settings"
+      }
     }
   },
   "components": {
@@ -10625,6 +10763,31 @@
           }
         }
       },
+      "RequestableRoleView": {
+        "type": "object",
+        "title": "RequestableRoleView",
+        "required": [
+          "role_id",
+          "role_name"
+        ],
+        "properties": {
+          "role_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requestable_by_role_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "Role": {
         "type": "object",
         "title": "Role",
@@ -10705,6 +10868,29 @@
           },
           "is_default": {
             "type": "boolean"
+          }
+        }
+      },
+      "RoleRequestSettings": {
+        "type": "object",
+        "title": "RoleRequestSettings",
+        "required": [
+          "requestable"
+        ],
+        "properties": {
+          "requestable": {
+            "type": "boolean",
+            "description": "Users (and agents) may request the role"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest grant a request may ask for; the global maximum applies too"
+          },
+          "requestable_by_role_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Only holders of this role may request it; anyone when unset"
           }
         }
       },

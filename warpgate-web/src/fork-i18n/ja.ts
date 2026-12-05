@@ -418,8 +418,8 @@ const ja: Record<string, string> = {
     'Create agent': 'エージェントを作成',
     // admin/config/discord/DiscordLinks.svelte
     discord: 'Discord',
-    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions, and only for the targets the settings allow. People cannot link themselves.":
-        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内かつ設定で許可されたターゲットに限られます。自分自身で紐付けることはできません。',
+    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions. People cannot link themselves.":
+        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内に限られます。自分自身で紐付けることはできません。',
     'You have no permission to manage Discord links.':
         'Discord の紐付けを管理する権限がありません。',
     'Discord user ID (numeric)': 'Discord ユーザー ID（数値）',
@@ -465,9 +465,6 @@ const ja: Record<string, string> = {
     'Post periodic checks': '定期チェックを投稿',
     'Post vulnerabilities': '脆弱性を投稿',
     'Post work logs': '作業ログを投稿',
-    'Targets decided in Discord': 'Discord で承認・却下できるターゲット',
-    'Longest duration decided in Discord':
-        'Discord で承認・却下できる最長の期間',
     'Alert events': 'アラートにするイベント',
     'Record thread comments': 'スレッドの発言を記録',
     'Admin interface URL': '管理画面の URL',
@@ -478,8 +475,6 @@ const ja: Record<string, string> = {
     'You have no permission to change Slack settings.':
         'Slack の設定を変更する権限がありません。',
     'Workspace ID': 'ワークスペース ID',
-    'Targets decided in Slack': 'Slack で承認・却下できるターゲット',
-    'Longest duration decided in Slack': 'Slack で承認・却下できる最長の期間',
     Proxy: 'プロキシ',
     'App-level token': 'アプリレベルトークン',
     // admin/config/ldap/CreateLdapServer.svelte
@@ -558,29 +553,30 @@ const ja: Record<string, string> = {
     'Login banner': 'ログインバナー',
     'Optional message shown to users when they connect to a target: during SSH authentication, as a modal in the UI and proxied HTTP targets, on the RDP/VNC hold screen and as a PostgreSQL connection notice.':
         'ユーザーがターゲットに接続するときに表示する任意のメッセージです。SSH 認証中、UI およびプロキシされた HTTP ターゲットではモーダルとして、RDP/VNC では待機画面に、PostgreSQL では接続時の通知として表示されます。',
-    'Self-service tickets': 'セルフサービスチケット',
-    'Allow users to request tickets': 'ユーザーによるチケットの申請を許可',
-    'When enabled, authenticated users can request user-tied, time-limited access tickets from their profile page or via the API to a single target.':
-        '有効にすると、認証済みユーザーはプロフィールページまたは API から、単一のターゲットに対するユーザー専用の期限付きアクセスチケットを申請できます。',
-    'Auto-approve when user already has role-based access':
-        'ユーザーが既にロールによるアクセス権を持っている場合は自動承認',
+    'Role requests': 'ロールの申請',
+    'Allow users and agents to request roles':
+        'ユーザーとエージェントによるロールの申請を許可',
+    'A request asks for a role the requester does not hold, for a limited time. Approving it grants the role until the time is up; sessions that need it then end.':
+        '申請では、申請者が持っていないロールを期間を限って求めます。承認するとその期間だけロールが付与され、期間が過ぎるとそのロールを必要とするセッションは終了します。',
+    'Max request duration (blank = set per role)':
+        '申請の最大期間（空欄 = ロールごとに設定）',
+    "Applies to every role, with the role's own maximum. With neither, a request must name its duration.":
+        'すべてのロールに適用され、ロールごとの最大期間も適用されます。どちらもない場合、申請には期間の指定が必要です。',
+    'Roles that can be requested': '申請できるロール',
+    'Saved per role, apart from this form. Changing it needs the permission to assign roles.':
+        'ロールごとに、このフォームとは別に保存されます。変更にはロールを割り当てる権限が必要です。',
+    'Max duration (blank = global maximum)': '最大期間（空欄 = 全体の最大期間）',
+    'Who may request it': '申請できる人',
+    Anyone: '誰でも',
+    'Holders of {0}': '{0} の保持者',
+    'No roles': 'ロールがありません',
     'Require description on ticket requests':
         'チケット申請時に説明を必須にする',
-    'Show all targets in ticket request form':
-        'チケット申請フォームにすべてのターゲットを表示',
-    'When disabled, users only see targets they already have role-based access to.':
-        '無効にすると、ユーザーには既にロールによるアクセス権を持つターゲットのみが表示されます。',
     Limits: '制限',
-    'Default max ticket duration (blank = unlimited)':
-        'チケットのデフォルトの最大期間（空欄 = 無制限）',
-    'Global default. Can be overridden per target. Examples: 30m, 8h, 1d, 2h30m.':
-        '全体のデフォルト値です。ターゲットごとに上書きできます。例：30m, 8h, 1d, 2h30m',
     'Default ticket duration (blank = none)':
         'チケットのデフォルトの期間（空欄 = なし）',
     'Prefilled in the request form. Capped by the max duration.':
         '申請フォームの初期値です。最大期間を超える場合は最大期間になります。',
-    'Max uses per ticket (blank = unlimited)':
-        'チケットあたりの最大使用回数（空欄 = 無制限）',
     'API tokens': 'API トークン',
     'Maximum API token duration (blank = unlimited)':
         'API トークンの最大期間（空欄 = 無制限）',
@@ -862,15 +858,6 @@ const ja: Record<string, string> = {
         '接続ごとに管理者の承認を必須にする',
     'Sessions are held after authentication — including ticket connections — until an administrator approves them. HTTP and Kubernetes requests are refused with a retryable response until then.':
         '認証後のセッションは、チケットによる接続も含めて、管理者が承認するまで保留されます。それまでの間、HTTP および Kubernetes のリクエストは再試行可能な応答で拒否されます。',
-    'Disable ticket requests for this target':
-        'このターゲットへのチケット申請を無効にする',
-    'Only users who hold a role for this target can see it or request tickets':
-        'このターゲットのロールを持つユーザーのみが、このターゲットを表示したりチケットを申請したりできます',
-    'Always require admin approval': '常に管理者の承認を必須にする',
-    'Max self-service ticket duration': 'セルフサービスチケットの最大期間',
-    'Examples: 30m, 8h, 1d. Leave empty to use the global default.':
-        '例：30m, 8h, 1d。空欄にすると全体のデフォルト値を使用します。',
-    'Max uses per ticket': 'チケットあたりの最大使用回数',
     'Leave empty to use the global default.':
         '空欄にすると全体のデフォルト値を使用します。',
     Connect: '接続',

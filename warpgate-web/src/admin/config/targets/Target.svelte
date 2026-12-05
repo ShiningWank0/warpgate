@@ -26,7 +26,6 @@
     import { adminPermissions } from 'admin/lib/store'
     import AsyncButton from 'common/AsyncButton.svelte'
     import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
-    import DurationInput from 'common/DurationInput.svelte'
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
     import Loadable from 'common/Loadable.svelte'
@@ -637,111 +636,6 @@
                             </small>
                         </Section>
 
-                        {#if $serverInfo?.ticketSelfServiceEnabled}
-                            <Section
-                                id="self-service-tickets"
-                                title="Self-service tickets"
-                            >
-                                <label
-                                    for="ticketRequestsDisabled"
-                                    class="d-flex align-items-center mb-2"
-                                >
-                                    <Input
-                                        id="ticketRequestsDisabled"
-                                        class="mb-0 me-2"
-                                        type="switch"
-                                        on:change={() => {
-                                            target.ticketRequestsDisabled =
-                                                !target.ticketRequestsDisabled
-                                            update()
-                                        }}
-                                        checked={target.ticketRequestsDisabled}
-                                    />
-                                    <div>
-                                        Disable ticket requests for this target
-                                    </div>
-                                </label>
-
-                                <label
-                                    for="ticketRequestsRoleHoldersOnly"
-                                    class="d-flex align-items-center mb-2"
-                                >
-                                    <Input
-                                        id="ticketRequestsRoleHoldersOnly"
-                                        class="mb-0 me-2"
-                                        type="switch"
-                                        on:change={() => {
-                                            target.ticketRequestsRoleHoldersOnly =
-                                                !target.ticketRequestsRoleHoldersOnly
-                                            update()
-                                        }}
-                                        checked={target.ticketRequestsRoleHoldersOnly}
-                                    />
-                                    <div>
-                                        Only users who hold a role for this
-                                        target can see it or request tickets
-                                    </div>
-                                </label>
-
-                                <label
-                                    for="ticketRequireApproval"
-                                    class="d-flex align-items-center mb-2"
-                                >
-                                    <Input
-                                        id="ticketRequireApproval"
-                                        class="mb-0 me-2"
-                                        type="switch"
-                                        on:change={() => {
-                                            target.ticketRequireApproval =
-                                                !target.ticketRequireApproval
-                                            update()
-                                        }}
-                                        checked={target.ticketRequireApproval}
-                                    />
-                                    <div>Always require admin approval</div>
-                                </label>
-
-                                <DurationInput
-                                    label="Max self-service ticket duration"
-                                    seconds={target.ticketMaxDurationSeconds}
-                                    onChange={v => {
-                                        target.ticketMaxDurationSeconds = v
-                                        update()
-                                    }}
-                                    class="mb-1"
-                                />
-                                <small
-                                    class="form-text text-muted mb-3 d-block"
-                                >
-                                    Examples: 30m, 8h, 1d. Leave empty to use
-                                    the global default.
-                                </small>
-
-                                <FormGroup floating label="Max uses per ticket">
-                                    <input
-                                        type="number"
-                                        min="1"
-                                        class="form-control"
-                                        value={target.ticketMaxUses ?? ''}
-                                        onchange={e => {
-                                            const v = parseInt(
-                                                e.currentTarget.value,
-                                                10,
-                                            )
-                                            target.ticketMaxUses = Number.isNaN(
-                                                v,
-                                            )
-                                                ? undefined
-                                                : v
-                                            update()
-                                        }}
-                                    >
-                                    <small class="form-text text-muted">
-                                        Leave empty to use the global default.
-                                    </small>
-                                </FormGroup>
-                            </Section>
-                        {/if}
                     </SectionedForm>
                 </fieldset>
 
