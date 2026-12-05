@@ -90,7 +90,15 @@ impl SeverityArg {
     name = "warpgate-agent",
     version,
     about = "Request and use time-boxed access through a Warpgate gateway as an agent account",
-    after_help = "Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
+    arg_required_else_help = true,
+    after_help = "Typical flow:\n  \
+                  warpgate-agent targets\n  \
+                  warpgate-agent request <target> --duration 10m --reason \"<why>\"\n  \
+                  warpgate-agent wait <request-id>\n  \
+                  warpgate-agent activate <request-id> --secret-file <path>\n\n\
+                  In one step (request, wait, activate, run one command):\n  \
+                  warpgate-agent ssh <target> --reason \"<why>\" -- <command>\n\n\
+                  Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
                   KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
                   The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
                   never from the command line."
@@ -111,12 +119,18 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Show which agent the configured credential belongs to
+    #[command(after_help = "Example:\n  warpgate-agent whoami")]
     Whoami,
     /// List the targets this agent may request
+    #[command(after_help = "Example:\n  warpgate-agent targets --json")]
     Targets,
     /// List this agent's recent requests
+    #[command(after_help = "Example:\n  warpgate-agent requests")]
     Requests,
     /// Ask for time-boxed access to a target
+    #[command(
+        after_help = "Example:\n  warpgate-agent request <target> --duration 10m --reason \"<why>\""
+    )]
     Request {
         target: String,
         /// How long the ticket should last, e.g. 10m, 1h
@@ -127,8 +141,10 @@ enum Command {
         reason: String,
     },
     /// Show the status of a request
+    #[command(after_help = "Example:\n  warpgate-agent status <request-id>")]
     Status { request: String },
     /// Wait until a human approves or denies a request
+    #[command(after_help = "Example:\n  warpgate-agent wait <request-id> --timeout 30m")]
     Wait {
         request: String,
         /// Give up after this long
@@ -136,6 +152,7 @@ enum Command {
         timeout: Duration,
     },
     /// Turn an approved request into a ticket and store its secret in a new file
+    #[command(after_help = "Example:\n  warpgate-agent activate <request-id> --secret-file <path>")]
     Activate {
         request: String,
         /// New file (created with mode 0600) for the ticket secret. The secret
@@ -145,6 +162,11 @@ enum Command {
     },
     /// File a report with Warpgate. The body is read from a file or stdin and
     /// stays in Warpgate: chat notifications carry only the title and severity
+    #[command(after_help = "Examples:\n  \
+                            warpgate-agent report --kind work-log --severity info \
+                            --title \"<title>\" --body-file <path>\n  \
+                            <command> | warpgate-agent report --kind periodic-check \
+                            --severity low --title \"<title>\" --body-file - --target <target>")]
     Report {
         #[arg(long, value_enum)]
         kind: ReportKindArg,
@@ -167,8 +189,12 @@ enum Command {
         session: Option<String>,
     },
     /// List this agent's recent reports (without bodies)
+    #[command(after_help = "Example:\n  warpgate-agent reports")]
     Reports,
     /// Request, wait, activate, and run one command on an SSH target
+    #[command(after_help = "Examples:\n  \
+                            warpgate-agent ssh <target> --duration 10m --reason \"<why>\" -- <command>\n  \
+                            warpgate-agent ssh <target> --request <request-id> -- <command>")]
     Ssh {
         target: String,
         /// How long the ticket should last
@@ -770,6 +796,56 @@ mod tests {
     #[test]
     fn cli_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// The help `warpgate-agent <args> --help` prints
+    fn help_of(args: &[&str]) -> String {
+        let argv = ["warpgate-agent"]
+            .iter()
+            .chain(args)
+            .chain(&["--help"])
+            .copied()
+            .collect::<Vec<_>>();
+        let error = Cli::try_parse_from(argv).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+        error.render().to_string()
+    }
+
+    #[test]
+    fn the_help_shows_examples() {
+        let top = help_of(&[]);
+        for line in [
+            "warpgate-agent targets",
+            "warpgate-agent request <target> --duration 10m --reason \"<why>\"",
+            "warpgate-agent wait <request-id>",
+            "warpgate-agent activate <request-id> --secret-file <path>",
+            "warpgate-agent ssh <target> --reason \"<why>\" -- <command>",
+        ] {
+            assert!(top.contains(line), "{line:?} missing from:\n{top}");
+        }
+        for command in [
+            "whoami", "targets", "requests", "request", "status", "wait", "activate", "report",
+            "reports", "ssh",
+        ] {
+            let help = help_of(&[command]);
+            let example = format!("warpgate-agent {command}");
+            assert!(
+                help.lines()
+                    .map(str::trim)
+                    .any(|line| line == example || line.starts_with(&format!("{example} "))),
+                "no example for {command}:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_arguments_print_the_help() {
+        let error = Cli::try_parse_from(["warpgate-agent"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
+        assert!(error.render().to_string().contains("Typical flow:"));
     }
 
     const TICKET_SECRET: &str = "wgticket-0123456789abcdef-SECRET";
