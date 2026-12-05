@@ -56,7 +56,10 @@ fn the_command_line_reads_back_as_the_argv() {
     let all: [&[u8]; 2] = [&first[..first_len], &second[..second_len]];
     let argv = &all[..argc];
 
-    match command_line(argv) {
+    let result = command_line(argv);
+    kani::cover!(argc == 2 && result.is_some(), "two words");
+    kani::cover!(result.is_none() && first_len > 0, "a refused byte");
+    match result {
         Some(line) => {
             let mut at = 0;
             for (index, element) in argv.iter().enumerate() {
@@ -80,8 +83,6 @@ fn the_command_line_reads_back_as_the_argv() {
             .iter()
             .any(|element| element.is_empty() || element.iter().any(|b| !is_safe_byte(*b)))),
     }
-    kani::cover!(argc == 2 && command_line(argv).is_some(), "two words");
-    kani::cover!(command_line(argv).is_none() && first_len > 0, "a refused byte");
 }
 
 /// docs/registered-commands.md「宣言した引数はちょうど 1 回ずつ必要です。重複、不足、
