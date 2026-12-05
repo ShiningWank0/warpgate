@@ -33,6 +33,8 @@ class AdminApiTestCase:
     permission: Optional[str]
     call: Callable[[sdk.DefaultApi, Dict[str, object]], sdk.ApiResponse]
     expected_statuses: Set[int]
+    # Further permissions the operation needs; the allowed role holds them too
+    also_requires: tuple[str, ...] = ()
 
 
 @contextlib.contextmanager
@@ -1203,6 +1205,13 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="create_target_ssh_own_key",
+        permission="targets_edit",
+        also_requires=("config_edit",),
+        call=lambda api, r: api.create_target_ssh_own_key_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),
@@ -1405,7 +1414,8 @@ def test_admin_api_permission_enforcement(
     # Base-check endpoints (permission=None) admit any admin. An admin holds at least one
     # permission — a permissionless role is not a real admin — so grant a benign baseline.
     allow_payload = make_limited_admin_role_payload(
-        **({case.permission: True} if case.permission else {"sessions_view": True})
+        **({case.permission: True} if case.permission else {"sessions_view": True}),
+        **{p: True for p in case.also_requires},
     )
     allowed_role = _create_admin_role(admin_client, allow_payload)
     allowed_user = _create_user_with_role(admin_client, allowed_role.id)

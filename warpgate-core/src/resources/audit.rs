@@ -178,6 +178,16 @@ impl<M> Unaudited<M> {
         }
     }
 
+    /// The written row, to read before the write is logged
+    pub const fn row(&self) -> &M {
+        match &self.0 {
+            Write::Created(row)
+            | Write::Deleted(row)
+            | Write::Updated { after: row, .. }
+            | Write::Adopted { after: row, .. } => row,
+        }
+    }
+
     /// The written row, without a log entry. For a write that nobody made,
     /// such as a key generated at startup
     pub fn skip_audit(self) -> M {

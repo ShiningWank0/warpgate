@@ -35,7 +35,7 @@ impl OwnedEntity for Target::Entity {
     const PROVIDER: Self::Column = Target::Column::Provider;
 }
 
-fn serialize_options_for_storage(
+pub(super) fn serialize_options_for_storage(
     mut options: TargetOptions,
 ) -> Result<serde_json::Value, WarpgateError> {
     options.encrypt_all()?;

@@ -10,6 +10,10 @@
     } from 'admin/lib/api'
     import Section from 'admin/lib/Section.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import AsyncButton from 'common/AsyncButton.svelte'
+    import CopyableTextArea from 'common/CopyableTextArea.svelte'
+    import CopyButton from 'common/CopyButton.svelte'
+    import { stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import SecretRefInput, {
         loadSecretBackends,
@@ -36,6 +40,30 @@
     api.getSshOwnKeys().then(keys => {
         clientKeys = keys
     })
+
+    // Fork: a target on the shared keys can get a key of its own in one step
+    let createdKey = $state<SSHClientKey>()
+    let createKeyError = $state<string>()
+    let usesSharedKeys = $derived(
+        options.auth.kind === 'PublicKey' &&
+            !clientKeys.some(
+                k =>
+                    options.auth.kind === 'PublicKey' &&
+                    k.id === options.auth.keyId,
+            ),
+    )
+
+    async function createTargetKey() {
+        createKeyError = undefined
+        try {
+            const made = await api.createTargetSshOwnKey({ id })
+            clientKeys = await api.getSshOwnKeys()
+            createdKey = made.key
+            clientKeySelectValue = made.key.id
+        } catch (err) {
+            createKeyError = await stringifyError(err)
+        }
+    }
 
     let hasSecretBackends = $state(false)
     loadSecretBackends().then(backends => {
@@ -266,11 +294,11 @@
         {#if options.auth.kind === 'PublicKey'}
             <FormGroup floating label="Key" class="w-100 ms-3">
                 <select class="form-control" bind:value={clientKeySelectValue}>
-                    <option value="">Use default keys</option>
+                    <option value="">Shared keys</option>
                     {#each clientKeys as key (key.id)}
                         <option value={key.id}>
                             {key.label}
-                            ({key.kind}){key.isDefault ? ' — default' : ''}
+                            ({key.kind}){key.isDefault ? ' — shared' : ''}
                         </option>
                     {/each}
                 </select>
@@ -298,6 +326,39 @@
             </div>
         {/if}
     </div>
+
+    {#if options.auth.kind === 'PublicKey'}
+        {#if createKeyError}
+            <Alert color="danger">{createKeyError}</Alert>
+        {/if}
+        {#if createdKey && options.auth.keyId === createdKey.id}
+            <Alert color="success">
+                This target now has its own key. Add this public key to the
+                target's authorized_keys file.
+            </Alert>
+            <CopyableTextArea label="Public key" value={createdKey.publicKey} />
+            <CopyButton
+                class="d-inline-flex align-items-center mb-3"
+                color="secondary"
+                outline
+                text={createdKey.publicKey}
+                label="Copy public key"
+            />
+        {:else if usesSharedKeys &&
+            $adminPermissions.targetsEdit &&
+            $adminPermissions.configEdit}
+            <div class="mb-3">
+                <AsyncButton
+                    color="secondary"
+                    outline
+                    type="button"
+                    click={createTargetKey}
+                >
+                    Create a key for this target
+                </AsyncButton>
+            </div>
+        {/if}
+    {/if}
 
     {#if options.auth.kind === 'Certificate'}
         <CertificateOptions bind:auth={options.auth} />
