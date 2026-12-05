@@ -6451,6 +6451,166 @@
         ],
         "operationId": "create_target_with_ssh_own_key"
       }
+    },
+    "/ssh/test-client-key": {
+      "post": {
+        "summary": "Logs in to the target with exactly this stored key, then disconnects.\nOther keys and keyboard-interactive are not tried, and an untrusted\nhost key fails the test. Nothing about the target changes.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSSHClientKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSSHClientKeyResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "test_ssh_client_key"
+      }
+    },
+    "/targets/{id}/ssh-own-key/replacement": {
+      "post": {
+        "summary": "Generates the key that is to replace the target's key (\"<target> (new)\",\nEd25519, not offered by default). The target keeps its key until\nswitched with `switch_target_ssh_own_key`.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHClientKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_target_ssh_replacement_key"
+      }
+    },
+    "/targets/{id}/ssh-own-key/switch": {
+      "post": {
+        "summary": "Makes the target use another key, then deletes the key it used before\nunless that key is shared, still used by another target, or managed\nby a provider. The new key takes over the deleted key's label.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchTargetSSHKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchedTargetSSHKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "switch_target_ssh_own_key"
+      }
     }
   },
   "components": {
@@ -9276,6 +9436,16 @@
           "3.2"
         ]
       },
+      "PreviousKeyOutcome": {
+        "type": "string",
+        "enum": [
+          "NoneUsed",
+          "Deleted",
+          "KeptShared",
+          "KeptUsedByOtherTargets",
+          "KeptManaged"
+        ]
+      },
       "Provider": {
         "type": "object",
         "title": "Provider",
@@ -10508,6 +10678,11 @@
             "type": "string",
             "format": "uuid",
             "description": "Specific stored client key to authenticate with; `None` uses the keys\nmarked default."
+          },
+          "key_location": {
+            "type": "string",
+            "description": "Fork: where the admin registered the public key on the target, such as\na path to an `authorized_keys` file. A note for the admin only:\nWarpgate never reads or writes that place, and never passes this text\nto a command.",
+            "maxLength": 512
           }
         }
       },
@@ -10524,6 +10699,57 @@
           "secret_access_key": {
             "type": "string",
             "description": "Encrypted at rest. Blank in responses; absent or blank in an update\nkeeps the stored secret."
+          }
+        }
+      },
+      "SwitchTargetSSHKeyRequest": {
+        "type": "object",
+        "title": "SwitchTargetSSHKeyRequest",
+        "required": [
+          "key_id"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The key the target is to use from now on"
+          },
+          "previous_key_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The key the target uses now (none: the shared keys). If the target\nuses another one, someone changed it meanwhile and nothing is done."
+          }
+        }
+      },
+      "SwitchedTargetSSHKey": {
+        "type": "object",
+        "title": "SwitchedTargetSSHKey",
+        "required": [
+          "target",
+          "previous_key",
+          "still_used_by"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/Target"
+          },
+          "previous_key": {
+            "$ref": "#/components/schemas/PreviousKeyOutcome"
+          },
+          "previous_key_label": {
+            "type": "string",
+            "description": "The previous key's label, so the admin can find it on the target"
+          },
+          "previous_public_key": {
+            "type": "string",
+            "description": "The previous key's public key, to remove from the target"
+          },
+          "still_used_by": {
+            "type": "array",
+            "description": "Targets that still use the previous key",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -11356,6 +11582,41 @@
           "reference": {
             "type": "string",
             "maxLength": 1024
+          }
+        }
+      },
+      "TestSSHClientKeyRequest": {
+        "type": "object",
+        "title": "TestSSHClientKeyRequest",
+        "required": [
+          "target_id",
+          "key_id"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TestSSHClientKeyResult": {
+        "type": "object",
+        "title": "TestSSHClientKeyResult",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "description": "Whether the target accepted the key"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why not, for the admin to read"
           }
         }
       },

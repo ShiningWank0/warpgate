@@ -48,3 +48,4 @@ password
 {0}px
 foo.{0}
 Discord {0}
+~/.ssh/authorized_keys

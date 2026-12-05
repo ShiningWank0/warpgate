@@ -259,6 +259,39 @@ const ja: Record<string, string> = {
     'You have no permission to edit global parameters.':
         'グローバルパラメーターを編集する権限がありません。',
     'Default auth policy for new users': '新規ユーザーのデフォルト認証ポリシー',
+    // admin/config/ReplaceKeyFlow.svelte
+    'Replace key': '鍵を入れ替える',
+    'The target now uses the new key.':
+        'ターゲットは新しい鍵を使うようになりました。',
+    'The old key was deleted from Warpgate.':
+        '古い鍵は Warpgate から削除しました。',
+    'The old key is a shared key, so it stays in Warpgate for the other targets.':
+        '古い鍵は共通の鍵なので、ほかのターゲットのために Warpgate に残します。',
+    'The old key stays in Warpgate because other targets still use it: {0}':
+        '古い鍵はほかのターゲットがまだ使っているため、Warpgate に残します：{0}',
+    'The old key is managed by a provider, so it stays in Warpgate.':
+        '古い鍵はプロバイダーが管理しているため、Warpgate に残します。',
+    'Now remove the old public key from this target.':
+        '次に、このターゲットから古い公開鍵を削除してください。',
+    'Public key location:': '公開鍵の場所：',
+    'Old public key': '古い公開鍵',
+    'A new key was made. The target still uses the old key.':
+        '新しい鍵を作りました。ターゲットはまだ古い鍵を使っています。',
+    'Add the new public key on the target by hand, next to the old one.':
+        '新しい公開鍵を、古い公開鍵を残したまま、ターゲットに手作業で追加してください。',
+    'No public key location is recorded for this target.':
+        'このターゲットには公開鍵の場所が記録されていません。',
+    'Test the connection with the new key.': '新しい鍵で接続を試してください。',
+    'After a successful test, switch the target to the new key.':
+        '接続に成功したら、ターゲットを新しい鍵に切り替えてください。',
+    'New public key': '新しい公開鍵',
+    'The target accepted the new key.':
+        'ターゲットは新しい鍵を受け入れました。',
+    'The target did not accept the new key: {0}':
+        'ターゲットは新しい鍵を受け入れませんでした：{0}',
+    'Switch to the new key': '新しい鍵に切り替える',
+    'Cancelling deletes the new key. The target keeps its old key.':
+        'キャンセルすると新しい鍵は削除され、ターゲットは古い鍵のままです。',
     // admin/config/SSHKeys.svelte
     Generate: '生成',
     Import: 'インポート',
@@ -278,6 +311,9 @@ const ja: Record<string, string> = {
         'この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
     'No target uses this key.': 'この鍵を使用しているターゲットはありません。',
     'Delete key {0}?': '鍵 {0} を削除しますか？',
+    'The target accepted this key.': 'ターゲットはこの鍵を受け入れました。',
+    'The target did not accept this key: {0}':
+        'ターゲットはこの鍵を受け入れませんでした：{0}',
     'Private key will be loaded from the secret backend on use':
         '秘密鍵は使用時にシークレットバックエンドから読み込まれます',
     Edit: '編集',
@@ -385,7 +421,7 @@ const ja: Record<string, string> = {
     // admin/config/ldap/CreateLdapServer.svelte
     'add an LDAP server': 'LDAP サーバーを追加',
     'Discovered Base DNs:': '検出されたベース DN：',
-    'Test connection': '接続テスト',
+    'Test connection': '接続を試す',
     // admin/config/ldap/LdapConnectionFields.svelte
     Host: 'ホスト',
     Port: 'ポート',
@@ -872,6 +908,9 @@ const ja: Record<string, string> = {
         'シークレットバックエンドの SSH CA で署名された証明書',
     Key: '鍵',
     'Shared keys': '共通の鍵',
+    'Public key location (a note)': '公開鍵の場所（メモ）',
+    'Where the public key is registered on the target, for example the path of its authorized_keys file. It is shown when the key is replaced. Warpgate never reads or changes that place.':
+        'ターゲットのどこに公開鍵を登録したか（authorized_keys ファイルのパスなど）を書いておくメモです。鍵を入れ替えるときに表示されます。Warpgate がその場所を読んだり書き換えたりすることはありません。',
     '— shared': '— 共通',
     "This target now has its own key. Add this public key to the target's authorized_keys file.":
         'このターゲット専用の鍵を作成しました。この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
