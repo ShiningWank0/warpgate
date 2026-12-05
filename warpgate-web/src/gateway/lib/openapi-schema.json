@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-fork.1-57-g61f34802-modified"
+    "version": "v0.31.0-fork.2-6-gaa68049f-modified"
   },
   "servers": [
     {
@@ -2910,6 +2910,10 @@
             "type": "integer",
             "format": "int64"
           },
+          "ticket_default_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
           "ticket_max_uses": {
             "type": "integer",
             "format": "int16"
@@ -3288,6 +3292,19 @@
           "Unset",
           "Set",
           "MultipleSet"
+        ]
+      },
+      "PolicyEntryPoint": {
+        "type": "string",
+        "description": "An entry point named in a user's credential policy, spelled as the policy's\nper-protocol fields are",
+        "enum": [
+          "http",
+          "kubernetes",
+          "ssh",
+          "mysql",
+          "postgres",
+          "vnc",
+          "rdp"
         ]
       },
       "PortsInfo": {
@@ -3818,6 +3835,14 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CredentialKind"
+            }
+          },
+          "disabled": {
+            "type": "array",
+            "description": "Entry points this user may not use at all: no credential, ticket or\nAPI token lets them in there. Empty unless an administrator chose it",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PolicyEntryPoint"
             }
           }
         }

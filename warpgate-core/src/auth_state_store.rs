@@ -95,6 +95,38 @@ pub async fn vet_credential_bearer(
     Ok(check_ip_allowed(user.allowed_ip_ranges.as_ref(), remote_ip, &user.username).is_ok())
 }
 
+/// Whether `protocol` is disabled for `user` by their credential policy. A
+/// refusal is written to the audit log; `via` says how the user came
+/// ("login", "ticket", ...).
+pub fn refused_at_entry_point(
+    user: &User,
+    protocol: Protocol,
+    via: &'static str,
+    remote_ip: Option<IpAddr>,
+) -> bool {
+    let disabled = user.credential_policy.as_ref().map_or_else(
+        Default::default,
+        warpgate_common::UserRequireCredentialsPolicy::disabled_entry_points,
+    );
+    let refused = warpgate_common::auth::entry_point_gate(
+        disabled,
+        warpgate_common::auth::entry_point(protocol),
+        || false,
+        true,
+    );
+    if refused {
+        crate::logging::AuditEvent::EntryPointRefused {
+            user_id: user.id,
+            username: user.username.clone(),
+            protocol,
+            via,
+            client_ip: remote_ip,
+        }
+        .emit();
+    }
+    refused
+}
+
 /// Record a failed attempt for an unknown username so that username
 /// enumeration counts toward IP blocking, just like a wrong password would.
 ///

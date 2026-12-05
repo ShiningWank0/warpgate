@@ -513,6 +513,10 @@ const ja: Record<string, string> = {
         'チケットのデフォルトの最大期間（空欄 = 無制限）',
     'Global default. Can be overridden per target. Examples: 30m, 8h, 1d, 2h30m.':
         '全体のデフォルト値です。ターゲットごとに上書きできます。例：30m, 8h, 1d, 2h30m',
+    'Default ticket duration (blank = none)':
+        'チケットのデフォルトの期間（空欄 = なし）',
+    'Prefilled in the request form. Capped by the max duration.':
+        '申請フォームの初期値です。最大期間を超える場合は最大期間になります。',
     'Max uses per ticket (blank = unlimited)':
         'チケットあたりの最大使用回数（空欄 = 無制限）',
     'API tokens': 'API トークン',
@@ -964,6 +968,10 @@ const ja: Record<string, string> = {
         '多要素認証の強制が有効です：このポリシーに加えて、OTP またはブラウザー内での承認が必要になります',
     'Any credential': '任意の認証情報',
     'No authentication methods available': '利用できる認証方式がありません',
+    'You cannot disable HTTP for yourself: you would no longer be able to sign in to the web UI.':
+        '自分自身の HTTP は無効にできません。Web UI にログインできなくなるためです。',
+    'This user cannot sign in through this entry point. Access to targets is set by roles.':
+        'このユーザーは、この入り口からは入れません。ターゲットへのアクセスはロールで決まります。',
     'This protocol always requires a password.':
         'このプロトコルでは常にパスワードが必要です。',
     'Required by global MFA enforcement.':
@@ -1298,7 +1306,6 @@ const ja: Record<string, string> = {
     Reject: '拒否',
     'requests access to': 'がアクセスを申請：',
     Temporary: '一時的',
-    'valid for {0} ·': '有効期間 {0} ·',
     Review: '審査',
     'Review access for': '次のアクセスを審査します：',
     to: '→',

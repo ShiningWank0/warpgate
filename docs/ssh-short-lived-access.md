@@ -65,8 +65,11 @@ ticket-request permission and is audited. A pending or denied request
 cannot be activated. Configure ticket request visibility to include targets
 outside users' existing roles when such escalation requests are needed.
 
-Requesters choose temporary or permanent access. Reviewers can change the
-type before approving. Temporary approval enables self-service activation
+Requesters choose temporary or permanent access, and the duration of
+temporary access. The request form starts at the configured default ticket
+duration, capped by the maxima. A request through the API that names no
+duration gets that default, or the maximum when no default is set. Reviewers
+see the requested duration and can change the type before approving. Temporary approval enables self-service activation
 of a ticket. If a permanent request is approved as temporary, its ticket
 is capped at five minutes as well as the configured maxima.
 

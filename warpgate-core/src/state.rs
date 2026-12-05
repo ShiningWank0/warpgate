@@ -1121,4 +1121,83 @@ mod tests {
             .id();
         assert_eq!(again_id, target_session_id);
     }
+
+    /// Disabling an entry point for a user ends exactly that user's sessions
+    /// through it: the closed handle is told and its row ends; the user's
+    /// other entry points and other users' sessions stay.
+    #[tokio::test]
+    async fn closing_a_disabled_entry_point_ends_only_its_sessions() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Flag(Arc<AtomicBool>);
+        impl SessionHandle for Flag {
+            fn close(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let db = test_db().await;
+        let state = test_state(&db);
+        let alice = AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "alice".into(),
+        };
+        let bob = AuthStateUserInfo {
+            id: UserId(Uuid::new_v4()),
+            username: "bob".into(),
+        };
+        let mut sessions = vec![];
+        for (user, protocol) in [
+            (&alice, Protocol::Ssh),
+            (&alice, Protocol::Http),
+            (&bob, Protocol::Ssh),
+        ] {
+            let closed = Arc::new(AtomicBool::new(false));
+            let handle = State::register_node_local_user_session(
+                &state,
+                protocol,
+                UserSessionStateInit {
+                    remote_address: None,
+                    handle: Box::new(Flag(closed.clone())),
+                },
+            )
+            .await
+            .unwrap();
+            handle
+                .lock()
+                .await
+                .set_user_info(user.clone())
+                .await
+                .unwrap();
+            let id = handle.lock().await.user_session_id();
+            sessions.push((handle, id, closed));
+        }
+
+        assert!(
+            crate::user_sessions::open_ids_through(&db, alice.id, &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let ids = crate::user_sessions::open_ids_through(&db, alice.id, &[Protocol::Ssh])
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![sessions[0].1]);
+
+        let scope = SessionsFilter::Sessions { ids };
+        scope.revoke(&db).await.unwrap();
+        State::close_local_sessions(&state, &scope).await;
+
+        for (i, (_, id, closed)) in sessions.iter().enumerate() {
+            let ended = UserSession::Entity::find_by_id(*id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .ended
+                .is_some();
+            assert_eq!(closed.load(Ordering::SeqCst), i == 0, "session {i} closed");
+            assert_eq!(ended, i == 0, "session {i} ended");
+        }
+    }
 }

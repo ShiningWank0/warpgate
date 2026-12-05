@@ -9,7 +9,7 @@ use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::agent_policy::{AGENT_USERNAME_PREFIX, is_reserved_for_agents};
 use warpgate_common::{
-    AdminPermission, AdminRole as AdminRoleConfig, RoleId, User as UserConfig, UserId,
+    AdminPermission, AdminRole as AdminRoleConfig, Protocol, RoleId, User as UserConfig, UserId,
     UserRequireCredentialsPolicy, WarpgateError,
 };
 use warpgate_common_http::errors::{bad_request, invalid_field};
@@ -338,6 +338,19 @@ impl DetailApi {
             None => serde_json::Value::Null,
         };
 
+        // The admin UI is reached over HTTP: disabling it for oneself locks
+        // oneself out
+        if acting_user(&admin) == Some(user.id)
+            && body
+                .credential_policy
+                .as_ref()
+                .is_some_and(|policy| policy.disables(Protocol::Http))
+        {
+            return Ok(UpdateUserResponse::BadRequest(bad_request(
+                "You cannot disable HTTP for yourself: you could no longer sign in to the web UI.",
+            )));
+        }
+
         let credential_policy =
             serde_json::to_value(body.credential_policy.clone()).map_err(WarpgateError::from)?;
 
@@ -352,6 +365,18 @@ impl DetailApi {
         model.allowed_ip_ranges = Set(allowed_ip_ranges);
         let updated = model.update(db).await?;
         audit::updated(db, admin.changed_by(), &user, &updated).await;
+
+        // A disabled entry point takes effect at once: sessions that came in
+        // through it end now (for HTTP, the web sessions and their cookies)
+        let disabled: Vec<Protocol> = body.credential_policy.as_ref().map_or_else(Vec::new, |p| {
+            Protocol::all()
+                .filter(|protocol| p.disables(*protocol))
+                .collect()
+        });
+        admin
+            .services()
+            .close_user_sessions_through(user.id, &disabled)
+            .await?;
 
         warpgate_core::rate_limiting::apply_new_rate_limits(
             &admin.services().rate_limiter_registry,

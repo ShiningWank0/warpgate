@@ -19,7 +19,10 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	if !caller_is_reque
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	!matches!(status, RequestStatus::Approved)	matches!(status, RequestStatus::Denied)
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(PERMANENT_AS_TEMPORARY_SECONDS)	requested
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(if duration < max { duration } else { max })	Some(duration)
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max =>	Some(max) if false =>
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => Err(	Some(max) if false => Err(
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if duration > max => Some(max),	Some(max) if false => Some(max),
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	let duration = if duration < MIN_REQUESTED_SECONDS {	let duration = if false {
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(duration) => Ok(Some(duration)),	Some(_) => Ok(max),
 named_operations	warpgate-named-ops/src/decision.rs	Class::Change => granted,	Class::Change => granted || read_allowed,
 named_operations	warpgate-named-ops/src/decision.rs	Class::Read => read_allowed || granted,	Class::Read => true,
 named_operations	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
@@ -65,3 +68,8 @@ terminal_input	warpgate-common/src/terminal_input.rs	value.saturating_mul(10)	va
 terminal_input	warpgate-common/src/terminal_input.rs	out.push_number(value);	
 terminal_input	warpgate-common/src/terminal_input.rs	} else if len < MAX_STRING_BODY {	} else if true {
 terminal_input	warpgate-common/src/terminal_input.rs	(mode, Output::byte(byte))	(mode, Output::empty())
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 & entry.bit() != 0	        self.0 & entry.bit() == 0
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(self.0 | entry.bit())	        Self(self.0)
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true

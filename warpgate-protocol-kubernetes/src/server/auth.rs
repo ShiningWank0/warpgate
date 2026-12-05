@@ -22,7 +22,8 @@ use warpgate_core::logging::AuditEvent;
 use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_core::{
     AuthorizedIdentity, ConfigProvider, Services, TargetAuthorization, ValidatedTicket,
-    authorize_for_target, validate_ticket, vet_credential_bearer, wait_for_auth_completion,
+    authorize_for_target, refused_at_entry_point, validate_ticket, vet_credential_bearer,
+    wait_for_auth_completion,
 };
 use warpgate_db_entities::{CertificateCredential, CertificateRevocation, Parameters};
 
@@ -175,6 +176,16 @@ pub async fn authenticate_kubernetes_user(
     // bearer is vetted the same way inside `validate_ticket`.
     if let KubernetesIdentity::User { user, .. } = &identity
         && !vet_credential_bearer(&services.login_protection, user, client_ip).await?
+    {
+        return Err(unauthorized());
+    }
+    if let KubernetesIdentity::User { user, .. } = &identity
+        && refused_at_entry_point(
+            user,
+            crate::PROTOCOL_NAME,
+            "Kubernetes credential",
+            client_ip,
+        )
     {
         return Err(unauthorized());
     }

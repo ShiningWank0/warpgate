@@ -7,7 +7,7 @@ use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::helpers::logging::format_related_ids;
-use warpgate_common::{RoleId, RowId, TargetId, UserId, UserSessionId};
+use warpgate_common::{Protocol, RoleId, RowId, TargetId, UserId, UserSessionId};
 use warpgate_resources::ResourceKind;
 
 use crate::resources::audit::{ChangedBy, ResourceChange, RowKind, Subject};
@@ -388,6 +388,15 @@ pub enum AuditEvent {
         username: String,
         target: String,
         requester_is_agent: bool,
+    },
+    /// A way in through an entry point the user's credential policy disables
+    EntryPointRefused {
+        user_id: UserId,
+        username: String,
+        protocol: Protocol,
+        /// "login", "ticket", "API token" or "Kubernetes credential"
+        via: &'static str,
+        client_ip: Option<IpAddr>,
     },
     AgentRequestRefused {
         credential_id: Uuid,
@@ -1281,6 +1290,25 @@ impl AuditEvent {
                     principal_kind = if *requester_is_agent { "agent" } else { "user" },
                     related_users = %format_related_ids(&[*user_id]),
                     "Approved ticket request not activated: the requester may no longer request the target"
+                );
+            }
+            Self::EntryPointRefused {
+                user_id,
+                username,
+                protocol,
+                via,
+                client_ip,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "EntryPointRefused1",
+                    user_id = %user_id,
+                    username = %username,
+                    protocol = %protocol,
+                    via = %via,
+                    client_ip = %ip_or_unknown(client_ip.as_ref()),
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Refused: this entry point is disabled for the user"
                 );
             }
             Self::AgentRequestRefused {
