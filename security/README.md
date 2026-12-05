@@ -85,6 +85,8 @@ flowchart LR
 | エージェントの申請範囲と自動承認（人間の規則に条件を足すだけ） | `ticket_request_policy.rs` の `may_request_target`、`may_request_permanent`、`auto_approves_request`。`ticket_requests.rs` は申請のたびにこれだけを呼ぶ | Kani、Rust、SQLite、e2e |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
+| エージェントのログイン（SSH 公開鍵だけ。ほかは人と同じ規則） | `warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
+| `warpgate-agent` の ssh 設定（ホスト鍵の固定、鍵エージェントと転送なし、接続の共有） | `warpgate-agent/src/ssh.rs` の `render_config`、`prepare_control_dir` | Rust（手元の OpenSSH の `ssh -G` で読ませる）、e2e |
 | Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数（条件付き UPDATE）で行う | Kani、Rust、模擬 Discord |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
 | 申請の期間の検証（60秒以上、上限以下） | `ticket_request_policy.rs` の `requested_duration` | Kani、Rust、e2e |
