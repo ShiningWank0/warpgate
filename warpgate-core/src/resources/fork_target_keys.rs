@@ -9,13 +9,13 @@ use sea_orm::{
     TransactionSession, TransactionTrait,
 };
 use warpgate_common::helpers::rng::get_crypto_rng;
-use warpgate_common::{SSHTargetAuth, TargetId, TargetOptions, WarpgateError};
+use warpgate_common::{SSHTargetAuth, TargetDataRequest, TargetId, TargetOptions, WarpgateError};
 use warpgate_db_entities::{SshClientKey, Target, begin_write};
 
 use super::audit::Unaudited;
 use super::ssh_client_keys::{self, KeyMaterial, SshClientKeyDataRequest};
 use super::targets::serialize_options_for_storage;
-use super::{Actor, ResourceError};
+use super::{Actor, ResourceError, check_name, targets};
 
 /// A key generated for a target, and the target that now uses it
 #[derive(Debug)]
@@ -105,6 +105,24 @@ pub async fn create_for_target<C: ConnectionTrait + TransactionTrait>(
     })
 }
 
+/// Creates an SSH target together with a key of its own, named after it. The
+/// key selected in `data` is replaced by the new one.
+pub async fn create_target_with_key<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    actor: Actor,
+    mut data: TargetDataRequest,
+) -> Result<TargetKey, ResourceError> {
+    check_name(&data.name)?;
+    public_key_auth(&mut data.options)?;
+
+    let txn = begin_write(db).await?;
+    let key = generate(&txn, actor, &data.name).await?;
+    public_key_auth(&mut data.options)?.key_id = Some(key.row().id);
+    let target = targets::create(&txn, actor, &data).await?;
+    txn.commit().await?;
+    Ok(TargetKey { key, target })
+}
+
 fn public_key_auth(
     options: &mut TargetOptions,
 ) -> Result<&mut warpgate_common::SshTargetPublicKeyAuth, ResourceError> {
@@ -125,7 +143,6 @@ mod tests {
     use warpgate_common::{ProviderId, SshClientKeyId};
 
     use super::*;
-    use crate::resources::targets;
     use crate::resources::tests::{db, target};
 
     fn key_of(target: &Target::Model) -> Option<SshClientKeyId> {
@@ -249,5 +266,54 @@ mod tests {
         let result = create_for_target(&db, Actor::Admin, TargetId(uuid::Uuid::new_v4())).await;
         assert!(matches!(result, Err(ResourceError::NotFound)), "{result:?}");
         assert!(keys(&db).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_target_is_created_with_its_key_or_not_at_all() {
+        let db = db().await;
+        let made = create_target_with_key(
+            &db,
+            Actor::Admin,
+            target("db", json!({"ssh": {"host": "h"}})),
+        )
+        .await
+        .unwrap();
+        let key = made.key.skip_audit();
+        let db_target = made.target.skip_audit();
+        assert_eq!(key_of(&db_target), Some(key.id));
+        assert_eq!(key.label, "db");
+
+        // The second target's name is taken: neither it nor its key is stored
+        let result = create_target_with_key(
+            &db,
+            Actor::Admin,
+            target("db", json!({"ssh": {"host": "h"}})),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ResourceError::NameTaken)),
+            "{result:?}"
+        );
+        assert_eq!(keys(&db).await.len(), 1);
+        assert_eq!(Target::Entity::find().all(&db).await.unwrap().len(), 1);
+
+        let result = create_target_with_key(
+            &db,
+            Actor::Admin,
+            target("web", json!({"http": {"url": "http://h"}})),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ResourceError::TargetKey(_))),
+            "{result:?}"
+        );
+        let result =
+            create_target_with_key(&db, Actor::Admin, target("", json!({"ssh": {"host": "h"}})))
+                .await;
+        assert!(
+            matches!(result, Err(ResourceError::EmptyName)),
+            "{result:?}"
+        );
+        assert_eq!(keys(&db).await.len(), 1);
     }
 }

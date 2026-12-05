@@ -77,6 +77,53 @@ class Test:
         assert e.value.status == 409
         assert len(admin_client.get_ssh_own_keys()) == keys_before
 
+    def test_a_target_is_created_with_its_key(
+        self, shared_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        name = f"t-{uuid4()}"
+
+        def counts():
+            return (
+                len(admin_client.get_ssh_own_keys()),
+                len(admin_client.get_targets()),
+            )
+
+        before = counts()
+        for permissions in ({"targets_create": True}, {"config_edit": True}):
+            with _as_admin_with(url, admin_client, **permissions) as api:
+                with pytest.raises(sdk.ApiException) as e:
+                    api.create_target_with_ssh_own_key(_ssh_target_request(name))
+                assert e.value.status == 403, permissions
+        assert counts() == before
+
+        with _as_admin_with(
+            url, admin_client, targets_create=True, config_edit=True
+        ) as api:
+            made = api.create_target_with_ssh_own_key(_ssh_target_request(name))
+        assert made.target.name == name
+        assert made.key.label == name
+        assert made.key.is_default is False
+        assert made.key.public_key.startswith("ssh-ed25519 ")
+        assert _key_id(admin_client.get_target(made.target.id)) == made.key.id
+        assert counts() == (before[0] + 1, before[1] + 1)
+
+        # The name is taken: neither a second target nor a second key is kept
+        with pytest.raises(sdk.ApiException) as e:
+            admin_client.create_target_with_ssh_own_key(_ssh_target_request(name))
+        assert e.value.status == 409
+        assert counts() == (before[0] + 1, before[1] + 1)
+
+        # Only SSH targets that authenticate with Warpgate's keys get one
+        request = _ssh_target_request(f"t-{uuid4()}")
+        request.options.actual_instance.auth = sdk.SSHTargetAuth(
+            sdk.SSHTargetAuthSshTargetPasswordAuth(kind="Password", password="x")
+        )
+        with pytest.raises(sdk.ApiException) as e:
+            admin_client.create_target_with_ssh_own_key(request)
+        assert e.value.status == 400
+        assert counts() == (before[0] + 1, before[1] + 1)
+
     def test_the_target_authenticates_with_its_new_key(
         self,
         processes: ProcessManager,

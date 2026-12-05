@@ -699,6 +699,11 @@ const ja: Record<string, string> = {
     'Access a Windows remote desktop in the browser':
         'ブラウザーで Windows リモートデスクトップにアクセスします',
     // admin/config/targets/CreateTarget.svelte
+    'Key to use': '使う鍵',
+    'Generate (a new key for this target only)':
+        '自動生成（この接続先専用の鍵を新しく作る）',
+    "The target was created. Add this public key to the target's authorized_keys file.":
+        'ターゲットを作成しました。この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
     'You have no permission to manage targets.':
         'ターゲットを管理する権限がありません。',
     'Your users will see this name': 'この名前がユーザーに表示されます',

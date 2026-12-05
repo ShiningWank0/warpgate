@@ -3,7 +3,10 @@
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use warpgate_common::{AdminPermission, Target as TargetConfig, TargetId, WarpgateError};
+use warpgate_common::{
+    AdminPermission, Target as TargetConfig, TargetDataRequest, TargetId, WarpgateError,
+};
+use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::fork_target_keys::{self, TargetKey};
 use warpgate_core::resources::{Actor, ResourceError};
 
@@ -28,6 +31,17 @@ enum CreateTargetSSHKeyResponse {
     Created(Json<TargetSSHKey>),
     #[oai(status = 404)]
     NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(ApiResponse)]
+enum CreateTargetWithSSHKeyResponse {
+    #[oai(status = 201)]
+    Created(Json<TargetSSHKey>),
+    #[oai(status = 400)]
+    BadRequest(Json<String>),
     #[oai(status = 409)]
     Conflict(Json<String>),
 }
@@ -68,6 +82,41 @@ impl Api {
                 | ResourceError::OwnedBy(_)
                 | ResourceError::NameTaken),
             ) => Ok(CreateTargetSSHKeyResponse::Conflict(Json(err.to_string()))),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Creates an SSH target together with a new Ed25519 key of its own,
+    /// named after the target. If either cannot be stored, neither is. The
+    /// key selected in the request, if any, is replaced by the new one.
+    #[oai(
+        path = "/targets-with-ssh-own-key",
+        method = "post",
+        operation_id = "create_target_with_ssh_own_key"
+    )]
+    async fn api_create_target_with_ssh_own_key(
+        &self,
+        admin: AdminContext,
+        body: Json<TargetDataRequest>,
+    ) -> Result<CreateTargetWithSSHKeyResponse, WarpgateError> {
+        admin.require(AdminPermission::TargetsCreate)?;
+        admin.require(AdminPermission::ConfigEdit)?;
+
+        match fork_target_keys::create_target_with_key(&admin.services().db, Actor::Admin, body.0)
+            .await
+        {
+            Ok(made) => Ok(CreateTargetWithSSHKeyResponse::Created(Json(
+                logged(&admin, made).await?,
+            ))),
+            Err(ResourceError::EmptyName) => Ok(CreateTargetWithSSHKeyResponse::BadRequest(
+                invalid_field("name", "target name is empty"),
+            )),
+            Err(err @ ResourceError::TargetKey(_)) => Ok(
+                CreateTargetWithSSHKeyResponse::BadRequest(Json(err.to_string())),
+            ),
+            Err(err @ ResourceError::NameTaken) => Ok(CreateTargetWithSSHKeyResponse::Conflict(
+                Json(err.to_string()),
+            )),
             Err(err) => Err(err.into()),
         }
     }

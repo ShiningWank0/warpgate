@@ -1212,6 +1212,15 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="create_target_with_ssh_own_key",
+        permission="targets_create",
+        also_requires=("config_edit",),
+        call=lambda api, r: api.create_target_with_ssh_own_key_with_http_info(
+            _ssh_target_request(f"own-key-{uuid4()}")
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),
