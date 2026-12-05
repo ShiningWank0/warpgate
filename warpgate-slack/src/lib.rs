@@ -159,6 +159,9 @@ pub(crate) struct Bot {
     pub wake: Notify,
     /// Whether a configuration that does not validate was already reported.
     pub reported_invalid: std::sync::atomic::AtomicBool,
+    /// Set when this connection was replaced or stopped: from then on it
+    /// decides nothing (a press already being handled is refused).
+    pub retired: std::sync::atomic::AtomicBool,
     /// Why the connection to Slack does not work right now, for the admin
     /// interface. Cleared when Slack says hello.
     pub problem: std::sync::Mutex<Option<String>>,
@@ -221,6 +224,9 @@ impl Bot {
     /// button decides anything until it is fixed.
     pub async fn settings(&self) -> Option<Settings> {
         use std::sync::atomic::Ordering;
+        if self.retired.load(Ordering::SeqCst) {
+            return None;
+        }
         let (file, external_host) = {
             let config = self.config.lock().await;
             (
@@ -301,14 +307,44 @@ pub(crate) fn token_is_well_formed(kind: TokenKind, token: &str) -> bool {
         && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Where a token in force came from.
+#[derive(Clone, PartialEq, Eq)]
+enum TokenFrom {
+    Saved,
+    Reference(String),
+    Environment,
+}
+
+/// A token in force. `problem` is set when its `secret://` reference could
+/// not be read again and the token read earlier is still used.
+#[derive(Clone)]
+struct Token {
+    value: Secret<String>,
+    from: TokenFrom,
+    problem: Option<String>,
+}
+
 /// The token in force: one saved in the admin interface, else the file's
 /// `secret://` reference, else the environment variable.
+///
+/// `earlier` is the token of the running connection. A reference it was read
+/// from is asked again only when `fresh`; if asking fails, the earlier token
+/// is kept with the problem noted, so that a secret backend that is briefly
+/// unreachable does not cut a working connection.
 async fn load_token(
     kind: TokenKind,
     saved: Option<StoredSecret>,
     reference: Option<&String>,
     secrets: &dyn SecretResolver,
-) -> Result<Secret<String>, String> {
+    earlier: Option<&Token>,
+    fresh: bool,
+) -> Result<Token, String> {
+    let from = match (&saved, reference) {
+        (Some(_), _) => TokenFrom::Saved,
+        (None, Some(reference)) => TokenFrom::Reference(reference.clone()),
+        (None, None) => TokenFrom::Environment,
+    };
+    let earlier = earlier.filter(|t| t.from == from && matches!(from, TokenFrom::Reference(_)));
     let token = match (saved, reference) {
         (Some(saved), _) => saved
             .reveal()
@@ -323,12 +359,21 @@ async fn load_token(
                     kind.env()
                 )
             })?;
-            secrets
-                .resolve(&reference)
-                .await
-                .map_err(|_| format!("the {} secret could not be read", kind.key()))?
-                .expose_secret()
-                .clone()
+            if let (Some(earlier), false) = (earlier, fresh) {
+                return Ok(earlier.clone());
+            }
+            if let Ok(value) = secrets.resolve(&reference).await {
+                value.expose_secret().clone()
+            } else {
+                let problem = format!("the {} secret could not be read", kind.key());
+                return match earlier {
+                    Some(earlier) => Ok(Token {
+                        problem: Some(problem),
+                        ..earlier.clone()
+                    }),
+                    None => Err(problem),
+                };
+            }
         }
         (None, None) => std::env::var(kind.env()).map_err(|_| {
             format!(
@@ -347,22 +392,31 @@ async fn load_token(
             kind.prefix()
         ));
     }
-    Ok(Secret::new(token))
+    Ok(Token {
+        value: Secret::new(token),
+        from,
+        problem: None,
+    })
 }
 
 /// What a connection to Slack is made with. A change of any of it means a
 /// new connection.
 struct Wanted {
-    bot: Secret<String>,
-    app: Secret<String>,
+    bot: Token,
+    app: Token,
     proxy: Option<ProxyAddr>,
 }
 
 impl Wanted {
     fn same(&self, other: &Self) -> bool {
-        self.bot.expose_secret() == other.bot.expose_secret()
-            && self.app.expose_secret() == other.app.expose_secret()
+        self.bot.value.expose_secret() == other.bot.value.expose_secret()
+            && self.app.value.expose_secret() == other.app.value.expose_secret()
             && self.proxy == other.proxy
+    }
+
+    /// Why a token read earlier is still used, if one is
+    fn secret_problem(&self) -> Option<&String> {
+        self.bot.problem.as_ref().or(self.app.problem.as_ref())
     }
 }
 
@@ -375,6 +429,9 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.bot
+            .retired
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         for task in &self.tasks {
             task.abort();
         }
@@ -413,7 +470,14 @@ pub(crate) struct Ctx {
 
 /// The connection wanted now: `Ok(None)` when switched off, `Err` with the
 /// reason when the settings in force cannot be used (then nothing runs).
-async fn wanted(ctx: &Ctx) -> Result<Option<Wanted>, String> {
+///
+/// `earlier` is what the running connection was made with; secret references
+/// it was read from are asked again only when `fresh` (see [`load_token`]).
+async fn wanted(
+    ctx: &Ctx,
+    earlier: Option<&Wanted>,
+    fresh: bool,
+) -> Result<Option<Wanted>, String> {
     let (file, external_host) = {
         let config = ctx.config.lock().await;
         (
@@ -433,6 +497,8 @@ async fn wanted(ctx: &Ctx) -> Result<Option<Wanted>, String> {
         chat_settings::saved_token(row.as_ref(), TokenSlot::Bot),
         merged.bot_token.as_ref(),
         secrets,
+        earlier.map(|w| &w.bot),
+        fresh,
     )
     .await?;
     let app = load_token(
@@ -440,6 +506,8 @@ async fn wanted(ctx: &Ctx) -> Result<Option<Wanted>, String> {
         chat_settings::saved_token(row.as_ref(), TokenSlot::App),
         merged.app_token.as_ref(),
         secrets,
+        earlier.map(|w| &w.app),
+        fresh,
     )
     .await?;
     Ok(Some(Wanted {
@@ -459,8 +527,8 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
     let api = api::SlackApi::new(
         &net,
         api::Tokens {
-            bot: wanted.bot.clone(),
-            app: wanted.app.clone(),
+            bot: wanted.bot.value.clone(),
+            app: wanted.app.value.clone(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -471,6 +539,7 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         app_id: RwLock::new(None),
         wake: Notify::new(),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
     });
     let mut tasks = start_socket(bot.clone(), net);
@@ -497,8 +566,42 @@ pub async fn spawn(services: &Services) {
 pub(crate) async fn supervise(ctx: &Ctx) {
     let mut running: Option<Running> = None;
     let mut reported: Option<String> = None;
+    let mut fresh = true;
+    let mut last_fresh = tokio::time::Instant::now();
     loop {
-        match wanted(ctx).await {
+        if fresh {
+            last_fresh = tokio::time::Instant::now();
+        }
+        // Registered before reading, so that a change saved meanwhile is not missed
+        let notified = chat_settings::changed().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let earlier = running.as_ref().map(|r| &r.wanted);
+        match wanted(ctx, earlier, fresh).await {
+            // A secret could not be read again: the connection made with the
+            // token read earlier goes on, but no new one is made with it
+            Ok(Some(wanted))
+                if wanted.secret_problem().is_some()
+                    && running.as_ref().is_some_and(|r| r.wanted.same(&wanted)) =>
+            {
+                let problem = wanted.secret_problem().cloned();
+                if let Some(p) = problem.as_ref().filter(|_| reported != problem) {
+                    warn!(problem = %p, "Slack integration keeps its connection with the token read earlier");
+                }
+                reported.clone_from(&problem);
+                if let Some(r) = running.as_mut() {
+                    r.wanted = wanted;
+                }
+                set_status(Status::Running { problem });
+            }
+            Ok(Some(wanted)) if wanted.secret_problem().is_some() => {
+                let e = wanted.secret_problem().cloned().unwrap_or_default();
+                if running.take().is_some() || reported.as_ref() != Some(&e) {
+                    error!(error = %e, "Slack integration not started");
+                }
+                set_status(Status::Failed { reason: e.clone() });
+                reported = Some(e);
+            }
             Ok(Some(wanted)) => {
                 if running.as_ref().is_none_or(|r| !r.wanted.same(&wanted)) {
                     let restart = running.take().is_some();
@@ -525,6 +628,14 @@ pub(crate) async fn supervise(ctx: &Ctx) {
                             reported = Some(e);
                         }
                     }
+                } else if let Some(r) = running.as_mut() {
+                    // Same connection; keep what was read now (a secret read
+                    // again after a problem clears it)
+                    if r.wanted.secret_problem().is_some() {
+                        info!("Slack integration secrets readable again");
+                        reported = None;
+                    }
+                    r.wanted = wanted;
                 }
                 if let Some(r) = &running {
                     let problem = r.bot.problem.lock().ok().and_then(|p| p.clone());
@@ -546,10 +657,17 @@ pub(crate) async fn supervise(ctx: &Ctx) {
                 reported = Some(e);
             }
         }
-        let _ =
-            tokio::time::timeout(Duration::from_secs(5), chat_settings::changed().notified()).await;
+        // Secret references are asked again after a change saved in the
+        // admin interface, and at least once a minute
+        let notified = tokio::time::timeout(CHECK_EVERY, notified).await;
+        fresh = notified.is_ok() || last_fresh.elapsed() >= SECRETS_EVERY;
     }
 }
+
+/// How often the settings in force are read again
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// How often secret references of a running connection are read again
+const SECRETS_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs the Socket Mode connection; each button press is handled in a task
 /// of its own.

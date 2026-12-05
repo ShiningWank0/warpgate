@@ -172,6 +172,18 @@ class TestChatSettings:
             ("/slack/settings", {"values": {"enabled": True, "proxy": "socks5://127.0.0.1:1080"}}),
             ("/slack/settings", {"tokens": {"bot_token": "xoxb- spaces"}}),
             ("/slack/settings", {"reset": ["database_url"]}),
+            # Saved and reset in one go
+            (
+                "/discord/settings",
+                {"values": {"language": "ja"}, "reset": ["language"]},
+            ),
+            (
+                "/slack/settings",
+                {
+                    "tokens": {"bot_token": "xoxb-1-both"},
+                    "reset_tokens": ["bot_token"],
+                },
+            ),
         ]:
             resp = call("PUT", path, json=body)
             assert resp.status_code == 400, f"{path} {body}: {resp.status_code} {resp.text}"

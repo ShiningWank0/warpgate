@@ -346,6 +346,7 @@ fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<B
         started,
         bot_user_id: RwLock::new(None),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
     })
 }
@@ -953,25 +954,50 @@ async fn japanese_posts_and_refusals() {
     );
 }
 
-struct NoSecrets;
+/// A secret backend that holds `second-token` (field `bot`), and can be
+/// made to fail.
+#[derive(Default)]
+struct FakeSecrets {
+    fail: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeSecrets {
+    fn fail(&self, fail: bool) {
+        self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
 
 #[async_trait::async_trait]
-impl warpgate_common::secrets::SecretResolver for NoSecrets {
+impl warpgate_common::secrets::SecretResolver for FakeSecrets {
     async fn resolve(
         &self,
-        _: &warpgate_common::SecretRef,
+        reference: &warpgate_common::SecretRef,
     ) -> Result<Secret<String>, warpgate_common::secrets::SecretError> {
-        Err(warpgate_common::secrets::SecretError::NotFound {
-            path: String::new(),
-        })
+        use std::sync::atomic::Ordering;
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) || reference.field != "bot" {
+            return Err(warpgate_common::secrets::SecretError::NotFound {
+                path: reference.path.clone(),
+            });
+        }
+        Ok(Secret::new("second-token".into()))
     }
 }
 
 async fn save(db: &DatabaseConnection, values: Value, token: &str) {
+    save_token(db, values, Some(token)).await;
+}
+
+async fn save_token(db: &DatabaseConnection, values: Value, token: Option<&str>) {
     let row = ChatIntegrationSettings::ActiveModel {
         integration: Set("discord".into()),
         values: Set(values),
-        bot_token: Set(Some(token.into())),
+        bot_token: Set(token.map(Into::into)),
         app_token: Set(None),
         updated: Set(OffsetDateTime::now_utc()),
     };
@@ -1016,10 +1042,12 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         discord: file,
         ..Default::default()
     };
+    let config = Arc::new(Mutex::new(WarpgateConfig { store }));
+    let secrets = Arc::new(FakeSecrets::default());
     let ctx = crate::Ctx {
         db: db.clone(),
-        config: Arc::new(Mutex::new(WarpgateConfig { store })),
-        secrets: Arc::new(NoSecrets),
+        config: config.clone(),
+        secrets: secrets.clone(),
         test: Some((rest, gateway_url)),
     };
     let agent = user(&db, "agent-ci", true).await;
@@ -1084,6 +1112,58 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         Some((1 << 0) | (1 << 9) | (1 << 15))
     );
 
+    // The same token from the file's secret:// reference instead: read from
+    // the backend, no new connection
+    config.lock().await.store.discord.bot_token = Some("secret://vault/kv/discord#bot".into());
+    *identify.lock().await = None;
+    let values = json!({"channels": {"approvals": "101"}, "record_thread_comments": true});
+    save_token(&db, values.clone(), None).await;
+    eventually("the token read from the backend", || async {
+        secrets.asked() >= 1
+    })
+    .await;
+
+    // The backend fails: the connection goes on with the token read
+    // earlier, and the problem is shown
+    secrets.fail(true);
+    warpgate_core::chat_settings::changed().notify_waiters();
+    eventually("running with the problem shown", || async {
+        matches!(crate::status(), crate::Status::Running { problem: Some(p) } if p.contains("could not be read"))
+    })
+    .await;
+    let posts = posts_to("101").await;
+    request(&db, agent, listed, 600, false).await;
+    eventually("still posting", || async { posts_to("101").await > posts }).await;
+    // Not asked again at every check, only after a change or a minute
+    let asked = secrets.asked();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(secrets.asked(), asked);
+    assert!(identified().await.is_none());
+
+    // A change that needs a new connection (other intents): none is made
+    // with the token read earlier
+    save_token(
+        &db,
+        json!({"channels": {"approvals": "101"}, "record_thread_comments": false}),
+        None,
+    )
+    .await;
+    eventually("stopped", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be read"))
+    })
+    .await;
+    assert!(identified().await.is_none());
+
+    // The backend answers again: connected with the secret
+    secrets.fail(false);
+    save_token(&db, values, None).await;
+    eventually("an identify with the secret", || async {
+        identified()
+            .await
+            .is_some_and(|i| i["token"] == "second-token")
+    })
+    .await;
+
     // Switched off: nothing more is posted
     save(&db, json!({"enabled": false}), "second-token").await;
     eventually("off", || async { crate::status() == crate::Status::Off }).await;
@@ -1103,7 +1183,70 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("discord.channels.alerts"))
     })
     .await;
+
+    // A saved token that cannot be decrypted (encrypted with a key this
+    // node does not have): nothing runs, and the reason is shown
+    *identify.lock().await = None;
+    save(
+        &db,
+        json!({}),
+        "wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    )
+    .await;
+    eventually("failed", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be decrypted"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(identified().await.is_none());
     supervisor.abort();
+}
+
+/// A press handled by a connection that was replaced or stopped decides
+/// nothing: the request stays pending.
+#[tokio::test]
+async fn a_retired_connection_decides_nothing() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let pending = request(&db, agent, listed, 600, false).await;
+    assert!(bot.settings().await.is_some());
+
+    drop(crate::Running {
+        wanted: crate::Wanted {
+            token: crate::Token {
+                value: Secret::new("first-token".into()),
+                from: crate::TokenFrom::Environment,
+                problem: None,
+            },
+            settings: crate::Settings::from_config(&discord_config(), None).unwrap(),
+        },
+        bot: bot.clone(),
+        tasks: vec![],
+    });
+    assert!(bot.settings().await.is_none());
+    let pressed = press("9201", APPROVER, "approve", pending);
+    crate::interactions::handle(&bot, &pressed["d"]).await;
+    assert!(
+        followup_text(&calls, "9201")
+            .await
+            .contains("chat approval is off")
+    );
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(pending)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
+    );
 }
 
 /// More rows than one page in a single window: every scan still reads them

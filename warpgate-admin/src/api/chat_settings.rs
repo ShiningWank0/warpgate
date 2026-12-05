@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use poem_openapi::payload::Json;
 use poem_openapi::types::Any;
 use poem_openapi::{ApiResponse, Enum, Object, OpenApi};
-use sea_orm::{ActiveModelTrait, EntityTrait, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde_json::Value;
 use time::OffsetDateTime;
 use warpgate_common::{AdminPermission, DiscordConfig, SlackConfig, StoredSecret, WarpgateError};
@@ -88,8 +88,8 @@ struct ChatSettingsUpdate {
     /// Keys whose saved value is removed, so that the file applies again.
     #[oai(default)]
     reset: Vec<String>,
-    /// Tokens to save, by key (`bot_token`, `app_token`).
-    #[oai(default)]
+    /// Tokens to save, by key (`bot_token`, `app_token`). Write-only.
+    #[oai(default, write_only)]
     tokens: BTreeMap<String, String>,
     /// Tokens whose saved value is removed, so that the file or the
     /// environment applies again.
@@ -118,8 +118,9 @@ const MAX_TOKEN_BYTES: usize = 512;
 /// The two integrations' file sections, checks and status, behind one face.
 trait Chat {
     const INTEGRATION: Integration;
-    type Config: serde::Serialize + serde::de::DeserializeOwned + Clone;
+    type Config: serde::Serialize + serde::de::DeserializeOwned + Clone + Default;
     fn file(config: &warpgate_common::WarpgateConfig) -> Self::Config;
+    fn enabled(config: &Self::Config) -> bool;
     fn check(config: &Self::Config, external_host: Option<&str>) -> Result<(), String>;
     fn check_token(slot: TokenSlot, token: &str) -> Result<(), String>;
     fn file_reference(config: &Self::Config, slot: TokenSlot) -> Option<String>;
@@ -135,6 +136,9 @@ impl Chat for Discord {
     type Config = DiscordConfig;
     fn file(config: &warpgate_common::WarpgateConfig) -> DiscordConfig {
         config.store.discord.clone()
+    }
+    fn enabled(config: &DiscordConfig) -> bool {
+        config.enabled
     }
     fn check(config: &DiscordConfig, external_host: Option<&str>) -> Result<(), String> {
         warpgate_discord::check(config, external_host)
@@ -162,6 +166,9 @@ impl Chat for Slack {
     type Config = SlackConfig;
     fn file(config: &warpgate_common::WarpgateConfig) -> SlackConfig {
         config.store.slack.clone()
+    }
+    fn enabled(config: &SlackConfig) -> bool {
+        config.enabled
     }
     fn check(config: &SlackConfig, external_host: Option<&str>) -> Result<(), String> {
         warpgate_slack::check(config, external_host)
@@ -257,6 +264,25 @@ async fn view<C: Chat>(admin: &AdminContext) -> Result<ChatSettingsView, Warpgat
     })
 }
 
+/// Whether `saved` may be saved over `file`. Switched on, the settings that
+/// would be in force must read and check like the file alone. Switched off,
+/// a problem in the file alone never blocks the save (switching off is
+/// always possible); the values saved here are still checked, on their own.
+fn check_saved<C: Chat>(
+    file: &C::Config,
+    saved: &Value,
+    external_host: Option<&str>,
+) -> Result<(), String> {
+    let merged = chat_settings::overlay(C::INTEGRATION, file, saved)?;
+    if C::enabled(&merged) {
+        return C::check(&merged, external_host);
+    }
+    let mut alone = saved.clone();
+    chat_settings::set_key(&mut alone, "enabled", Value::Bool(false));
+    let alone = chat_settings::overlay(C::INTEGRATION, &C::Config::default(), &alone)?;
+    C::check(&alone, external_host)
+}
+
 async fn update<C: Chat>(
     admin: &AdminContext,
     body: ChatSettingsUpdate,
@@ -273,6 +299,12 @@ async fn update<C: Chat>(
         if slot_named(integration, key).is_none() {
             return bad(format!("unknown token: {key}"));
         }
+    }
+    if let Some(key) = body.values.keys().find(|k| body.reset.contains(k)) {
+        return bad(format!("{key} is both saved and reset"));
+    }
+    if let Some(key) = body.tokens.keys().find(|k| body.reset_tokens.contains(k)) {
+        return bad(format!("{key} is both saved and removed"));
     }
     for (key, value) in &body.values {
         if serde_json::to_vec(&value.0).map_or(true, |v| v.len() > MAX_VALUE_BYTES) {
@@ -304,7 +336,7 @@ async fn update<C: Chat>(
         let config = services.config.lock().await;
         (C::file(&config), config.store.external_host.clone())
     };
-    let txn = services.db.begin().await?;
+    let txn = warpgate_db_entities::begin_write(&services.db).await?;
     let row = chat_settings::load(&txn, integration).await?;
     let mut saved = chat_settings::saved_values(row.as_ref());
     for key in &body.reset {
@@ -313,12 +345,7 @@ async fn update<C: Chat>(
     for (key, value) in &body.values {
         chat_settings::set_key(&mut saved, key, value.0.clone());
     }
-    // The settings that would be in force must read and check like the file
-    let merged = match chat_settings::overlay(integration, &file, &saved) {
-        Ok(merged) => merged,
-        Err(e) => return bad(e),
-    };
-    if let Err(e) = C::check(&merged, external_host.as_deref()) {
+    if let Err(e) = check_saved::<C>(&file, &saved, external_host.as_deref()) {
         return bad(e);
     }
 
@@ -425,5 +452,81 @@ impl Api {
     ) -> Result<UpdateResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
         update::<Slack>(&admin, body.0).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn switching_off_is_not_blocked_by_the_file() {
+        // Broken in the file alone
+        let mut file = SlackConfig {
+            enabled: true,
+            team_id: Some("T0FILE".into()),
+            proxy: Some("socks5://127.0.0.1:1080".into()),
+            ..Default::default()
+        };
+        file.channels.approvals = Some("C0FILE".into());
+        let refused = check_saved::<Slack>(&file, &json!({}), None).unwrap_err();
+        assert!(refused.contains("proxy"), "{refused}");
+        assert!(check_saved::<Slack>(&file, &json!({"proxy": null}), None).is_ok());
+        assert!(check_saved::<Slack>(&file, &json!({"enabled": false}), None).is_ok());
+        // Values saved here are still checked when switching off
+        assert!(
+            check_saved::<Slack>(&file, &json!({"enabled": false, "team_id": "nope"}), None)
+                .is_err()
+        );
+        assert!(
+            check_saved::<Slack>(
+                &file,
+                &json!({"enabled": false, "proxy": "socks5://x"}),
+                None
+            )
+            .is_err()
+        );
+        assert!(check_saved::<Slack>(&file, &json!({"enabled": "no"}), None).is_err());
+        // Switched on again: the full check
+        assert!(check_saved::<Slack>(&file, &json!({"enabled": true}), None).is_err());
+    }
+
+    #[test]
+    fn switching_off_discord_is_not_blocked_by_the_file() {
+        let mut file = DiscordConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        file.channels.alerts = Some("not-a-channel".into());
+        let refused = check_saved::<Discord>(&file, &json!({}), None).unwrap_err();
+        assert!(refused.contains("alerts"), "{refused}");
+        assert!(check_saved::<Discord>(&file, &json!({"enabled": false}), None).is_ok());
+        assert!(
+            check_saved::<Discord>(
+                &file,
+                &json!({"enabled": false, "channels": {"approvals": "nope"}}),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_saved::<Discord>(
+                &file,
+                &json!({"enabled": false, "chat_approval": {"max_duration": "30d"}}),
+                None
+            )
+            .is_err()
+        );
+        // A saved fix makes switching on possible
+        assert!(
+            check_saved::<Discord>(
+                &file,
+                &json!({"channels": {"alerts": "100000000000000001"}}),
+                None
+            )
+            .is_ok()
+        );
     }
 }

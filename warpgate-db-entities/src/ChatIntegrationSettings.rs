@@ -5,7 +5,8 @@ use time::OffsetDateTime;
 /// interface. A setting saved here wins over the configuration file; a
 /// setting not saved here comes from the file. See
 /// `warpgate_core::chat_settings`.
-#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+// Debug is written by hand below: the tokens print as set or not set
+#[derive(Clone, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "chat_integration_settings")]
 pub struct Model {
     /// `discord` or `slack`
@@ -26,7 +27,40 @@ pub struct Model {
     pub updated: OffsetDateTime,
 }
 
+impl std::fmt::Debug for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |token: &Option<String>| if token.is_some() { "set" } else { "not set" };
+        f.debug_struct("Model")
+            .field("integration", &self.integration)
+            .field("values", &self.values)
+            .field("bot_token", &set(&self.bot_token))
+            .field("app_token", &set(&self.app_token))
+            .field("updated", &self.updated)
+            .finish()
+    }
+}
+
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_does_not_show_the_tokens() {
+        let model = Model {
+            integration: "slack".into(),
+            values: serde_json::json!({}),
+            bot_token: Some("xoxb-not-shown".into()),
+            app_token: None,
+            updated: OffsetDateTime::UNIX_EPOCH,
+        };
+        let shown = format!("{model:?}");
+        assert!(!shown.contains("xoxb-not-shown"));
+        assert!(shown.contains(r#"bot_token: "set""#));
+        assert!(shown.contains(r#"app_token: "not set""#));
+    }
+}

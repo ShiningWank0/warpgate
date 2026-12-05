@@ -7828,11 +7828,12 @@
           },
           "tokens": {
             "type": "object",
-            "description": "Tokens to save, by key (`bot_token`, `app_token`).",
+            "description": "Tokens to save, by key (`bot_token`, `app_token`). Write-only.",
             "default": {},
             "additionalProperties": {
               "type": "string"
-            }
+            },
+            "writeOnly": true
           },
           "reset_tokens": {
             "type": "array",
