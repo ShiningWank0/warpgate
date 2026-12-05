@@ -2,9 +2,10 @@
 mod ticket_request_policy;
 
 use ticket_request_policy::{
-    Activation, PERMANENT_AS_TEMPORARY_SECONDS, RequestStatus, activation, activation_duration,
-    auto_approves, auto_approves_request, may_request_permanent, may_request_target,
-    may_request_ticket_for, requested_duration, resolved_duration,
+    Activation, MIN_REQUESTED_SECONDS, PERMANENT_AS_TEMPORARY_SECONDS, RequestStatus, activation,
+    activation_duration, auto_approves, auto_approves_request, default_duration,
+    may_request_permanent, may_request_target, may_request_ticket_for, requested_duration,
+    resolved_duration,
 };
 
 fn any_status() -> RequestStatus {
@@ -108,11 +109,14 @@ fn only_the_requester_activates_an_approved_temporary_request_once() {
 fn an_issued_ticket_never_outlives_its_caps() {
     let requested: Option<i64> = kani::any();
     let requested_permanent: bool = kani::any();
+    let default: Option<i64> = kani::any();
     let max_at_request: Option<i64> = kani::any();
     let max_at_activation: Option<i64> = kani::any();
 
     // The pending path: create, a reviewer approves as temporary, activate
-    let Ok(at_request) = requested_duration(requested, requested_permanent, max_at_request) else {
+    let Ok(at_request) =
+        requested_duration(requested, requested_permanent, default, max_at_request)
+    else {
         return;
     };
     let stored = resolved_duration(false, requested_permanent, at_request);
@@ -138,14 +142,16 @@ fn an_issued_ticket_never_outlives_its_caps() {
 }
 
 /// The auto-approved path mints the ticket with the lifetime checked at
-/// request time, which never exceeds the maximum.
+/// request time, which never exceeds the maximum, whatever the default.
 #[kani::proof]
 fn a_requested_lifetime_never_exceeds_the_maximum() {
     let requested: Option<i64> = kani::any();
     let permanent: bool = kani::any();
+    let default: Option<i64> = kani::any();
     let max: Option<i64> = kani::any();
+    let result = requested_duration(requested, permanent, default, max);
 
-    if let Ok(Some(lifetime)) = requested_duration(requested, permanent, max) {
+    if let Ok(Some(lifetime)) = result {
         if let Some(max) = max {
             assert!(lifetime <= max);
         }
@@ -154,15 +160,55 @@ fn a_requested_lifetime_never_exceeds_the_maximum() {
         }
     }
     if permanent {
-        assert_eq!(requested_duration(requested, permanent, max), Ok(None));
+        assert_eq!(result, Ok(None));
+    }
+    kani::cover!(matches!(result, Ok(Some(_))), "some request has a finite lifetime");
+    kani::cover!(result.is_err(), "some request is refused");
+}
+
+/// The configured default applies only to a temporary request that names no
+/// lifetime. It is capped by the maximum (global or the target's), is never
+/// below the minimum unless the maximum is, and never turns a request into an
+/// unlimited one. A lifetime the requester names is decided as without a
+/// default.
+#[kani::proof]
+fn the_default_lifetime_is_capped_and_only_fills_a_missing_one() {
+    let requested: Option<i64> = kani::any();
+    let permanent: bool = kani::any();
+    let default: Option<i64> = kani::any();
+    let max: Option<i64> = kani::any();
+    let result = requested_duration(requested, permanent, default, max);
+
+    if requested.is_some() || permanent {
+        assert_eq!(result, requested_duration(requested, permanent, None, max));
+    }
+    if let (None, false, Some(_)) = (requested, permanent, default) {
+        let Ok(Some(lifetime)) = result else {
+            panic!("a configured default gives a finite lifetime")
+        };
+        assert_eq!(Some(lifetime), default_duration(default, max));
+        if let Some(max) = max {
+            assert!(lifetime <= max);
+            assert!(lifetime >= MIN_REQUESTED_SECONDS || lifetime == max);
+        } else {
+            assert!(lifetime >= MIN_REQUESTED_SECONDS);
+        }
+        if let (Some(default), Some(max)) = (default, max) {
+            if default >= MIN_REQUESTED_SECONDS && default <= max {
+                assert_eq!(lifetime, default);
+            }
+        }
+    }
+    if default.is_none() && requested.is_none() && !permanent {
+        assert_eq!(result, Ok(max));
     }
     kani::cover!(
-        matches!(requested_duration(requested, permanent, max), Ok(Some(_))),
-        "some request has a finite lifetime"
+        matches!((requested, default, max), (None, Some(d), Some(m)) if d > m),
+        "a default above the maximum is capped"
     );
     kani::cover!(
-        requested_duration(requested, permanent, max).is_err(),
-        "some request is refused"
+        requested.is_none() && !permanent && default.is_some() && result == Ok(default),
+        "the default is used as configured"
     );
 }
 

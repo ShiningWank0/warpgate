@@ -79,9 +79,10 @@
         [...(paramDescription ?? '')].slice(0, DESCRIPTION_MAX_LENGTH).join(''),
     )
     let descriptionTouched = $state(false)
-    const DEFAULT_DURATION_SECONDS = 8 * 3600
+    // Used when the administrator configured no default
+    const FALLBACK_DURATION_SECONDS = 8 * 3600
     let durationText = $state(
-        paramDuration || formatDurationAsHumantime(DEFAULT_DURATION_SECONDS),
+        paramDuration || formatDurationAsHumantime(FALLBACK_DURATION_SECONDS),
     )
     let durationTouched = $state(!!paramDuration)
     let permanent = $state(false)
@@ -94,16 +95,23 @@
             $serverInfo?.ticketMaxDurationSeconds,
     )
 
+    // Capped as the server caps a request without a duration
+    // (default_duration in warpgate-common/src/ticket_request_policy.rs)
+    let defaultDurationSeconds = $derived.by(() => {
+        const configured = $serverInfo?.ticketDefaultDurationSeconds
+        const duration = configured
+            ? Math.max(configured, 60)
+            : FALLBACK_DURATION_SECONDS
+        return maxDurationSeconds
+            ? Math.min(duration, maxDurationSeconds)
+            : duration
+    })
+
     $effect(() => {
         if (durationTouched) {
             return
         }
-        durationText = formatDurationAsHumantime(
-            Math.min(
-                DEFAULT_DURATION_SECONDS,
-                maxDurationSeconds || DEFAULT_DURATION_SECONDS,
-            ),
-        )
+        durationText = formatDurationAsHumantime(defaultDurationSeconds)
     })
 
     let unavailableTarget = $derived.by(() => {

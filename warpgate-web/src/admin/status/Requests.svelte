@@ -56,6 +56,10 @@
     let error = $derived(actionError ?? loadError)
     // Gates the first render only; the watch drives every refresh after it.
     let loaded = $state(false)
+    // PERMANENT_AS_TEMPORARY_SECONDS in
+    // warpgate-common/src/ticket_request_policy.rs
+    const PERMANENT_AS_TEMPORARY_SECONDS = 300
+
     let approvalRequest: TicketRequest | undefined = $state()
     let approvePermanent = $state(false)
     let denyModalRequest: TicketRequest | undefined = $state()
@@ -324,18 +328,24 @@
                                         entry.ticket.targetId}
                                 </strong>
                             </div>
+                            {#if !entry.ticket.permanent}
+                                <div>
+                                    <strong>
+                                        Duration:
+                                        {entry.ticket.requestedDurationSeconds
+                                            ? formatDurationAsHumantime(
+                                                  entry.ticket
+                                                      .requestedDurationSeconds,
+                                              )
+                                            : 'Unlimited'}
+                                    </strong>
+                                </div>
+                            {/if}
                             <div class="small text-muted">
                                 {entry.ticket.permanent
                                     ? 'Permanent'
                                     : 'Temporary'}
                                 ·
-                                {#if entry.ticket.requestedDurationSeconds}
-                                    valid for
-                                    {formatDurationAsHumantime(
-                                        entry.ticket.requestedDurationSeconds,
-                                    )}
-                                    ·
-                                {/if}
                                 <RelativeDate date={entry.ticket.created} />
                                 {#if entry.ticket.description}
                                     <div>{entry.ticket.description}</div>
@@ -392,6 +402,22 @@
                     <option value={true}>Permanent role change</option>
                 </select>
             </FormGroup>
+            {#if !approvePermanent}
+                <p class="mb-0">
+                    <strong>
+                        Duration:
+                        {approvalRequest.permanent
+                            ? formatDurationAsHumantime(
+                                  PERMANENT_AS_TEMPORARY_SECONDS,
+                              )
+                            : approvalRequest.requestedDurationSeconds
+                              ? formatDurationAsHumantime(
+                                    approvalRequest.requestedDurationSeconds,
+                                )
+                              : 'Unlimited'}
+                    </strong>
+                </p>
+            {/if}
             {#if approvePermanent}
                 <p class="mb-0">
                     Apply the approved role change in the access configuration.

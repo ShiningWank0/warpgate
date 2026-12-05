@@ -86,12 +86,34 @@ pub enum DurationError {
     AboveMaximum { max: i64 },
 }
 
+/// The lifetime given to a request that names none: the configured default,
+/// raised to the minimum and capped by `max`. `None` when no default is set.
+pub const fn default_duration(default: Option<i64>, max: Option<i64>) -> Option<i64> {
+    match default {
+        None => None,
+        Some(duration) => {
+            let duration = if duration < MIN_REQUESTED_SECONDS {
+                MIN_REQUESTED_SECONDS
+            } else {
+                duration
+            };
+            match max {
+                Some(max) if duration > max => Some(max),
+                _ => Some(duration),
+            }
+        }
+    }
+}
+
 /// The lifetime stored with a new request, and minted at once when it is
 /// auto-approved. `max` is the target's maximum, or else the global one. A
-/// permanent request stores none; its requested lifetime is ignored
+/// request that names no lifetime gets [`default_duration`], or the maximum
+/// when no default is set. A permanent request stores none; its requested
+/// lifetime is ignored
 pub const fn requested_duration(
     requested: Option<i64>,
     permanent: bool,
+    default: Option<i64>,
     max: Option<i64>,
 ) -> Result<Option<i64>, DurationError> {
     if permanent {
@@ -111,7 +133,10 @@ pub const fn requested_duration(
                 _ => Ok(Some(duration)),
             }
         }
-        None => Ok(max),
+        None => match default_duration(default, max) {
+            Some(duration) => Ok(Some(duration)),
+            None => Ok(max),
+        },
     }
 }
 
@@ -232,24 +257,64 @@ mod tests {
     #[test]
     fn requested_durations() {
         assert_eq!(
-            requested_duration(Some(300), false, Some(600)),
+            requested_duration(Some(300), false, None, Some(600)),
             Ok(Some(300))
         );
-        assert_eq!(requested_duration(None, false, Some(600)), Ok(Some(600)));
-        assert_eq!(requested_duration(None, false, None), Ok(None));
-        assert_eq!(requested_duration(Some(9000), true, Some(600)), Ok(None));
         assert_eq!(
-            requested_duration(Some(0), false, None),
+            requested_duration(None, false, None, Some(600)),
+            Ok(Some(600))
+        );
+        assert_eq!(requested_duration(None, false, None, None), Ok(None));
+        assert_eq!(
+            requested_duration(Some(9000), true, None, Some(600)),
+            Ok(None)
+        );
+        assert_eq!(
+            requested_duration(Some(0), false, None, None),
             Err(DurationError::NotPositive)
         );
         assert_eq!(
-            requested_duration(Some(59), false, None),
+            requested_duration(Some(59), false, None, None),
             Err(DurationError::BelowMinimum)
         );
         assert_eq!(
-            requested_duration(Some(601), false, Some(600)),
+            requested_duration(Some(601), false, None, Some(600)),
             Err(DurationError::AboveMaximum { max: 600 })
         );
+    }
+
+    #[test]
+    fn default_durations() {
+        assert_eq!(default_duration(None, Some(600)), None);
+        assert_eq!(default_duration(Some(300), None), Some(300));
+        assert_eq!(default_duration(Some(300), Some(600)), Some(300));
+        assert_eq!(default_duration(Some(900), Some(600)), Some(600));
+        assert_eq!(default_duration(Some(10), None), Some(60));
+        // A maximum below the minimum still caps
+        assert_eq!(default_duration(Some(10), Some(30)), Some(30));
+
+        // Applied only when the request names no lifetime
+        assert_eq!(
+            requested_duration(None, false, Some(300), Some(600)),
+            Ok(Some(300))
+        );
+        assert_eq!(
+            requested_duration(None, false, Some(28800), Some(3600)),
+            Ok(Some(3600))
+        );
+        assert_eq!(
+            requested_duration(None, false, Some(300), None),
+            Ok(Some(300))
+        );
+        assert_eq!(
+            requested_duration(Some(120), false, Some(300), Some(600)),
+            Ok(Some(120))
+        );
+        assert_eq!(
+            requested_duration(Some(601), false, Some(300), Some(600)),
+            Err(DurationError::AboveMaximum { max: 600 })
+        );
+        assert_eq!(requested_duration(None, true, Some(300), None), Ok(None));
     }
 
     #[test]

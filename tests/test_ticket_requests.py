@@ -604,6 +604,86 @@ class TestTicketRequests:
             _disable_self_service(url)
 
 
+    def test_default_duration_fills_an_omitted_one(
+        self,
+        echo_server_port,
+        shared_wg: WarpgateProcess,
+    ):
+        """A request without a duration gets the configured default, capped by
+        the global and the target's maximum. A named duration wins. Without a
+        default an omitted duration gets the maximum, as before."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, target, _ = self._setup_user_and_target(api, echo_server_port)
+            _, capped, _ = self._setup_user_and_target(
+                api, echo_server_port, ticket_max_duration_seconds=600
+            )
+            role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+            api.add_user_role(user.id, role.id)
+            api.add_target_role(capped.id, role.id)
+
+        def set_policy(default, maximum):
+            response = requests.put(
+                f"{url}/@warpgate/admin/api/parameters",
+                headers={"X-Warpgate-Token": "token-value"},
+                json={
+                    "ticket_self_service_enabled": True,
+                    "ticket_auto_approve_existing_access": False,
+                    "ticket_default_duration_seconds": default,
+                    "ticket_max_duration_seconds": maximum,
+                },
+                verify=False,
+            )
+            assert response.status_code == 201, response.text
+
+        session = self._login(url, user.username)
+
+        def requested(target_name, duration=None):
+            body = {"target_name": target_name}
+            if duration is not None:
+                body["duration_seconds"] = duration
+            response = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
+            if response.status_code != 201:
+                return response.status_code
+            request = response.json()["request"]
+            assert request["status"] == "Pending"
+            with admin_client(url) as api:
+                api.deny_ticket_request(
+                    request["id"], sdk.DenyTicketRequestBody(reason="test")
+                )
+            return request["requested_duration_seconds"]
+
+        try:
+            set_policy(None, 7200)
+            assert requested(target.name) == 7200
+            assert requested(capped.name) == 600
+
+            set_policy(300, 7200)
+            assert requested(target.name) == 300
+            assert requested(target.name, 120) == 120
+            assert requested(capped.name) == 300
+
+            set_policy(3600, 1800)
+            assert requested(target.name) == 1800
+            assert requested(capped.name) == 600
+            # A named duration above the maximum is refused (HTTP 400)
+            assert requested(capped.name, 900) == 400
+
+            set_policy(3600, None)
+            assert requested(target.name) == 3600
+
+            # Below the shortest duration a request may name
+            response = requests.put(
+                f"{url}/@warpgate/admin/api/parameters",
+                headers={"X-Warpgate-Token": "token-value"},
+                json={"ticket_default_duration_seconds": 59},
+                verify=False,
+            )
+            assert response.status_code == 400
+        finally:
+            set_policy(None, None)
+            _disable_self_service(url)
+
     @pytest.mark.parametrize("approve_permanent", [True, False])
     def test_permanent_request_approval_does_not_issue_a_ticket(
         self,

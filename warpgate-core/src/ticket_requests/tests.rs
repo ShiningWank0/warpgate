@@ -857,3 +857,106 @@ mod activation_eligibility {
         assert_eq!(Ticket::Entity::find().count(&db).await.unwrap(), 1);
     }
 }
+
+/// A request that names no lifetime gets the configured default, capped by
+/// the global and the target's maximum. A named lifetime is used as before,
+/// and without a default an unnamed one still gets the maximum. Agents must
+/// still name one.
+#[tokio::test]
+async fn a_request_without_a_duration_gets_the_capped_default() {
+    let db = db().await;
+    show_all_targets(&db).await;
+    let set_policy = async |default: Option<i64>, max: Option<i64>| {
+        let mut parameters = Parameters::Entity::get(&db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.ticket_self_service_enabled = Set(true);
+        parameters.ticket_default_duration_seconds = Set(default);
+        parameters.ticket_max_duration_seconds = Set(max);
+        parameters.update(&db).await.unwrap();
+    };
+    let config_provider: Arc<ConfigProviderEnum> =
+        Arc::new(DatabaseConfigProvider::new(&db).into());
+    targets::create(
+        &db,
+        Actor::Admin,
+        &target("open", json!({"ssh": {"host": "test.invalid"}})),
+    )
+    .await
+    .unwrap()
+    .skip_audit();
+    let mut capped = target("capped", json!({"ssh": {"host": "test.invalid"}}));
+    capped.ticket_max_duration_seconds = Some(600);
+    targets::create(&db, Actor::Admin, &capped)
+        .await
+        .unwrap()
+        .skip_audit();
+
+    // Requests from someone without a role wait for approval, so each one
+    // stores the lifetime it was given
+    let stored = async |target: &str, duration: Option<i64>| {
+        let user = requester(&db, &Uuid::new_v4().to_string()).await;
+        let mut request = params(user, target);
+        request.duration_seconds = duration;
+        let result = create_ticket_request(&db, &config_provider, request).await;
+        result.map(|r| {
+            assert_eq!(r.request.status, TicketRequestStatus::Pending);
+            r.request.requested_duration_seconds
+        })
+    };
+
+    // No default: as before
+    set_policy(None, Some(7200)).await;
+    assert_eq!(stored("open", None).await.unwrap(), Some(7200));
+    assert_eq!(stored("capped", None).await.unwrap(), Some(600));
+    set_policy(None, None).await;
+    assert_eq!(stored("open", None).await.unwrap(), None);
+
+    // The default, capped by the global and the target's maximum
+    set_policy(Some(300), Some(7200)).await;
+    assert_eq!(stored("open", None).await.unwrap(), Some(300));
+    set_policy(Some(3600), Some(1800)).await;
+    assert_eq!(stored("open", None).await.unwrap(), Some(1800));
+    assert_eq!(stored("capped", None).await.unwrap(), Some(600));
+    set_policy(Some(3600), None).await;
+    assert_eq!(stored("open", None).await.unwrap(), Some(3600));
+
+    // A named lifetime wins, and is still checked
+    assert_eq!(stored("open", Some(120)).await.unwrap(), Some(120));
+    assert!(matches!(
+        stored("capped", Some(900)).await,
+        Err(CreateTicketRequestError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        stored("open", Some(30)).await,
+        Err(CreateTicketRequestError::InvalidInput(_))
+    ));
+
+    // A permanent request stores none
+    let user = requester(&db, "permanent").await;
+    let mut request = params(user, "open");
+    request.duration_seconds = None;
+    request.permanent = true;
+    let result = create_ticket_request(&db, &config_provider, request)
+        .await
+        .unwrap();
+    assert_eq!(result.request.requested_duration_seconds, None);
+
+    // An agent must still name a lifetime, on a target its role grants
+    let (agent, _) = role_holder(&db, "agent", "agent-target").await;
+    let mut model = User::Entity::find_by_id(agent)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    model.is_agent = Set(true);
+    model.update(&db).await.unwrap();
+    let mut request = params(agent, "agent-target");
+    request.duration_seconds = None;
+    assert!(matches!(
+        create_ticket_request(&db, &config_provider, request).await,
+        Err(CreateTicketRequestError::InvalidInput(message)) if message == "Agents must request a duration"
+    ));
+}

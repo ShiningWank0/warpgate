@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-fork.1-57-g61f34802-modified"
+    "version": "v0.31.0-fork.2-6-gaa68049f-modified"
   },
   "servers": [
     {
@@ -2907,6 +2907,10 @@
             "type": "boolean"
           },
           "ticket_max_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ticket_default_duration_seconds": {
             "type": "integer",
             "format": "int64"
           },

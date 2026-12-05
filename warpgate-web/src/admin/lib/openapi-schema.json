@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-fork.1-57-g61f34802-modified"
+    "version": "v0.31.0-fork.2-6-gaa68049f-modified"
   },
   "servers": [
     {
@@ -8676,6 +8676,12 @@
             "format": "int64",
             "minimum": 1.0
           },
+          "ticket_default_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not checked against the maximum: it is capped when used, by the\ntarget's maximum as well",
+            "minimum": 60.0
+          },
           "ticket_max_uses": {
             "type": "integer",
             "format": "int16",
@@ -8908,6 +8914,10 @@
             "type": "boolean"
           },
           "ticket_max_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ticket_default_duration_seconds": {
             "type": "integer",
             "format": "int64"
           },

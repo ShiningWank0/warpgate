@@ -125,6 +125,7 @@ struct ParameterValues {
     pub ticket_self_service_enabled: bool,
     pub ticket_auto_approve_existing_access: bool,
     pub ticket_max_duration_seconds: Option<i64>,
+    pub ticket_default_duration_seconds: Option<i64>,
     pub ticket_max_uses: Option<i16>,
     pub ticket_require_description: bool,
     pub ticket_request_show_all_targets: bool,
@@ -186,6 +187,7 @@ impl ParameterValues {
             ticket_self_service_enabled: parameters.ticket_self_service_enabled,
             ticket_auto_approve_existing_access: parameters.ticket_auto_approve_existing_access,
             ticket_max_duration_seconds: parameters.ticket_max_duration_seconds,
+            ticket_default_duration_seconds: parameters.ticket_default_duration_seconds,
             ticket_max_uses: parameters.ticket_max_uses,
             ticket_require_description: parameters.ticket_require_description,
             ticket_request_show_all_targets: parameters.ticket_request_show_all_targets,
@@ -294,6 +296,10 @@ struct ParameterUpdate {
     pub ticket_auto_approve_existing_access: Option<bool>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub ticket_max_duration_seconds: Option<Option<i64>>,
+    /// Not checked against the maximum: it is capped when used, by the
+    /// target's maximum as well
+    #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "60")))]
+    pub ticket_default_duration_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub ticket_max_uses: Option<Option<i16>>,
     pub ticket_require_description: Option<bool>,
@@ -491,6 +497,8 @@ impl Api {
             body.ticket_auto_approve_existing_access.map_or(NotSet, Set);
         parameters.ticket_max_duration_seconds =
             body.ticket_max_duration_seconds.map_or(NotSet, Set);
+        parameters.ticket_default_duration_seconds =
+            body.ticket_default_duration_seconds.map_or(NotSet, Set);
         parameters.ticket_max_uses = body.ticket_max_uses.map_or(NotSet, Set);
         parameters.ticket_require_description = body.ticket_require_description.map_or(NotSet, Set);
         parameters.ticket_request_show_all_targets =
@@ -991,6 +999,7 @@ mod tests {
         for body in [
             json!({ "ticket_max_uses": -1 }),
             json!({ "ticket_max_duration_seconds": 0 }),
+            json!({ "ticket_default_duration_seconds": 59 }),
             json!({ "lp_ip_max_attempts": -5 }),
             json!({ "lp_ip_block_duration_multiplier": 0.5 }),
         ] {
@@ -998,6 +1007,25 @@ mod tests {
                 ParameterUpdate::parse_from_json(Some(body.clone())).is_err(),
                 "{body} was accepted"
             );
+        }
+    }
+
+    #[test]
+    fn a_default_ticket_duration_takes_the_request_minimum() {
+        for (body, expected) in [
+            (
+                json!({ "ticket_default_duration_seconds": 60 }),
+                Some(Some(60)),
+            ),
+            (
+                json!({ "ticket_default_duration_seconds": null }),
+                Some(None),
+            ),
+            (json!({}), None),
+        ] {
+            let update = ParameterUpdate::parse_from_json(Some(body.clone()))
+                .unwrap_or_else(|_| panic!("{body} was refused"));
+            assert_eq!(update.ticket_default_duration_seconds, expected, "{body}");
         }
     }
 
