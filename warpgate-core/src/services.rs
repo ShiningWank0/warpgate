@@ -260,6 +260,10 @@ impl Services {
 
         let secret_backends = Arc::new(SecretBackendRegistry::new(db.clone()));
 
+        // Before any session starts: its output is masked from the first byte
+        crate::secret_masking::reload(&db).await?;
+        crate::secret_masking::spawn_reloader(db.clone());
+
         let services = Self {
             db: db.clone(),
             recordings,

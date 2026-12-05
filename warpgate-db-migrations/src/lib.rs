@@ -136,6 +136,7 @@ mod mfork00011_ticket_request_denied_via;
 mod mfork00012_agent_credential_optional_expiry;
 mod mfork00013_role_command_permission;
 mod mfork00014_registered_commands;
+mod mfork00015_masked_secrets;
 mod mfork00017_role_requests;
 mod mfork00018_requestable_roles;
 
@@ -271,6 +272,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00012_agent_credential_optional_expiry::Migration),
             Box::new(mfork00013_role_command_permission::Migration),
             Box::new(mfork00014_registered_commands::Migration),
+            Box::new(mfork00015_masked_secrets::Migration),
             Box::new(mfork00017_role_requests::Migration),
             Box::new(mfork00018_requestable_roles::Migration),
         ]
@@ -514,7 +516,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 9] = [
+    const FORK_AFTER_V0311: [&str; 10] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -522,6 +524,7 @@ mod tests {
         "mfork00012_agent_credential_optional_expiry",
         "mfork00013_role_command_permission",
         "mfork00014_registered_commands",
+        "mfork00015_masked_secrets",
         "mfork00017_role_requests",
         "mfork00018_requestable_roles",
     ];

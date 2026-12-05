@@ -39,6 +39,10 @@ terminal_files=(terminal_input)
 # harness in it runs on its own. They and their mutants run only with
 # KANI_SUITE=entry, in a job of their own.
 entry_files=(entry_point_policy)
+# The secret masker's harness file (registered secret values withheld from
+# session output): each harness in it runs on its own. They and their
+# mutants run only with KANI_SUITE=mask, in a job of their own.
+mask_files=(secret_mask)
 # Registered commands and role command permissions: each harness in the
 # file runs on its own. They and their mutants run only with
 # KANI_SUITE=commands, in a job of their own.
@@ -57,13 +61,14 @@ sources=(
     warpgate-protocol-ssh/src/sftp_rules.rs
     warpgate-common/src/terminal_input.rs
     warpgate-common/src/auth/entry_point_policy.rs
+    warpgate-common/src/secret_mask.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${commands_files[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${mask_files[@]}" "${commands_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
@@ -89,6 +94,8 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # 4 terminal input harnesses + 5 terminal input mutants at 5 min = 45 min.
 # Worst case with KANI_SUITE=entry (its job's limit must stay above it):
 # 2 entry point harnesses + 5 entry point mutants at 5 min = 35 min.
+# Worst case with KANI_SUITE=mask (its job's limit must stay above it):
+# 3 secret masker harnesses + 7 secret masker mutants at 5 min = 50 min.
 # Worst case with KANI_SUITE=commands (its job's limit must stay above it):
 # 7 registered command harnesses + 15 of their mutants at 5 min = 110 min.
 limit_for() {
@@ -148,6 +155,7 @@ cd "$work_dir/src"
 sftp_run=()
 terminal_run=()
 entry_run=()
+mask_run=()
 commands_run=()
 case "${KANI_SUITE:-}" in
     sftp)
@@ -164,6 +172,11 @@ case "${KANI_SUITE:-}" in
         harnesses=()
         redact_files=()
         entry_run=("${entry_files[@]}")
+        ;;
+    mask)
+        harnesses=()
+        redact_files=()
+        mask_run=("${mask_files[@]}")
         ;;
     commands)
         harnesses=()
@@ -193,7 +206,7 @@ for harness in "${harnesses[@]}"; do
     judge "$harness" "$rc" "$log"
 done
 
-for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${commands_run[@]}"; do
+for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${mask_run[@]}" "${commands_run[@]}"; do
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         printf '\nVerifying %s::%s\n' "$file" "$harness"
         log="$work_dir/$file.$harness.log"
@@ -217,8 +230,9 @@ while IFS=$'\t' read -r harness file from to; do
     # FILE::HARNESS names one harness of a file. The SFTP audit's rows run
     # only with KANI_SUITE=sftp, the terminal input bounds' rows only with
     # KANI_SUITE=terminal, the entry point gate's rows only with
-    # KANI_SUITE=entry, the registered commands' rows only with
-    # KANI_SUITE=commands, and only a suite's rows run with it.
+    # KANI_SUITE=entry, the secret masker's rows only with KANI_SUITE=mask,
+    # the registered commands' rows only with KANI_SUITE=commands, and only
+    # a suite's rows run with it.
     proof_file=${harness%%::*}
     row_suite=
     if [[ " ${sftp_files[*]} " == *" $proof_file "* ]]; then
@@ -227,6 +241,8 @@ while IFS=$'\t' read -r harness file from to; do
         row_suite=terminal
     elif [[ " ${entry_files[*]} " == *" $proof_file "* ]]; then
         row_suite=entry
+    elif [[ " ${mask_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=mask
     elif [[ " ${commands_files[*]} " == *" $proof_file "* ]]; then
         row_suite=commands
     fi
