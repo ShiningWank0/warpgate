@@ -37,6 +37,20 @@
     import RelativeDate from 'common/RelativeDate.svelte'
     import Fa from 'svelte-fa'
 
+    function isHeavy(ticket: TicketRequest): boolean {
+        return ticket.anyCommand || ticket.secretsUnmasked
+    }
+
+    function subject(ticket: TicketRequest): string {
+        return (
+            ticket.roleName ??
+            ticket.targetName ??
+            ticket.roleId ??
+            ticket.targetId ??
+            ''
+        )
+    }
+
     // One inbox entry, whichever kind of request produced it. `at` is the
     // shared sort key so both kinds interleave chronologically, and `key`
     // identifies the entry in the list: a session holds a question per gated
@@ -56,12 +70,8 @@
     let error = $derived(actionError ?? loadError)
     // Gates the first render only; the watch drives every refresh after it.
     let loaded = $state(false)
-    // PERMANENT_AS_TEMPORARY_SECONDS in
-    // warpgate-common/src/ticket_request_policy.rs
-    const PERMANENT_AS_TEMPORARY_SECONDS = 300
 
     let approvalRequest: TicketRequest | undefined = $state()
-    let approvePermanent = $state(false)
     let denyModalRequest: TicketRequest | undefined = $state()
     let denyReason = $state('')
     let denyError: string | undefined = $state()
@@ -169,9 +179,7 @@
         if (!approvalRequest) return
         const id = approvalRequest.id
         try {
-            await runAction(() =>
-                api.approveTicketRequest({ id, permanent: approvePermanent }),
-            )
+            await runAction(() => api.approveTicketRequest({ id }))
         } finally {
             approvalRequest = undefined
         }
@@ -197,6 +205,15 @@
         await refresh()
     }
 </script>
+
+<!-- The same wording as the chat posts (warpgate-common/src/request_weight.rs) -->
+{#snippet heavyMarker(ticket: TicketRequest)}
+    {ticket.anyCommand && ticket.secretsUnmasked
+        ? '⚠️ Heavy request: any command, secrets not masked'
+        : ticket.anyCommand
+          ? '⚠️ Heavy request: any command'
+          : '⚠️ Heavy request: secrets not masked'}
+{/snippet}
 
 <div class="page-summary-bar">
     <h1>requests</h1>
@@ -315,18 +332,22 @@
                     {:else}
                         <Fa icon={faTicket} fw />
                         <div>
+                            {#if isHeavy(entry.ticket)}
+                                <div class="text-danger fw-bold">
+                                    {@render heavyMarker(entry.ticket)}
+                                </div>
+                            {/if}
                             <div>
                                 <strong>
                                     {entry.ticket.username ??
                                         entry.ticket.userId}
                                 </strong>
                                 <span class="text-muted">
-                                    requests access to
+                                    {entry.ticket.roleId
+                                        ? 'requests the role'
+                                        : 'requests access to'}
                                 </span>
-                                <strong>
-                                    {entry.ticket.targetName ??
-                                        entry.ticket.targetId}
-                                </strong>
+                                <strong>{subject(entry.ticket)}</strong>
                             </div>
                             {#if !entry.ticket.permanent}
                                 <div>
@@ -342,10 +363,9 @@
                                 </div>
                             {/if}
                             <div class="small text-muted">
-                                {entry.ticket.permanent
-                                    ? 'Permanent'
-                                    : 'Temporary'}
-                                ·
+                                {#if entry.ticket.permanent}
+                                    Permanent ·
+                                {/if}
                                 <RelativeDate date={entry.ticket.created} />
                                 {#if entry.ticket.description}
                                     <div>{entry.ticket.description}</div>
@@ -358,7 +378,6 @@
                                 color="success"
                                 onclick={() => {
                                     approvalRequest = entry.ticket
-                                    approvePermanent = entry.ticket.permanent
                                 }}
                             >
                                 Review
@@ -384,45 +403,35 @@
 <Modal isOpen={!!approvalRequest} toggle={() => (approvalRequest = undefined)}>
     <ModalBody>
         {#if approvalRequest}
-            <p>
-                Review access for
-                <strong
-                    >{approvalRequest.username ??
-                        approvalRequest.userId}</strong
-                >
-                to
-                <strong
-                    >{approvalRequest.targetName ??
-                        approvalRequest.targetId}</strong
-                >.
-            </p>
-            <FormGroup floating label="Grant type">
-                <select class="form-select" bind:value={approvePermanent}>
-                    <option value={false}>Temporary ticket</option>
-                    <option value={true}>Permanent role change</option>
-                </select>
-            </FormGroup>
-            {#if !approvePermanent}
-                <p class="mb-0">
-                    <strong>
-                        Duration:
-                        {approvalRequest.permanent
-                            ? formatDurationAsHumantime(
-                                  PERMANENT_AS_TEMPORARY_SECONDS,
-                              )
-                            : approvalRequest.requestedDurationSeconds
-                              ? formatDurationAsHumantime(
-                                    approvalRequest.requestedDurationSeconds,
-                                )
-                              : 'Unlimited'}
-                    </strong>
-                </p>
+            {#if isHeavy(approvalRequest)}
+                <Alert color="danger" fade={false}>
+                    {@render heavyMarker(approvalRequest)}
+                </Alert>
             {/if}
-            {#if approvePermanent}
-                <p class="mb-0">
-                    Apply the approved role change in the access configuration.
-                    Reference request <code>{approvalRequest.id}</code> in the
-                    change.
+            <p>
+                {#if approvalRequest.requestedDurationSeconds}
+                    Grant {subject(approvalRequest)} to {approvalRequest.username ??
+                        approvalRequest.userId} for {formatDurationAsHumantime(
+                        approvalRequest.requestedDurationSeconds,
+                    )}?
+                {:else}
+                    Grant {subject(approvalRequest)} to {approvalRequest.username ??
+                        approvalRequest.userId}?
+                {/if}
+            </p>
+            {#if !approvalRequest.roleId}
+                <p class="mb-0 text-muted">
+                    Requests for a target can no longer be approved. Deny
+                    it; the requester can ask for a role instead.
+                </p>
+            {:else if approvalRequest.permanent}
+                <p class="mb-0 text-muted">
+                    Permanent requests can no longer be approved. Deny it;
+                    the requester can ask for a limited time instead.
+                </p>
+            {:else}
+                <p class="mb-0 text-muted">
+                    The role is removed again when the time is up.
                 </p>
             {/if}
         {/if}
@@ -451,15 +460,8 @@
         {/if}
         {#if denyModalRequest}
             <p>
-                Deny request from
-                <strong>
-                    {denyModalRequest.username ?? denyModalRequest.userId}
-                </strong>
-                to
-                <strong>
-                    {denyModalRequest.targetName ?? denyModalRequest.targetId}
-                </strong
-                >?
+                Deny the request from {denyModalRequest.username ??
+                    denyModalRequest.userId} for {subject(denyModalRequest)}?
             </p>
             <FormGroup floating label="Reason (optional)">
                 <input

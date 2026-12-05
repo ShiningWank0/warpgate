@@ -614,22 +614,46 @@ mod tests {
                 db.get_database_backend(),
                 format!(
                     "INSERT INTO roles (id, name, description, is_default) \
-                     VALUES ('{id}', '{name}', '', false)"
+                     VALUES (X'{id}', '{name}', '', false)"
                 ),
             )
         };
-        db.execute_raw(insert("00000000-0000-0000-0000-000000000001", "before"))
+        db.execute_raw(insert("00000000000000000000000000000001", "before"))
             .await
             .unwrap();
+        // A role on a target that had named operations gets no commands
+        db.execute_raw(insert("00000000000000000000000000000003", "operations"))
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            "INSERT INTO targets (id, name, kind, options) VALUES \
+             (X'0000000000000000000000000000000a', 'ops', 'Ssh', \
+             '{\"ssh\": {\"host\": \"h\", \"named_operations\": {\"catalog\": \"\"}}}'); \
+             INSERT INTO target_roles (target_id, role_id) VALUES \
+             (X'0000000000000000000000000000000a', X'00000000000000000000000000000003')",
+        )
+        .await
+        .unwrap();
         migrate_database(&db).await.unwrap();
-        db.execute_raw(insert("00000000-0000-0000-0000-000000000002", "after"))
+        let options = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT options FROM targets WHERE name = 'ops'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<serde_json::Value>("", "options")
+            .unwrap();
+        assert_eq!(options, serde_json::json!({"ssh": {"host": "h"}}));
+        db.execute_raw(insert("00000000000000000000000000000002", "after"))
             .await
             .unwrap();
         let rows = db
             .query_all_raw(Statement::from_string(
                 db.get_database_backend(),
                 "SELECT name, any_command, secrets_unmasked FROM roles \
-                 WHERE name IN ('before', 'after') ORDER BY name",
+                 WHERE name IN ('before', 'after', 'operations') ORDER BY name",
             ))
             .await
             .unwrap();
@@ -645,6 +669,7 @@ mod tests {
             [
                 ("after".to_owned(), false, false),
                 ("before".to_owned(), true, false),
+                ("operations".to_owned(), false, false),
             ]
         );
     }

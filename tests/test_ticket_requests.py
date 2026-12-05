@@ -16,7 +16,6 @@ def _default_params(**overrides):
         ssh_client_auth_password=True,
         ssh_client_auth_publickey=True,
         ticket_self_service_enabled=False,
-        ticket_auto_approve_existing_access=True,
         ticket_require_description=False,
     )
     defaults.update(overrides)
@@ -30,42 +29,36 @@ def _disable_self_service(url):
 
 
 class TestTicketRequests:
-    def _setup_user_and_target(
-        self,
-        api,
-        echo_server_port,
-        *,
-        ticket_max_duration_seconds=None,
-    ):
-        """Create a user with role-based access to an HTTP target."""
-        role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+    def _create_user(self, api):
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
         api.create_password_credential(
             user.id, sdk.NewPasswordCredential(password="123")
         )
-        api.add_user_role(user.id, role.id)
-        target = api.create_target(
-            sdk.TargetDataRequest(
-                name=f"echo-{uuid4()}",
-                require_approval=False,
-                ticket_requests_disabled=False,
-                ticket_require_approval=False,
-                ticket_max_duration_seconds=ticket_max_duration_seconds,
-                options=sdk.TargetOptions(
-                    sdk.TargetOptionsTargetHTTPOptions(
-                        kind="Http",
-                        headers={},
-                        url=f"http://localhost:{echo_server_port}",
-                        tls=sdk.Tls(
-                            mode=sdk.TlsMode.DISABLED,
-                            verify=False,
-                        ),
-                    )
-                ),
-            )
+        return user
+
+    def _create_requestable_role(
+        self,
+        api,
+        *,
+        max_duration_seconds=None,
+        requestable_by_role_id=None,
+    ):
+        role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+        api.update_role_request_settings(
+            role.id,
+            sdk.RoleRequestSettings(
+                requestable=True,
+                max_duration_seconds=max_duration_seconds,
+                requestable_by_role_id=requestable_by_role_id,
+            ),
         )
-        api.add_target_role(target.id, role.id)
-        return user, target, role
+        return role
+
+    def _setup_user_and_role(self, api, **role_kwargs):
+        """A user holding nothing and a role they may request."""
+        user = self._create_user(api)
+        role = self._create_requestable_role(api, **role_kwargs)
+        return user, role
 
     def _login(self, url, username, password="123"):
         session = requests.Session()
@@ -77,318 +70,260 @@ class TestTicketRequests:
         assert resp.status_code // 100 == 2
         return session
 
-    @pytest.mark.parametrize("target_limit", [1800, None])
-    def test_request_targets_expose_target_duration_limit(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-        target_limit,
-    ):
-        """The request form gets the target's own cap; null means the global
-        one from /info applies."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, target, _ = self._setup_user_and_target(
-                api,
-                echo_server_port,
-                ticket_max_duration_seconds=target_limit,
-            )
-            api.update_parameters(
-                _default_params(
-                    ticket_self_service_enabled=True,
-                    ticket_max_duration_seconds=7200,
-                )
-            )
+    def _listed_role_ids(self, session, url):
+        resp = session.get(f"{url}/@warpgate/api/ticket-request-roles")
+        assert resp.status_code == 200, resp.text
+        return {item["id"] for item in resp.json()}
 
-        try:
-            session = self._login(url, user.username)
-            response = session.get(f"{url}/@warpgate/api/ticket-request-targets")
-            response.raise_for_status()
-            returned_target = next(
-                item for item in response.json() if item["id"] == str(target.id)
-            )
-            assert returned_target["ticket_max_duration_seconds"] == target_limit
-        finally:
-            _disable_self_service(url)
+    def _held_role_ids(self, api, user):
+        return {str(r.id) for r in api.get_user_roles(user.id) if r.is_active}
 
     def test_self_service_disabled_by_default(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Ticket requests should fail when self-service is not enabled."""
+        """Listing and creating are refused while self-service is off."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
+            user, role = self._setup_user_and_role(api)
 
         session = self._login(url, user.username)
+        resp = session.get(f"{url}/@warpgate/api/ticket-request-roles")
+        assert resp.status_code == 403
         resp = session.post(
             f"{url}/@warpgate/api/ticket-requests",
             json={
-                "target_name": target.name,
+                "role_name": role.name,
+                "duration_seconds": 600,
                 "description": "test",
             },
         )
-        assert resp.status_code == 400
+        assert resp.status_code in (400, 403)
 
-    def test_self_service_auto_approve(
+    def test_requestable_role_is_listed_for_users_without_it(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """When self-service is enabled and user has access, request auto-approves."""
+        """A requestable role is offered to a user without it, with its own
+        duration cap, and not to one who already holds it."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=True,
-            ))
+            user, role = self._setup_user_and_role(api, max_duration_seconds=1800)
+            holder = self._create_user(api)
+            api.add_user_role(holder.id, role.id)
+            plain_role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+
+            requestable = {str(r.role_id) for r in api.get_requestable_roles()}
+            assert str(role.id) in requestable
+            assert str(plain_role.id) not in requestable
 
         try:
             session = self._login(url, user.username)
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "auto approve test",
-                },
-            )
-            assert resp.status_code == 201
-            data = resp.json()
-            assert data["request"]["status"] == "Approved"
-            assert data["auto_approved_ticket_secret"] is not None
-
-            # The auto-approved ticket should work for HTTP access
-            secret = data["auto_approved_ticket_secret"]
-            verify_session = requests.Session()
-            verify_session.verify = False
-            resp = verify_session.get(
-                f"{url}/some/path?warpgate-target={target.name}",
-                headers={"Authorization": f"Warpgate {secret}"},
-                allow_redirects=False,
-            )
-            assert resp.status_code // 100 == 2
-
-            # List my requests
-            resp = session.get(f"{url}/@warpgate/api/ticket-requests")
+            resp = session.get(f"{url}/@warpgate/api/ticket-request-roles")
             assert resp.status_code == 200
-            reqs = resp.json()
-            assert any(r["target_name"] == target.name for r in reqs)
+            listed = {item["id"]: item for item in resp.json()}
+            assert str(role.id) in listed
+            assert listed[str(role.id)]["name"] == role.name
+            assert listed[str(role.id)]["max_duration_seconds"] == 1800
+            assert str(plain_role.id) not in listed
 
-            # List my tickets
-            resp = session.get(f"{url}/@warpgate/api/my-tickets")
-            assert resp.status_code == 200
-            tickets = resp.json()
-            assert any(t["target_name"] == target.name for t in tickets)
-            # Secret should NOT be in list response
-            for t in tickets:
-                assert "secret" not in t or t.get("secret") is None
+            holder_session = self._login(url, holder.username)
+            assert str(role.id) not in self._listed_role_ids(holder_session, url)
         finally:
             _disable_self_service(url)
 
-    def test_self_service_pending_approval(
+    def test_request_approve_grants_the_role(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """When auto-approve is off, request stays pending until admin approves.
-        Admin approval does NOT create a ticket — the user must activate it."""
+        """A request stays pending until an admin approves it; approval grants
+        the role until the end of the requested time and issues no ticket."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
                 json={
-                    "target_name": target.name,
-                    "description": "need access for testing",
+                    "role_name": role.name,
+                    "duration_seconds": 3600,
+                    "description": "need it for testing",
                 },
             )
-            assert resp.status_code == 201
+            assert resp.status_code == 201, resp.text
             data = resp.json()
+            assert data["role_name"] == role.name
             assert data["request"]["status"] == "Pending"
-            assert data["auto_approved_ticket_secret"] is None
+            assert data["request"]["role_id"] == str(role.id)
+            assert data["request"]["requested_duration_seconds"] == 3600
+            assert data["request"]["permanent"] is False
+            assert "auto_approved_ticket_secret" not in data
             request_id = data["request"]["id"]
 
-            # Admin approves via admin API — returns TicketRequest, no secret
             with admin_client(url) as api:
+                assert str(role.id) not in self._held_role_ids(api, user)
+                pending = api.get_ticket_requests(
+                    status=sdk.TicketRequestStatus.PENDING
+                )
+                mine = [r for r in pending if r.id == request_id]
+                assert len(mine) == 1
+                assert str(mine[0].role_id) == str(role.id)
+                assert mine[0].role_name == role.name
+
                 result = api.approve_ticket_request(request_id)
                 assert result.status == "Approved"
-                assert result.ticket_id is None  # no ticket yet
+                assert result.ticket_id is None
+                assert result.grant_expires_at is not None
 
-            # User activates the approved request via gateway API
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests/{request_id}/activate",
-            )
+                assert str(role.id) in self._held_role_ids(api, user)
+
+            resp = session.get(f"{url}/@warpgate/api/ticket-requests/{request_id}")
             assert resp.status_code == 200
-            activate_data = resp.json()
-            assert activate_data["secret"] is not None
-            assert activate_data["request"]["ticket_id"] is not None
-            secret = activate_data["secret"]
+            assert resp.json()["status"] == "Approved"
+            assert resp.json()["grant_expires_at"] is not None
 
-            # The activated ticket should work for HTTP access
-            verify_session = requests.Session()
-            verify_session.verify = False
-            resp = verify_session.get(
-                f"{url}/some/path?warpgate-target={target.name}",
-                headers={"Authorization": f"Warpgate {secret}"},
-                allow_redirects=False,
-            )
-            assert resp.status_code // 100 == 2
-        finally:
-            _disable_self_service(url)
+            resp = session.get(f"{url}/@warpgate/api/ticket-requests")
+            assert resp.status_code == 200
+            assert any(r["role_name"] == role.name for r in resp.json())
 
-    def test_activate_double_rejected(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """Activating an already-activated request returns 409."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
-
-        try:
-            session = self._login(url, user.username)
+            # Now held, so no longer offered and not requestable again
+            assert str(role.id) not in self._listed_role_ids(session, url)
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "double activate test",
-                },
-            )
-            assert resp.status_code == 201
-            request_id = resp.json()["request"]["id"]
-
-            with admin_client(url) as api:
-                api.approve_ticket_request(request_id)
-
-            # First activation succeeds
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests/{request_id}/activate",
-            )
-            assert resp.status_code == 200
-
-            # Second activation should fail with 409
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests/{request_id}/activate",
+                json={"role_name": role.name, "duration_seconds": 600},
             )
             assert resp.status_code == 409
         finally:
             _disable_self_service(url)
 
-    def test_activate_pending_rejected(
+    def test_second_pending_request_for_a_role_is_refused(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Activating a still-pending request returns 404 (not approved yet)."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "not yet approved",
-                },
-            )
+            body = {"role_name": role.name, "duration_seconds": 600}
+            resp = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
             assert resp.status_code == 201
-            request_id = resp.json()["request"]["id"]
-
-            # Try to activate without admin approval — should 404
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests/{request_id}/activate",
-            )
-            assert resp.status_code == 404
+            resp = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
+            assert resp.status_code == 400
         finally:
             _disable_self_service(url)
 
-    def test_activate_target_gone(
+    def test_unknown_or_unrequestable_role_looks_the_same(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Activating after the target was deleted returns 404: the request
-        is cascade-deleted with the target."""
+        """A missing role and a role nobody may request both answer 404."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
+            user, _ = self._setup_user_and_role(api)
+            plain_role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+
+        try:
+            session = self._login(url, user.username)
+            for name in (plain_role.name, f"missing-{uuid4()}"):
+                resp = session.post(
+                    f"{url}/@warpgate/api/ticket-requests",
+                    json={"role_name": name, "duration_seconds": 600},
+                )
+                assert resp.status_code == 404
+        finally:
+            _disable_self_service(url)
+
+    def test_requestable_by_restricts_who_can_request(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """Only holders of the requestable_by role see and may request the
+        role; everyone else gets the same answer as for a missing role."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            gate = api.create_role(sdk.RoleDataRequest(name=f"gate-{uuid4()}"))
+            role = self._create_requestable_role(
+                api, requestable_by_role_id=gate.id
+            )
+            insider = self._create_user(api)
+            api.add_user_role(insider.id, gate.id)
+            outsider = self._create_user(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+
+        try:
+            body = {"role_name": role.name, "duration_seconds": 600}
+
+            session = self._login(url, outsider.username)
+            assert str(role.id) not in self._listed_role_ids(session, url)
+            resp = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
+            assert resp.status_code == 404
+
+            session = self._login(url, insider.username)
+            assert str(role.id) in self._listed_role_ids(session, url)
+            resp = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
+            assert resp.status_code == 201
+        finally:
+            _disable_self_service(url)
+
+    def test_approval_rechecks_that_the_role_is_still_requestable(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "target will be deleted",
-                },
+                json={"role_name": role.name, "duration_seconds": 600},
             )
             assert resp.status_code == 201
             request_id = resp.json()["request"]["id"]
 
-            # Admin approves, then deletes the target
             with admin_client(url) as api:
-                api.approve_ticket_request(request_id)
-                api.delete_target(target.id)
-
-            # User tries to activate — request was cascade-deleted with the target
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests/{request_id}/activate",
-            )
-            assert resp.status_code == 404
+                api.update_role_request_settings(
+                    role.id, sdk.RoleRequestSettings(requestable=False)
+                )
+                with pytest.raises(sdk.ApiException):
+                    api.approve_ticket_request(request_id)
+                assert str(role.id) not in self._held_role_ids(api, user)
         finally:
             _disable_self_service(url)
 
     def test_self_service_deny(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """Admin can deny a ticket request with a reason."""
+        """Admin can deny a ticket request with a reason; nothing is granted."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
                 json={
-                    "target_name": target.name,
+                    "role_name": role.name,
+                    "duration_seconds": 600,
                     "description": "request that will be denied",
                 },
             )
             assert resp.status_code == 201
             request_id = resp.json()["request"]["id"]
 
-            # Admin denies
             with admin_client(url) as api:
                 result = api.deny_ticket_request(
                     request_id,
@@ -396,8 +331,8 @@ class TestTicketRequests:
                 )
                 assert result.status == "Denied"
                 assert result.deny_reason == "not authorized for this"
+                assert str(role.id) not in self._held_role_ids(api, user)
 
-            # User can see the denied status
             resp = session.get(f"{url}/@warpgate/api/ticket-requests")
             assert resp.status_code == 200
             denied = [r for r in resp.json() if r["id"] == request_id]
@@ -409,38 +344,29 @@ class TestTicketRequests:
 
     def test_description_required(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
         """When require_description is on, requests without description fail."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=True,
-                ticket_require_description=True,
-            ))
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(
+                _default_params(
+                    ticket_self_service_enabled=True,
+                    ticket_require_description=True,
+                )
+            )
 
         try:
             session = self._login(url, user.username)
+            body = {"role_name": role.name, "duration_seconds": 600}
 
-            # Empty description should fail with 400
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                },
-            )
+            resp = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
             assert resp.status_code == 400
 
-            # With description should succeed
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "valid reason",
-                },
+                json={**body, "description": "valid reason"},
             )
             assert resp.status_code == 201
         finally:
@@ -448,203 +374,103 @@ class TestTicketRequests:
 
     def test_admin_list_filter(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
         """Admin can filter ticket requests by status."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=False,
-            ))
+            user = self._create_user(api)
+            first = self._create_requestable_role(api)
+            second = self._create_requestable_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
 
-            def create_request():
+            def create_request(role):
                 resp = session.post(
                     f"{url}/@warpgate/api/ticket-requests",
-                    json={"target_name": target.name, "description": "filter test"},
+                    json={
+                        "role_name": role.name,
+                        "duration_seconds": 600,
+                        "description": "filter test",
+                    },
                 )
                 assert resp.status_code == 201
                 return resp.json()["request"]["id"]
 
-            # A user can hold only one pending request per target, so the
-            # first one is approved before the second is created
-            approved_id = create_request()
+            approved_id = create_request(first)
+            pending_id = create_request(second)
             with admin_client(url) as api:
                 api.approve_ticket_request(approved_id)
-            pending_id = create_request()
-
-            with admin_client(url) as api:
-                pending = api.get_ticket_requests(status=sdk.TicketRequestStatus.PENDING)
+                pending = api.get_ticket_requests(
+                    status=sdk.TicketRequestStatus.PENDING
+                )
             pending_ids = {r.id for r in pending}
             assert pending_id in pending_ids
             assert approved_id not in pending_ids
         finally:
             _disable_self_service(url)
 
-    def test_revoke_self_service_ticket(
+    def test_invalid_durations_rejected(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
-        """User can revoke their own self-service tickets."""
+        """Negative, zero, below-minimum and above-maximum durations are refused."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=True,
-            ))
+            user, role = self._setup_user_and_role(api, max_duration_seconds=1800)
+            api.update_parameters(
+                _default_params(
+                    ticket_self_service_enabled=True,
+                    ticket_max_duration_seconds=7200,
+                )
+            )
 
         try:
             session = self._login(url, user.username)
+            for duration in (-100, 0, 30, 59, 1801, 7201):
+                resp = session.post(
+                    f"{url}/@warpgate/api/ticket-requests",
+                    json={
+                        "role_name": role.name,
+                        "description": "test",
+                        "duration_seconds": duration,
+                    },
+                )
+                assert resp.status_code == 400, f"{duration}: {resp.text}"
 
-            # Create a ticket
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={"target_name": target.name, "description": "temp access"},
-            )
-            assert resp.status_code == 201
-            secret = resp.json()["auto_approved_ticket_secret"]
-            assert secret is not None
-
-            # List my tickets
-            resp = session.get(f"{url}/@warpgate/api/my-tickets")
-            assert resp.status_code == 200
-            tickets = resp.json()
-            my_ticket = [t for t in tickets if t["target_name"] == target.name]
-            assert len(my_ticket) >= 1
-            ticket_id = my_ticket[0]["id"]
-
-            # Revoke it
-            resp = session.delete(f"{url}/@warpgate/api/my-tickets/{ticket_id}")
-            assert resp.status_code == 204
-
-            # Ticket should no longer work
-            verify_session = requests.Session()
-            verify_session.verify = False
-            resp = verify_session.get(
-                f"{url}/some/path?warpgate-target={target.name}",
-                headers={"Authorization": f"Warpgate {secret}"},
-                allow_redirects=False,
-            )
-            assert resp.status_code // 100 != 2
-        finally:
-            _disable_self_service(url)
-
-    def test_negative_duration_rejected(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """Negative or zero duration should be rejected."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=True,
-            ))
-
-        try:
-            session = self._login(url, user.username)
-
-            # Negative duration
+            # Exactly the role's maximum is fine
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
                 json={
-                    "target_name": target.name,
+                    "role_name": role.name,
                     "description": "test",
-                    "duration_seconds": -100,
-                },
-            )
-            assert resp.status_code == 400
-
-            # Zero duration
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "test",
-                    "duration_seconds": 0,
-                },
-            )
-            assert resp.status_code == 400
-
-            # Too short duration
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "test",
-                    "duration_seconds": 30,
-                },
-            )
-            assert resp.status_code == 400
-        finally:
-            _disable_self_service(url)
-
-    def test_unsupported_uses_field_is_ignored(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """The ticket request API ignores unsupported 'uses' fields."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            user, target, role = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(_default_params(
-                ticket_self_service_enabled=True,
-                ticket_auto_approve_existing_access=True,
-            ))
-
-        try:
-            session = self._login(url, user.username)
-
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "test",
-                    "uses": -1,
-                },
-            )
-            assert resp.status_code == 201
-
-            resp = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={
-                    "target_name": target.name,
-                    "description": "test",
-                    "uses": 0,
+                    "duration_seconds": 1800,
                 },
             )
             assert resp.status_code == 201
         finally:
-            _disable_self_service(url)
-
+            with admin_client(url) as api:
+                api.update_parameters(
+                    _default_params(
+                        ticket_self_service_enabled=False,
+                        ticket_max_duration_seconds=None,
+                    )
+                )
 
     def test_default_duration_fills_an_omitted_one(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
     ):
         """A request without a duration gets the configured default, capped by
-        the global and the target's maximum. A named duration wins. Without a
-        default an omitted duration gets the maximum, as before."""
+        the global and the role's maximum. A named duration wins. Without a
+        default an omitted duration gets the maximum."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, _ = self._setup_user_and_target(api, echo_server_port)
-            _, capped, _ = self._setup_user_and_target(
-                api, echo_server_port, ticket_max_duration_seconds=600
-            )
-            role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
-            api.add_user_role(user.id, role.id)
-            api.add_target_role(capped.id, role.id)
+            user = self._create_user(api)
+            plain = self._create_requestable_role(api)
+            capped = self._create_requestable_role(api, max_duration_seconds=600)
 
         def set_policy(default, maximum):
             response = requests.put(
@@ -652,7 +478,6 @@ class TestTicketRequests:
                 headers={"X-Warpgate-Token": "token-value"},
                 json={
                     "ticket_self_service_enabled": True,
-                    "ticket_auto_approve_existing_access": False,
                     "ticket_default_duration_seconds": default,
                     "ticket_max_duration_seconds": maximum,
                 },
@@ -662,8 +487,8 @@ class TestTicketRequests:
 
         session = self._login(url, user.username)
 
-        def requested(target_name, duration=None):
-            body = {"target_name": target_name}
+        def requested(role, duration=None):
+            body = {"role_name": role.name}
             if duration is not None:
                 body["duration_seconds"] = duration
             response = session.post(f"{url}/@warpgate/api/ticket-requests", json=body)
@@ -679,22 +504,22 @@ class TestTicketRequests:
 
         try:
             set_policy(None, 7200)
-            assert requested(target.name) == 7200
-            assert requested(capped.name) == 600
+            assert requested(plain) == 7200
+            assert requested(capped) == 600
 
             set_policy(300, 7200)
-            assert requested(target.name) == 300
-            assert requested(target.name, 120) == 120
-            assert requested(capped.name) == 300
+            assert requested(plain) == 300
+            assert requested(plain, 120) == 120
+            assert requested(capped) == 300
 
             set_policy(3600, 1800)
-            assert requested(target.name) == 1800
-            assert requested(capped.name) == 600
+            assert requested(plain) == 1800
+            assert requested(capped) == 600
             # A named duration above the maximum is refused (HTTP 400)
-            assert requested(capped.name, 900) == 400
+            assert requested(capped, 900) == 400
 
             set_policy(3600, None)
-            assert requested(target.name) == 3600
+            assert requested(plain) == 3600
 
             # Below the shortest duration a request may name
             response = requests.put(
@@ -708,112 +533,29 @@ class TestTicketRequests:
             set_policy(None, None)
             _disable_self_service(url)
 
-    @pytest.mark.parametrize("approve_permanent", [True, False])
-    def test_permanent_request_approval_does_not_issue_a_ticket(
+    def test_removed_endpoints_are_gone(
         self,
-        echo_server_port,
         shared_wg: WarpgateProcess,
-        approve_permanent,
     ):
+        """Targets are no longer requested and nothing is activated."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
-            user, target, _ = self._setup_user_and_target(api, echo_server_port)
-            api.update_parameters(
-                _default_params(ticket_self_service_enabled=True, ticket_max_uses=1)
-            )
+            user, _ = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
 
         try:
             session = self._login(url, user.username)
-            request_url = f"{url}/@warpgate/api/ticket-requests"
-            response = session.post(
-                request_url,
-                json={"target_name": target.name, "permanent": True},
+            resp = session.get(f"{url}/@warpgate/api/ticket-request-targets")
+            assert resp.status_code in (404, 405)
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests/{uuid4()}/activate"
             )
-            assert response.status_code == 201
-            request = response.json()["request"]
-            assert request["permanent"]
-            assert request["status"] == "Pending"
-            assert request["ticket_id"] is None
-            activate_url = f"{request_url}/{request['id']}/activate"
-            assert session.post(activate_url).status_code == 404
-
-            with admin_client(url) as api:
-                approved = api.approve_ticket_request(
-                    request["id"], permanent=approve_permanent
-                )
-            assert approved.permanent is approve_permanent
-            assert approved.ticket_id is None
-            result = session.post(activate_url)
-            if approve_permanent:
-                assert result.status_code == 404
-            else:
-                assert result.status_code == 200
-                assert result.json()["request"]["requested_duration_seconds"] == 300
+            assert resp.status_code in (404, 405)
+            # A target request has no role to ask for
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"target_name": "anything", "description": "x"},
+            )
+            assert resp.status_code // 100 == 4
         finally:
             _disable_self_service(url)
-
-    def test_role_holders_only_target_is_hidden_from_everyone_else(
-        self,
-        echo_server_port,
-        shared_wg: WarpgateProcess,
-    ):
-        """With all targets shown for requests, a target limited to role
-        holders is neither listed nor requestable for a user without its
-        role, and the refusal looks like a missing target."""
-        url = f"https://localhost:{shared_wg.http_port}"
-        with admin_client(url) as api:
-            holder, target, _ = self._setup_user_and_target(api, echo_server_port)
-            outsider = api.create_user(
-                sdk.CreateUserRequest(username=f"user-{uuid4()}")
-            )
-            api.create_password_credential(
-                outsider.id, sdk.NewPasswordCredential(password="123")
-            )
-            api.update_target(
-                target.id,
-                sdk.TargetDataRequest(
-                    name=target.name,
-                    options=target.options,
-                    require_approval=False,
-                    ticket_requests_disabled=False,
-                    ticket_requests_role_holders_only=True,
-                    ticket_require_approval=True,
-                ),
-            )
-            api.update_parameters(
-                _default_params(
-                    ticket_self_service_enabled=True,
-                    ticket_request_show_all_targets=True,
-                )
-            )
-
-        try:
-            session = self._login(url, outsider.username)
-            listed = session.get(f"{url}/@warpgate/api/ticket-request-targets")
-            listed.raise_for_status()
-            assert target.name not in {item["name"] for item in listed.json()}
-            refused = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={"target_name": target.name, "description": "root please"},
-            )
-            assert refused.status_code == 400
-            assert "Target not found" in refused.text
-
-            session = self._login(url, holder.username)
-            listed = session.get(f"{url}/@warpgate/api/ticket-request-targets")
-            listed.raise_for_status()
-            assert target.name in {item["name"] for item in listed.json()}
-            created = session.post(
-                f"{url}/@warpgate/api/ticket-requests",
-                json={"target_name": target.name, "description": "maintenance"},
-            )
-            assert created.status_code == 201
-            assert created.json()["request"]["status"] == "Pending"
-        finally:
-            with admin_client(url) as api:
-                api.update_parameters(
-                    _default_params(
-                        ticket_self_service_enabled=False,
-                        ticket_request_show_all_targets=False,
-                    )
-                )

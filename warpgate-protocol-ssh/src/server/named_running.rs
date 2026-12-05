@@ -1,4 +1,5 @@
-//! Accepted named operations, from acceptance until their one finished record
+//! Accepted registered commands ("operations" here), from acceptance until
+//! their one finished record
 
 use std::collections::HashMap;
 

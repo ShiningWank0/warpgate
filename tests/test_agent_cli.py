@@ -87,13 +87,13 @@ class _Gateway:
             **kwargs,
         )
 
-    def create_agent(self):
+    def create_agent(self, role_id=None):
         name = f"agent-e2e-{uuid4().hex[:8]}"
         resp = self.admin("POST", "/agents", json={"username": name})
         assert resp.status_code == 201, resp.text
         agent = resp.json()
         with admin_client(self.url) as api:
-            api.add_user_role(agent["id"], self.role_id)
+            api.add_user_role(agent["id"], role_id or self.role_id)
         expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         resp = self.admin(
             "POST",
@@ -146,6 +146,16 @@ class _Gateway:
             }
         )
         return env
+
+    def logged(self, agent, event):
+        with admin_client(self.url) as api:
+            return [
+                entry.values
+                for entry in api.get_logs(
+                    sdk.GetLogsRequest(username=agent["username"], limit=200)
+                )
+                if (entry.values or {}).get("_type") == event
+            ]
 
     def agent_sessions(self, agent):
         with admin_client(self.url) as api:
@@ -256,6 +266,100 @@ class TestAgentCli:
         assert again.returncode == 0, again.stderr
         assert _json(again.stderr)["data"]["connection"] == "opened"
         assert len(gw.agent_sessions(agent)) == 2
+        _cli(env, "session", "close", gw.target.name)
+
+    def test_each_command_in_one_connection_is_checked(
+        self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
+    ):
+        """A role without "any command": in one shared connection, an
+        assigned registered command runs, others are refused, the connection
+        stays usable, and every command leaves its audit record."""
+        ssh_port = processes.start_ssh_server(
+            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
+        )
+        wait_port(ssh_port)
+        gw = _Gateway(processes, tmp_path, ssh_port)
+        suffix = uuid4().hex[:8]
+        echo_name, touch_name = f"echo-{suffix}", f"touch-{suffix}"
+        with admin_client(gw.url) as api:
+            echo, touch = (
+                api.create_registered_command(
+                    sdk.RegisteredCommandData(
+                        name=name, description="", program=program, args=args, params=params
+                    )
+                )
+                for name, program, args, params in [
+                    (echo_name, "/bin/echo", "{word}", "word = enum alpha,beta"),
+                    (touch_name, "/bin/touch", "/tmp/changed", ""),
+                ]
+            )
+            role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"), any_command=False)
+            api.update_role_commands(
+                role.id,
+                sdk.RoleCommandsView(
+                    any_command=False, secrets_unmasked=False, command_ids=[echo.id]
+                ),
+            )
+            api.add_target_role(gw.target.id, role.id)
+        agent, token = gw.create_agent(role_id=role.id)
+        env = gw.cli_env(token)
+        key_file = gw.add_agent_key(agent)
+        env["WARPGATE_AGENT_SSH_KEY_FILE"] = str(key_file)
+        env["WARPGATE_AGENT_NAME"] = agent["username"]
+
+        def ssh(*command):
+            run = _cli(env, "--json", "ssh", gw.target.name, "--", *command, timeout=timeout)
+            return run.returncode, run.stdout, _json(run.stderr)
+
+        status, out, summary = ssh(echo_name, "word=alpha")
+        assert (status, out) == (0, b"alpha\n"), summary
+        assert summary["data"]["connection"] == "opened"
+
+        # Not assigned, and not registered at all: the same refusal, and the
+        # shared connection stays open for the next command
+        for command in [[touch_name], ["id"]]:
+            status, out, summary = ssh(*command)
+            assert status == 5 and out == b"", summary
+            assert summary["error"]["kind"] == "not_allowed"
+            assert summary["error"]["reason"] == "command_not_available"
+            check = _cli(env, "--json", "session", "check", gw.target.name)
+            assert _json(check.stdout)["data"]["open"] is True
+
+        status, out, summary = ssh(echo_name, "word=beta")
+        assert (status, out) == (0, b"beta\n"), summary
+        assert summary["data"]["connection"] == "reused"
+
+        [session] = gw.agent_sessions(agent)
+        container = processes.ssh_containers[ssh_port]
+        changed = subprocess.run(["docker", "exec", container, "test", "-e", "/tmp/changed"])
+        assert changed.returncode != 0
+
+        # Every command has its record, all in that one session
+        requested = gw.logged(agent, "SshCommandRequested1")
+        assert [e.get("command_line") for e in requested] == [
+            "'/bin/echo' 'alpha'",
+            "'/bin/echo' 'beta'",
+        ], requested
+        denied = [e for e in gw.logged(agent, "SshCommandDenied1") if e.get("kind") == "exec"]
+        assert sorted(e.get("reason") for e in denied) == ["not_permitted", "unknown_command"], denied
+        assert {e.get("session") for e in requested + denied} == {str(session.id)}
+
+        # No shell: an interactive login with the agent's key is refused
+        shell = subprocess.run(
+            [
+                "ssh", "-T", "-F", "/dev/null",
+                "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "BatchMode=yes",
+                "-i", str(key_file), "-p", str(gw.wg.ssh_port),
+                f"{agent['username']}:{gw.target.name}@localhost",
+            ],
+            input=b"echo shell-ran\n",
+            capture_output=True,
+            timeout=timeout,
+        )
+        assert shell.returncode == 255 and b"shell-ran" not in shell.stdout
+        assert b"warpgate: refused: registered_commands_only: " in shell.stderr, shell.stderr
         _cli(env, "session", "close", gw.target.name)
 
     def test_only_the_registered_key_logs_an_agent_in(

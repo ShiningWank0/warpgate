@@ -27,6 +27,7 @@ pub enum RoleRequestRefusal {
 
 /// Whether a request for a role may be filed. `holds_required_role` is true
 /// when the role names no role its requesters must hold
+#[allow(clippy::fn_params_excessive_bools)]
 pub const fn may_request_role(
     self_service_enabled: bool,
     requestable: bool,

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { faEyeSlash, faTicket } from '@fortawesome/free-solid-svg-icons'
+    import { faTicket } from '@fortawesome/free-solid-svg-icons'
     import {
         Alert,
         Button,
@@ -9,7 +9,6 @@
         ModalFooter,
     } from '@sveltestrap/sveltestrap'
     import AsyncButton from 'common/AsyncButton.svelte'
-    import ConnectionInstructions from 'common/ConnectionInstructions.svelte'
     import {
         formatDurationAsHumantime,
         parseHumantimeDuration,
@@ -17,17 +16,15 @@
     import EmptyState from 'common/EmptyState.svelte'
     import { stringifyError } from 'common/errors'
     import { routeQueryParams } from 'common/helpers'
-    import InfoBox from 'common/InfoBox.svelte'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import { statusColor, statusIcon } from 'common/ticketRequestStatus'
     import {
-        type ActivatedTicketTargetInfo,
         api,
         type MyTicketModel,
         type TicketRequestModel,
+        type TicketRequestRole,
         TicketRequestStatus,
-        type TicketRequestTarget,
     } from 'gateway/lib/api'
     import { serverInfo } from 'gateway/lib/store'
     import { onMount } from 'svelte'
@@ -36,23 +33,21 @@
     // Matches the server-side limit in warpgate-core/src/ticket_requests.rs
     const DESCRIPTION_MAX_LENGTH = 2000
 
-    // Prefill from #/ticket-requests?target=x&description=y&duration=8h
-    // `target` is what makes such a link meaningful; the other params are only
+    // Prefill from #/ticket-requests?role=x&description=y&duration=8h
+    // `role` is what makes such a link meaningful; the other params are only
     // honoured alongside it, so a link can't open a plausible-looking prefilled
-    // request against whichever target happens to be first in the dropdown.
+    // request for whichever role happens to be first in the dropdown.
     const urlParams = routeQueryParams()
-    const paramTarget = urlParams.get('target')
-    const paramDescription = paramTarget ? urlParams.get('description') : null
-    const paramDuration = paramTarget ? urlParams.get('duration') : null
+    const paramRole = urlParams.get('role')
+    const paramDescription = paramRole ? urlParams.get('description') : null
+    const paramDuration = paramRole ? urlParams.get('duration') : null
 
     let error: string | undefined = $state()
     let success: string | undefined = $state()
-    let lastSecret: string | undefined = $state()
-    let lastTarget: ActivatedTicketTargetInfo | undefined = $state()
     let requests: TicketRequestModel[] | undefined = $state()
     let tickets: MyTicketModel[] | undefined = $state()
-    let ticketRequestTargets: TicketRequestTarget[] | undefined = $state()
-    let showForm = $state(!!paramTarget)
+    let requestableRoles: TicketRequestRole[] | undefined = $state()
+    let showForm = $state(!!paramRole)
     let showAllRequests = $state(false)
     let now = $state(Date.now())
 
@@ -74,7 +69,7 @@
         return requests.slice(0, REQUEST_PAGE_SIZE)
     })
 
-    let selectedTarget = $state(paramTarget ?? '')
+    let selectedRole = $state(paramRole ?? '')
     let description = $state(
         [...(paramDescription ?? '')].slice(0, DESCRIPTION_MAX_LENGTH).join(''),
     )
@@ -85,14 +80,11 @@
         paramDuration || formatDurationAsHumantime(FALLBACK_DURATION_SECONDS),
     )
     let durationTouched = $state(!!paramDuration)
-    let permanent = $state(false)
 
-    let selectedTicketRequestTarget = $derived(
-        ticketRequestTargets?.find(target => target.name === selectedTarget),
-    )
+    // Already the smaller of the role's and the global maximum
     let maxDurationSeconds = $derived(
-        selectedTicketRequestTarget?.ticketMaxDurationSeconds ??
-            $serverInfo?.ticketMaxDurationSeconds,
+        requestableRoles?.find(role => role.name === selectedRole)
+            ?.maxDurationSeconds,
     )
 
     // Capped as the server caps a request without a duration
@@ -114,13 +106,13 @@
         durationText = formatDurationAsHumantime(defaultDurationSeconds)
     })
 
-    let unavailableTarget = $derived.by(() => {
-        if (!selectedTarget || !ticketRequestTargets) {
+    let unavailableRole = $derived.by(() => {
+        if (!selectedRole || !requestableRoles) {
             return undefined
         }
-        return ticketRequestTargets.some(t => t.name === selectedTarget)
+        return requestableRoles.some(r => r.name === selectedRole)
             ? undefined
-            : selectedTarget
+            : selectedRole
     })
 
     let durationSeconds = $derived(parseHumantimeDuration(durationText))
@@ -146,23 +138,22 @@
     )
 
     let formInvalid = $derived(
-        (!permanent && !!durationError) ||
-            descriptionMissing ||
-            !!unavailableTarget,
+        !!durationError || descriptionMissing || !!unavailableRole,
     )
 
     async function load() {
-        const [r, t, trt] = await Promise.all([
+        const [r, t, roles] = await Promise.all([
             api.getMyTicketRequests(),
             api.getMyTickets(),
-            api.getTicketRequestTargets(),
+            // 403 when ticket requests are switched off: nothing to request
+            api.getTicketRequestRoles().catch(() => []),
         ])
         requests = r
         tickets = t
-        ticketRequestTargets = trt
+        requestableRoles = roles
         // Never override an explicit selection
-        if (ticketRequestTargets[0] && !selectedTarget) {
-            selectedTarget = ticketRequestTargets[0].name
+        if (requestableRoles[0] && !selectedRole) {
+            selectedRole = requestableRoles[0].name
         }
     }
 
@@ -174,30 +165,18 @@
         }
         error = undefined
         success = undefined
-        lastSecret = undefined
-        lastTarget = undefined
         try {
-            const result = await api.createTicketRequest({
+            await api.createTicketRequest({
                 createTicketRequestBody: {
-                    targetName: selectedTarget,
-                    durationSeconds: permanent
-                        ? undefined
-                        : durationSeconds || undefined,
-                    permanent,
+                    roleName: selectedRole,
+                    durationSeconds: durationSeconds || undefined,
                     description: description || undefined,
                 },
             })
-            if (result.autoApprovedTicketSecret) {
-                success = 'Ticket was auto-approved'
-                lastSecret = result.autoApprovedTicketSecret
-                lastTarget = result.target
-            } else {
-                success = 'Request submitted and is pending admin approval'
-            }
+            success = 'Request submitted and is pending admin approval'
             showForm = false
             description = ''
             descriptionTouched = false
-            permanent = false
             await load()
         } catch (err) {
             error = await stringifyError(err)
@@ -208,30 +187,7 @@
     function openRequestForm() {
         showForm = true
         error = undefined
-        success = undefined
-        lastSecret = undefined
-        lastTarget = undefined
         descriptionTouched = false
-    }
-
-    async function activateRequest(request: TicketRequestModel) {
-        error = undefined
-        success = undefined
-        lastSecret = undefined
-        lastTarget = undefined
-        try {
-            const result = await api.activateTicketRequest({ id: request.id })
-            if (result.secret) {
-                success = 'Ticket activated'
-                lastSecret = result.secret
-                lastTarget = result.target
-            }
-            showForm = false
-            await load()
-        } catch (err) {
-            error = await stringifyError(err)
-            throw err
-        }
     }
 
     async function deleteTicket(ticket: MyTicketModel) {
@@ -251,7 +207,7 @@
         class="btn btn-primary ms-auto"
         onclick={openRequestForm}
     >
-        Request access
+        Request a role
     </button>
 </div>
 
@@ -263,53 +219,31 @@
     <Alert color="success" fade={false}>
         {success}
     </Alert>
-    {#if lastSecret && lastTarget}
-        <div class="my-5">
-            <InfoBox class="mb-2" variant="warning">
-                <strong>Personal use only</strong>
-                &mdash; do not share this secret. It grants access as your
-                account.
-            </InfoBox>
-            <InfoBox class="mb-3" icon={faEyeSlash}>
-                The secret is only shown once &mdash; you won't be able to see
-                it again.
-            </InfoBox>
-            <ConnectionInstructions
-                targetName={lastTarget.name}
-                targetKind={lastTarget.kind}
-                username={$serverInfo?.username}
-                ticketSecret={lastSecret}
-                targetExternalHost={lastTarget.externalHost}
-                targetDefaultDatabaseName={lastTarget.defaultDatabaseName}
-            />
-        </div>
-    {/if}
 {/if}
 
 <Loadable promise={initPromise}>
     <Modal isOpen={showForm} toggle={() => (showForm = false)}>
         <ModalBody>
-            <h4 class="mb-3">Request access</h4>
+            <h4 class="mb-3">Request a role</h4>
 
-            {#if ticketRequestTargets?.length}
-                {#if unavailableTarget}
+            {#if requestableRoles?.length}
+                {#if unavailableRole}
                     <Alert color="warning" fade={false}>
-                        <strong>{unavailableTarget}</strong>
-                        is not available for ticket requests. Select a target
-                        below.
+                        <strong>{unavailableRole}</strong>
+                        cannot be requested. Select a role below.
                     </Alert>
                 {/if}
 
                 <form onsubmit={e => e.preventDefault()}>
-                    <FormGroup floating label="Target">
+                    <FormGroup floating label="Role">
                         <select
-                            bind:value={selectedTarget}
+                            bind:value={selectedRole}
                             class="form-control"
                             required
                         >
-                            {#each ticketRequestTargets as target (target.name)}
-                                <option value={target.name}>
-                                    {target.name}
+                            {#each requestableRoles as role (role.name)}
+                                <option value={role.name}>
+                                    {role.name}
                                 </option>
                             {/each}
                         </select>
@@ -338,20 +272,7 @@
                         {/if}
                     </FormGroup>
 
-                    <FormGroup floating label="Access duration">
-                        <select class="form-select" bind:value={permanent}>
-                            <option value={false}>Temporary ticket</option>
-                            <option value={true}>Permanent role change</option>
-                        </select>
-                    </FormGroup>
-
-                    {#if permanent}
-                        <small class="text-muted">
-                            An approved permanent request is applied through the
-                            gateway's access configuration.
-                        </small>
-                    {:else}
-                        <FormGroup floating label="Duration">
+                    <FormGroup floating label="Duration">
                             <input
                                 type="text"
                                 bind:value={durationText}
@@ -377,13 +298,12 @@
                                 </small>
                             {/if}
                         </FormGroup>
-                    {/if}
                 </form>
-            {:else if ticketRequestTargets}
+            {:else if requestableRoles}
                 <EmptyState
-                    title="No targets available"
-                    hint={unavailableTarget
-                        ? `${unavailableTarget} is not available for ticket requests.`
+                    title="No roles to request"
+                    hint={unavailableRole
+                        ? `${unavailableRole} cannot be requested.`
                         : ''}
                 />
             {/if}
@@ -393,7 +313,7 @@
                 color="primary"
                 class="modal-button"
                 click={createRequest}
-                disabled={formInvalid || !ticketRequestTargets?.length}
+                disabled={formInvalid || !requestableRoles?.length}
             >
                 Submit request
             </AsyncButton>
@@ -421,15 +341,29 @@
                             <Fa icon={statusIcon(request.status)} fw />
                         </span>
                         <div class="me-auto">
-                            <strong>{request.targetName}</strong>
+                            <strong>
+                                {request.roleName ?? request.targetName}
+                            </strong>
                             <small class="d-block text-muted">
                                 {request.status}
-                                {' · '}
-                                {request.permanent ? 'Permanent' : 'Temporary'}
-                                {#if request.permanent &&
-                                    request.status ===
-                                        TicketRequestStatus.Approved}
-                                    · Approved for a configuration change
+                                {#if request.requestedDurationSeconds}
+                                    {' · '}
+                                    {formatDurationAsHumantime(
+                                        request.requestedDurationSeconds,
+                                    )}
+                                {/if}
+                                {#if request.status ===
+                                    TicketRequestStatus.Approved &&
+                                    request.grantExpiresAt}
+                                    {@const ended =
+                                        request.grantExpiresAt.getTime() <=
+                                        now}
+                                    · {ended ? 'Ended' : 'Ends'}
+                                    {#key ended}
+                                        <RelativeDate
+                                            date={request.grantExpiresAt}
+                                        />
+                                    {/key}
                                 {/if}
                                 {#if request.denyReason}
                                     &mdash; {request.denyReason}
@@ -441,16 +375,6 @@
                                 >
                             {/if}
                         </div>
-                        {#if request.status === TicketRequestStatus.Approved &&
-                            !request.permanent &&
-                            !request.ticketId}
-                            <AsyncButton
-                                color="success"
-                                click={() => activateRequest(request)}
-                            >
-                                Activate
-                            </AsyncButton>
-                        {/if}
                         <small class="text-muted flex-shrink-0">
                             <RelativeDate date={request.created} />
                         </small>

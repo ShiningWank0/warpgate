@@ -2,7 +2,14 @@
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import AdminName from 'admin/lib/AdminName.svelte'
     import AppearancePicker from 'admin/lib/AppearancePicker.svelte'
-    import { api, type Role, type Target, type User } from 'admin/lib/api'
+    import {
+        api,
+        type RegisteredCommandView,
+        type Role,
+        type RoleCommandsView,
+        type Target,
+        type User,
+    } from 'admin/lib/api'
     import { adminRegion } from 'admin/lib/appearanceMarks'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
@@ -26,9 +33,37 @@
     setCurrentSidebarSubtitle(() => role?.name)
     const initPromise = init()
 
+    let commands: RoleCommandsView | undefined = $state()
+    let registered: RegisteredCommandView[] = $state([])
+    let commandsError: string | null = $state(null)
+
     async function init() {
         role = await api.getRole({ id: params.id })
+        ;[commands, registered] = await Promise.all([
+            api.getRoleCommands({ id: params.id }),
+            api.getRegisteredCommands(),
+        ])
         return role
+    }
+
+    function toggleCommand(id: string, checked: boolean) {
+        if (!commands) return
+        commands.commandIds = checked
+            ? [...commands.commandIds, id]
+            : commands.commandIds.filter(c => c !== id)
+    }
+
+    async function saveCommands() {
+        if (!commands) return
+        commandsError = null
+        try {
+            commands = await api.updateRoleCommands({
+                id: params.id,
+                roleCommandsView: commands,
+            })
+        } catch (err) {
+            commandsError = await stringifyError(err)
+        }
     }
 
     function loadUsers(): rx.Observable<PaginatedResponse<User>> {
@@ -123,6 +158,73 @@
                     </label>
                 </div>
             </fieldset>
+
+            {#if commands}
+                <h4 class="mt-4">Commands</h4>
+                <fieldset disabled={!$adminPermissions.accessRolesEdit}>
+                    <label class="d-flex align-items-center" for="anyCommand">
+                        <Input
+                            id="anyCommand"
+                            type="switch"
+                            bind:checked={commands.anyCommand}
+                        />
+                        <div>Any command on this role's targets</div>
+                    </label>
+                    {#if !commands.anyCommand}
+                        <div class="ms-4 mt-2">
+                            {#each registered as command (command.id)}
+                                <label class="d-flex align-items-center">
+                                    <Input
+                                        type="checkbox"
+                                        checked={commands.commandIds.includes(
+                                            command.id,
+                                        )}
+                                        on:change={e =>
+                                            toggleCommand(
+                                                command.id,
+                                                (e.target as HTMLInputElement)
+                                                    .checked,
+                                            )}
+                                    />
+                                    <code class="ms-2">{command.name}</code>
+                                    {#if command.description}
+                                        <small class="text-muted ms-2"
+                                            >{command.description}</small
+                                        >
+                                    {/if}
+                                </label>
+                            {:else}
+                                <Alert color="info"
+                                    >No commands registered. Without any, this
+                                    role allows nothing on its targets.</Alert
+                                >
+                            {/each}
+                        </div>
+                    {/if}
+                    <label
+                        class="d-flex align-items-center mt-2"
+                        for="secretsUnmasked"
+                    >
+                        <Input
+                            id="secretsUnmasked"
+                            type="switch"
+                            bind:checked={commands.secretsUnmasked}
+                        />
+                        <div>Do not mask secrets in output</div>
+                    </label>
+                </fieldset>
+                {#if commandsError}
+                    <Alert color="danger">{commandsError}</Alert>
+                {/if}
+                <AsyncButton
+                    class="mt-2"
+                    color="primary"
+                    disabled={!$adminPermissions.accessRolesEdit}
+                    click={saveCommands}
+                >
+                    Save commands
+                </AsyncButton>
+            {/if}
 
             <h4 class="mt-4">Appearance</h4>
             <AppearancePicker

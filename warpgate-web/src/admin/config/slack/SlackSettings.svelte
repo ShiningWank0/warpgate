@@ -54,16 +54,6 @@
             label: 'Work logs channel ID',
             kind: 'text',
         },
-        {
-            key: 'chat_approval.targets',
-            label: 'Targets decided in Slack',
-            kind: 'list',
-        },
-        {
-            key: 'chat_approval.max_duration',
-            label: 'Longest duration decided in Slack',
-            kind: 'text',
-        },
         { key: 'alert_events', label: 'Alert events', kind: 'list' },
         { key: 'proxy', label: 'Proxy', kind: 'text' },
         { key: 'admin_url', label: 'Admin interface URL', kind: 'text' },

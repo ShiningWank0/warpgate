@@ -32,6 +32,11 @@ These properties are enforced by the gateway, not by the client:
 * **Roles decide the targets.** After login the agent selects a target with
   `<agent>:<target>` as the SSH user name, and the gateway checks the agent's
   roles exactly as for a person.
+* **Roles decide the commands.** The gateway checks every request in the
+  session against the agent's roles, as for a person. A role without "any
+  command" lets the agent run only the registered commands assigned to it:
+  no shell, terminal, subsystem or forwarding of any kind. See
+  [registered commands](registered-commands.md) (Japanese).
 * **The API credential stays narrow.** An agent credential (`wgagent_…` in
   the `X-Warpgate-Token` header) reaches only the endpoints under
   `/@warpgate/api/agent/`. The allow-list is one function,
@@ -343,7 +348,7 @@ without passing the command on to the target. OpenSSH prints the line like
 any remote error output and exits with 255:
 
 ```text
-warpgate: refused: operation_not_available: No such operation is available to you on this target.
+warpgate: refused: command_not_available: No such command is available to you on this target.
 ```
 
 The gateway does not answer with an SSH request failure here: OpenSSH drops
@@ -360,14 +365,21 @@ target or the gateway's configuration.
 | `reason` | Refused because | What to do |
 | --- | --- | --- |
 | `channel_not_allowed` | The target's channel policy does not allow this kind of request | Do not retry; ask an administrator or use another target |
-| `operations_unavailable` | The target has named operations but cannot run them as set up (channel policy not exec-only, or a catalog that does not load) | Tell an administrator |
-| `malformed_request` | The target only runs named operations, and the command is not `operation key=value …` | Send an operation name and arguments, single spaces |
+| `registered_commands_only` | The agent's roles allow only registered commands on this target, and the request was a shell, terminal, subsystem or forwarding | Send `-- <command> key=value …` |
+| `no_access` | The agent no longer holds a role that includes the target (removed, or the grant ended) | Do not retry; request the role again or ask an administrator |
+| `check_failed` | The gateway could not read the permissions | Retry later; tell an administrator if it persists |
+| `malformed_request` | The request is not `<command> key=value …` | Send a command name and arguments, single spaces |
 | `request_too_long` | Longer than the gateway accepts (2048 bytes) | Shorten it |
-| `operation_not_available` | No such operation for this agent: not in the catalog, or a change operation that is not allowed | Use only the operations the operator listed |
-| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the operation's declaration | Give each argument once, with a value of its type |
+| `command_not_available` | No such registered command, or one the agent's roles do not assign (the two are not told apart) | Use only the registered commands the roles assign |
+| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the command's declaration | Give each argument once, with a value of its type |
 
-See
-[named operations](named-operations.md) for which codes are merged and why.
+The permissions are checked before the arguments, so an unassigned command
+with wrong arguments is also `command_not_available`. The audit record keeps
+the finer reason (`unknown_command`, `not_permitted`, …). See
+[registered commands](registered-commands.md) (Japanese) for how roles
+assign commands. A refused command does not close the shared connection: the
+next command runs as usual.
+
 A refusal line alone is not trusted: the remote command's own output could
 contain one, so it counts only when ssh exits with 255. A command on the
 target that prints such a line and exits with 255 looks the same to the

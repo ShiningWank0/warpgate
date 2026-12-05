@@ -505,13 +505,14 @@ mod tests {
             )
             .is_err()
         );
+        // Not a setting saved here any more: ignored
         assert!(
             check_saved::<Discord>(
                 &file,
                 &json!({"enabled": false, "chat_approval": {"max_duration": "30d"}}),
                 None
             )
-            .is_err()
+            .is_ok()
         );
         // A saved fix makes switching on possible
         assert!(

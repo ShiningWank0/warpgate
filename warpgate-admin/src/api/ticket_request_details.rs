@@ -78,7 +78,7 @@ pub async fn batch_resolve_ticket_request_names(
     let mut out = Vec::with_capacity(requests.len());
     for r in requests {
         let subject = request_subject(db, &r).await?;
-        let weight = request_weight(db, &subject).await?;
+        let weight = request_weight(&subject);
         let role_name = match (&subject, r.role_id) {
             (warpgate_core::ticket_requests::RequestSubject::Role(role), _) => {
                 Some(role.name.clone())
@@ -111,4 +111,101 @@ pub async fn batch_resolve_ticket_request_names(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ActiveModelTrait, Database, Set};
+    use serde_json::json;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_entities::Role;
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    /// The admin request list says, on the row itself, whether a request
+    /// asks for a role that allows any command or shows secrets unmasked.
+    #[tokio::test]
+    async fn the_list_marks_heavy_requests() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let user_id = UserId(Uuid::new_v4());
+        User::ActiveModel {
+            id: Set(user_id),
+            username: Set("bob".into()),
+            description: Set(String::new()),
+            credential_policy: Set(json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            ldap_server_id: Set(None),
+            ldap_object_uuid: Set(None),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let mut requests = vec![];
+        for (name, any_command, secrets_unmasked) in [
+            ("plain", false, false),
+            ("root", true, false),
+            ("auditor", false, true),
+        ] {
+            let role_id = RoleId(Uuid::new_v4());
+            Role::ActiveModel {
+                id: Set(role_id),
+                name: Set(name.into()),
+                description: Set(String::new()),
+                is_default: Set(false),
+                provider: Set(None),
+                any_command: Set(any_command),
+                secrets_unmasked: Set(secrets_unmasked),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            requests.push(
+                TicketRequest::ActiveModel {
+                    id: Set(Uuid::new_v4()),
+                    user_id: Set(user_id),
+                    target_id: Set(None),
+                    role_id: Set(Some(role_id)),
+                    requested_duration_seconds: Set(Some(600)),
+                    permanent: Set(false),
+                    description: Set(String::new()),
+                    status: Set(TicketRequestStatus::Pending),
+                    resolved_by_user_id: Set(None),
+                    ticket_id: Set(None),
+                    created: Set(OffsetDateTime::now_utc()),
+                    resolved_at: Set(None),
+                    deny_reason: Set(None),
+                    denied_via: Set(None),
+                }
+                .insert(&db)
+                .await
+                .unwrap(),
+            );
+        }
+        let rows = batch_resolve_ticket_request_names(&db, requests)
+            .await
+            .unwrap();
+        let flags: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.role_name.as_deref().unwrap(),
+                    r.any_command,
+                    r.secrets_unmasked,
+                )
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                ("plain", false, false),
+                ("root", true, false),
+                ("auditor", false, true)
+            ]
+        );
+    }
 }

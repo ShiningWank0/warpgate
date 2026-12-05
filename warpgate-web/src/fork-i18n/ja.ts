@@ -427,8 +427,8 @@ const ja: Record<string, string> = {
     'Create agent': 'エージェントを作成',
     // admin/config/discord/DiscordLinks.svelte
     discord: 'Discord',
-    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions, and only for the targets the settings allow. People cannot link themselves.":
-        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内かつ設定で許可されたターゲットに限られます。自分自身で紐付けることはできません。',
+    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions. People cannot link themselves.":
+        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内に限られます。自分自身で紐付けることはできません。',
     'You have no permission to manage Discord links.':
         'Discord の紐付けを管理する権限がありません。',
     'Discord user ID (numeric)': 'Discord ユーザー ID（数値）',
@@ -474,9 +474,6 @@ const ja: Record<string, string> = {
     'Post periodic checks': '定期チェックを投稿',
     'Post vulnerabilities': '脆弱性を投稿',
     'Post work logs': '作業ログを投稿',
-    'Targets decided in Discord': 'Discord で承認・却下できるターゲット',
-    'Longest duration decided in Discord':
-        'Discord で承認・却下できる最長の期間',
     'Alert events': 'アラートにするイベント',
     'Record thread comments': 'スレッドの発言を記録',
     'Admin interface URL': '管理画面の URL',
@@ -487,8 +484,6 @@ const ja: Record<string, string> = {
     'You have no permission to change Slack settings.':
         'Slack の設定を変更する権限がありません。',
     'Workspace ID': 'ワークスペース ID',
-    'Targets decided in Slack': 'Slack で承認・却下できるターゲット',
-    'Longest duration decided in Slack': 'Slack で承認・却下できる最長の期間',
     Proxy: 'プロキシ',
     'App-level token': 'アプリレベルトークン',
     // admin/config/ldap/CreateLdapServer.svelte
@@ -567,29 +562,30 @@ const ja: Record<string, string> = {
     'Login banner': 'ログインバナー',
     'Optional message shown to users when they connect to a target: during SSH authentication, as a modal in the UI and proxied HTTP targets, on the RDP/VNC hold screen and as a PostgreSQL connection notice.':
         'ユーザーがターゲットに接続するときに表示する任意のメッセージです。SSH 認証中、UI およびプロキシされた HTTP ターゲットではモーダルとして、RDP/VNC では待機画面に、PostgreSQL では接続時の通知として表示されます。',
-    'Self-service tickets': 'セルフサービスチケット',
-    'Allow users to request tickets': 'ユーザーによるチケットの申請を許可',
-    'When enabled, authenticated users can request user-tied, time-limited access tickets from their profile page or via the API to a single target.':
-        '有効にすると、認証済みユーザーはプロフィールページまたは API から、単一のターゲットに対するユーザー専用の期限付きアクセスチケットを申請できます。',
-    'Auto-approve when user already has role-based access':
-        'ユーザーが既にロールによるアクセス権を持っている場合は自動承認',
+    'Role requests': 'ロールの申請',
+    'Allow users and agents to request roles':
+        'ユーザーとエージェントによるロールの申請を許可',
+    'A request asks for a role the requester does not hold, for a limited time. Approving it grants the role until the time is up; sessions that need it then end.':
+        '申請では、申請者が持っていないロールを期間を限って求めます。承認するとその期間だけロールが付与され、期間が過ぎるとそのロールを必要とするセッションは終了します。',
+    'Max request duration (blank = set per role)':
+        '申請の最大期間（空欄 = ロールごとに設定）',
+    "Applies to every role, with the role's own maximum. With neither, a request must name its duration.":
+        'すべてのロールに適用され、ロールごとの最大期間も適用されます。どちらもない場合、申請には期間の指定が必要です。',
+    'Roles that can be requested': '申請できるロール',
+    'Saved per role, apart from this form. Changing it needs the permission to assign roles.':
+        'ロールごとに、このフォームとは別に保存されます。変更にはロールを割り当てる権限が必要です。',
+    'Max duration (blank = global maximum)': '最大期間（空欄 = 全体の最大期間）',
+    'Who may request it': '申請できる人',
+    Anyone: '誰でも',
+    'Holders of {0}': '{0} の保持者',
+    'No roles': 'ロールがありません',
     'Require description on ticket requests':
         'チケット申請時に説明を必須にする',
-    'Show all targets in ticket request form':
-        'チケット申請フォームにすべてのターゲットを表示',
-    'When disabled, users only see targets they already have role-based access to.':
-        '無効にすると、ユーザーには既にロールによるアクセス権を持つターゲットのみが表示されます。',
     Limits: '制限',
-    'Default max ticket duration (blank = unlimited)':
-        'チケットのデフォルトの最大期間（空欄 = 無制限）',
-    'Global default. Can be overridden per target. Examples: 30m, 8h, 1d, 2h30m.':
-        '全体のデフォルト値です。ターゲットごとに上書きできます。例：30m, 8h, 1d, 2h30m',
     'Default ticket duration (blank = none)':
         'チケットのデフォルトの期間（空欄 = なし）',
     'Prefilled in the request form. Capped by the max duration.':
         '申請フォームの初期値です。最大期間を超える場合は最大期間になります。',
-    'Max uses per ticket (blank = unlimited)':
-        'チケットあたりの最大使用回数（空欄 = 無制限）',
     'API tokens': 'API トークン',
     'Maximum API token duration (blank = unlimited)':
         'API トークンの最大期間（空欄 = 無制限）',
@@ -871,15 +867,6 @@ const ja: Record<string, string> = {
         '接続ごとに管理者の承認を必須にする',
     'Sessions are held after authentication — including ticket connections — until an administrator approves them. HTTP and Kubernetes requests are refused with a retryable response until then.':
         '認証後のセッションは、チケットによる接続も含めて、管理者が承認するまで保留されます。それまでの間、HTTP および Kubernetes のリクエストは再試行可能な応答で拒否されます。',
-    'Disable ticket requests for this target':
-        'このターゲットへのチケット申請を無効にする',
-    'Only users who hold a role for this target can see it or request tickets':
-        'このターゲットのロールを持つユーザーのみが、このターゲットを表示したりチケットを申請したりできます',
-    'Always require admin approval': '常に管理者の承認を必須にする',
-    'Max self-service ticket duration': 'セルフサービスチケットの最大期間',
-    'Examples: 30m, 8h, 1d. Leave empty to use the global default.':
-        '例：30m, 8h, 1d。空欄にすると全体のデフォルト値を使用します。',
-    'Max uses per ticket': 'チケットあたりの最大使用回数',
     'Leave empty to use the global default.':
         '空欄にすると全体のデフォルト値を使用します。',
     Connect: '接続',
@@ -994,22 +981,12 @@ const ja: Record<string, string> = {
     'Allow insecure SSH algorithms (e.g. for older network devices)':
         '安全でない SSH アルゴリズムを許可（古いネットワーク機器向けなど）',
     'Allowed channels': '許可するチャネル',
-    'What users may open through this target. The gateway refuses anything switched off here before it reaches the target, and logs the refusal. Commands inside an allowed shell or exec are for the target to restrict.':
-        'ユーザーがこのターゲット経由で開けるものです。ここでオフにしたものは、ターゲットに届く前にゲートウェイが拒否し、その拒否をログに記録します。許可したシェルや exec の中で実行されるコマンドの制限は、ターゲット側で行ってください。',
+    'What users may open through this target. The gateway refuses anything switched off here before it reaches the target, and logs the refusal. Which commands may run is set on each role.':
+        'ユーザーがこのターゲット経由で開けるものです。ここでオフにしたものは、ターゲットに届く前にゲートウェイが拒否し、その拒否をログに記録します。実行できるコマンドは、ロールごとに設定します。',
     'Exec only, no forwarding': 'exec のみ（フォワーディングなし）',
     'Allow everything': 'すべて許可',
     'Restricted: request types Warpgate cannot classify are refused too. Web SSH and the target selection menu need an interactive shell and a terminal.':
         '制限モード：Warpgate が分類できない種類のリクエストも拒否されます。Web ターミナルとターゲット選択メニューには、対話型シェルとターミナルが必要です。',
-    'Named operations': '名前付きオペレーション',
-    'For agents: every exec request must be an operation from the catalog, with typed arguments. See docs/named-operations.md.':
-        'エージェント向け：すべての exec リクエストは、型付きの引数を持つカタログ内のオペレーションでなければなりません。docs/named-operations.md を参照してください。',
-    'Only allow operations from a catalog':
-        'カタログ内のオペレーションのみ許可',
-    'Named operations need the "Exec only, no forwarding" channel policy. Until it is set, every exec request is refused.':
-        '名前付きオペレーションには「exec のみ（フォワーディングなし）」のチャネルポリシーが必要です。設定されるまで、すべての exec リクエストは拒否されます。',
-    Catalog: 'カタログ',
-    'Change operations allowed to run (names)':
-        '実行を許可する変更系オペレーション（名前）',
     'Command execution (exec)': 'コマンド実行（exec）',
     'Interactive shell': '対話型シェル',
     'Terminal (PTY) allocation': 'ターミナル（PTY）の割り当て',
@@ -1377,17 +1354,25 @@ const ja: Record<string, string> = {
     'Approve this time only': '今回のみ承認',
     Reject: '拒否',
     'requests access to': 'がアクセスを申請：',
-    Temporary: '一時的',
+    'requests the role': 'がロールを申請：',
+    '⚠️ Heavy request: any command, secrets not masked':
+        '⚠️ 重い申請：任意のコマンド・シークレットのマスクなし',
+    '⚠️ Heavy request: any command': '⚠️ 重い申請：任意のコマンド',
+    '⚠️ Heavy request: secrets not masked':
+        '⚠️ 重い申請：シークレットのマスクなし',
+    'Permanent ·': '無期限 ·',
+    'Grant {0} to {1} for {2}?': '{1} に {0} を {2} の間付与しますか？',
+    'Grant {0} to {1}?': '{1} に {0} を付与しますか？',
+    'Requests for a target can no longer be approved. Deny it; the requester can ask for a role instead.':
+        'ターゲットへの申請は承認できなくなりました。却下してください。申請者はロールを申請できます。',
+    'Permanent requests can no longer be approved. Deny it; the requester can ask for a limited time instead.':
+        '無期限の申請は承認できなくなりました。却下してください。申請者は期間を指定して申請できます。',
+    'The role is removed again when the time is up.':
+        '期間が過ぎるとロールは外されます。',
+    'Deny the request from {0} for {1}?':
+        '{0} の {1} の申請を却下しますか？',
     Review: '審査',
-    'Review access for': '次のアクセスを審査します：',
     to: '→',
-    'Grant type': '付与の種類',
-    'Temporary ticket': '一時チケット',
-    'Permanent role change': '恒久的なロール変更',
-    'Apply the approved role change in the access configuration. Reference request':
-        '承認されたロール変更をアクセス設定に適用してください。その際、変更内容で申請',
-    'in the change.': 'を参照してください。',
-    'Deny request from': '次の申請を却下しますか：',
     'Reason (optional)': '理由（任意）',
     'Why is this being denied?': '却下の理由を入力してください',
     Deny: '却下',
@@ -1715,28 +1700,20 @@ const ja: Record<string, string> = {
         'アクセスできるターゲットはまだありません',
     'Default action': 'デフォルトの動作',
     // gateway/TicketRequests.svelte
-    '{0} is not available for ticket requests.':
-        '{0} はチケット申請に使用できません。',
-    'Request access': 'アクセスを申請',
-    'Personal use only': '個人利用のみ',
-    '— do not share this secret. It grants access as your account.':
-        '— このシークレットは共有しないでください。あなたのアカウントとしてのアクセス権を与えます。',
-    "The secret is only shown once — you won't be able to see it again.":
-        'シークレットは一度だけ表示されます。再度表示することはできません。',
-    'is not available for ticket requests. Select a target below.':
-        'はチケット申請に使用できません。下からターゲットを選択してください。',
+    'Request a role': 'ロールを申請',
+    'cannot be requested. Select a role below.':
+        'は申請できません。下からロールを選択してください。',
+    '{0} cannot be requested.': '{0} は申請できません。',
+    'No roles to request': '申請できるロールがありません',
+    Ended: '終了',
+    Ends: '終了予定',
     'Description (required)': '説明（必須）',
     'Why do you need access?': 'アクセスが必要な理由は？',
     'A description is required for ticket requests.':
         'チケット申請には説明が必要です。',
-    'Access duration': 'アクセス期間',
-    "An approved permanent request is applied through the gateway's access configuration.":
-        '承認された恒久的な申請は、ゲートウェイのアクセス設定を通じて適用されます。',
     'Examples: 30m, 8h, 1d, 2h30m': '例：30m, 8h, 1d, 2h30m',
-    'No targets available': '利用可能なターゲットがありません',
     'Submit request': '申請を送信',
     'My requests': '自分の申請',
-    '· Approved for a configuration change': '· 設定変更として承認済み',
     Activate: '有効化',
     'Show all {0} requests': '{0} 件の申請をすべて表示',
     'No ticket requests yet': 'チケット申請はまだありません',
@@ -1893,6 +1870,20 @@ const ja: Record<string, string> = {
     ',': '、',
     '?': '？',
     ').': '）。',
+    commands: 'コマンド',
+    Program: 'プログラム',
+    Arguments: '引数',
+    'Parameters (one name = type per line)': 'パラメータ（1 行に 名前 = 型）',
+    'Roles without "any command" may run only these, as "name key=value". Warpgate checks each request and sends the exact command line to the target.':
+        '「任意のコマンド」のないロールが実行できるのは、これらのコマンドだけです（「名前 key=value」の形）。Warpgate がリクエストを確かめ、決まったコマンドラインをターゲットに送ります。',
+    'No commands registered': '登録されたコマンドはありません',
+    'New command': '新しいコマンド',
+    Add: '追加',
+    "Any command on this role's targets": 'このロールのターゲットで任意のコマンド',
+    'No commands registered. Without any, this role allows nothing on its targets.':
+        '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
+    'Do not mask secrets in output': '出力の秘密情報をマスクしない',
+    'Save commands': 'コマンドを保存',
 }
 
 export default ja

@@ -45,7 +45,7 @@ agent_role_assignments = {
 
 | Change | Review and application |
 | --- | --- |
-| Access for one SSH session | Request a ticket in Warpgate. After approval, the requester activates it and receives the short-lived credential. |
+| Temporary access | Request a role in Warpgate for a limited time. Approval grants the role until the time is up; sessions that need it then end. |
 | Standing access | Review a change to a user's role assignments. Apply it after merging the approved change. Omit `expires_at` for permanent membership. |
 | Access until a particular date | Use an explicit RFC 3339 `expires_at` in the reviewed assignment. When the date passes, Warpgate rejects access via the expired role and closes affected sessions. |
 

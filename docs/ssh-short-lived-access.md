@@ -20,18 +20,17 @@ open a separate connection under the user's persistent credentials. The
 gateway authenticates to the target with its own configured identity. Users
 receive the access ticket through Warpgate.
 
-Enable self-service tickets, configure one use and a ticket duration at or
-below the SSH limit, and enable the relevant targets for ticket requests.
-A ticket for a target outside a user's roles needs an administrator's
-approval. Warpgate's existing requested-ticket activation flow hands the
-bearer credential to the signed-in user. Require MFA for gateway web sign-in
-using Warpgate's TOTP policy or the SSO provider's MFA policy. Protect the
-ticket as a secret until redemption and use the Warpgate host-key fingerprint
-when connecting.
+Tickets created by an administrator work as above. For access a user does
+not normally have, use role requests (below): the user asks for a role for
+a limited time, and an approved request grants the role instead of handing
+out a ticket. Require MFA for gateway web sign-in using Warpgate's TOTP
+policy or the SSO provider's MFA policy. Protect an administrator-created
+ticket as a secret until redemption and use the Warpgate host-key
+fingerprint when connecting.
 
 Automation and AI agents use [agent accounts](agent-accounts.md) instead of
 user accounts: they hold no standing login, reach only a small request API,
-and receive their tickets through the same approval queue.
+and request roles through the same approval queue.
 
 Limit what each target lets a ticket holder open with its
 [SSH channel policy](ssh-channel-policy.md). For agents, use exec only with no
@@ -62,42 +61,74 @@ administrators decide narrowly allowed requests with buttons, see
 channel and decide them there with buttons, see
 [Slack integration](slack.md) (Japanese).
 
-Administrators review the request in Warpgate. Their decision requires the
-ticket-request permission and is audited. A pending or denied request
-cannot be activated. Configure ticket request visibility to include targets
-outside users' existing roles when such escalation requests are needed.
+## Role requests
 
-Requesters choose temporary or permanent access, and the duration of
-temporary access. The request form starts at the configured default ticket
-duration, capped by the maxima. A request through the API that names no
-duration gets that default, or the maximum when no default is set. Reviewers
-see the requested duration and can change the type before approving. Temporary approval enables self-service activation
-of a ticket. If a permanent request is approved as temporary, its ticket
-is capped at five minutes as well as the configured maxima.
+A request asks for a role the requester does not hold, for a limited time.
+Approving it grants the role until the time is up; nothing is handed out
+and nothing has to be activated. When the time is up the role is removed
+and sessions that depended on it end within seconds. People and agents
+follow the same rules.
 
-## Targets only role holders may request
+Roles granted in the configuration (users' role assignments, GitOps, SSO
+mappings) have no end. Roles granted by an approved request always end.
 
-Showing targets outside users' roles for requests applies to every target.
-To keep a target, such as one that logs in as `root`, out of that list,
-turn on **Only users who hold a role for this target can see it or request
-tickets** on the target (`ticket_requests_role_holders_only` in the API and
-GitOps). Users without one of the target's roles then do not see it among
-the requestable targets, and a request for it is refused with the same
-"Target not found" answer as for a target that does not exist. The check
-runs on the server for both the list and the request.
+### Settings
 
-Role holders can still request a ticket for it. Combine the option with
-**Always require admin approval** (`ticket_require_approval`) so such a
-request is never auto-approved, and with `require_approval` if every
-connection should be held for an administrator.
+Under **Config → Parameters → Authentication → Tickets**:
 
-Without this option, the only way to get the same visibility with existing
-settings is to turn off showing targets outside users' roles globally,
-which also hides every other target from users without a role for it.
-`ticket_requests_disabled` hides the target from everyone, role holders
-included.
+| Setting | API / GitOps | Effect |
+| --- | --- | --- |
+| Allow users and agents to request roles | `ticket_self_service_enabled` | Master switch. Off: listing requestable roles answers 403 and filing a request 400 |
+| Require description on ticket requests | `ticket_require_description` | A request without a reason is refused |
+| Max request duration | `ticket_max_duration_seconds` | Cap for every role. With a role's own maximum, the smaller applies |
+| Default ticket duration | `ticket_default_duration_seconds` | Used when a request names no duration, capped by the maximum (at least 60 s) |
+| Roles that can be requested | `GET /requestable-roles`, `GET/PUT /role/{id}/requests` | Per role: requestable or not, its maximum, and the role a requester must hold (anyone when unset) |
 
-Permanent approval records the decision without granting live access.
-Reference the request UUID in the user-role change and apply it from the
-protected configuration repository after review. The existing role
-assignment is the source of truth for ongoing access.
+A role is requestable only when an administrator says so. Changing that
+needs the permission to assign roles and is audited
+(`RequestableRoleChanged1`). Deleting a role removes its requests and its
+setting; deleting the role named as "requestable by" removes the setting
+too, so the role is no longer requestable.
+
+A request needs a duration. When it names none, the default applies, or the
+maximum when no default is set; with neither, the request is refused. The
+shortest is 60 seconds.
+
+### Filing and deciding
+
+Users file requests on the gateway's **Ticket requests** page or with
+`GET /ticket-request-roles` and `POST /ticket-requests`
+(`{"role_name": "...", "duration_seconds": 3600, "description": "..."}`).
+Agents use `GET /agent/requestable-roles` and `POST /agent/ticket-requests`.
+The list shows only roles the requester may ask for: requestable, its
+"requestable by" role held if one is set, and not already held. A request
+for anything else is answered "not found", whether the role does not
+exist, is not requestable or the requester is not eligible; a role already
+held answers 409.
+
+Administrators with the ticket-request permission decide in
+**Status → Requests**, or with the Slack or Discord buttons. Approval reads
+the settings again: a role that is no longer requestable, or a requester
+who no longer meets its requirement, is refused, and the duration is capped
+by the maximum in force at that moment. The grant starts at approval.
+Approval never shortens a grant the requester already has and never turns a
+standing assignment into a time-limited one. Each decision is audited
+(`TicketApprovalDecided1`, and `TicketRoleGranted1` for the grant).
+
+A request whose role allows any command or shows secrets unmasked is marked
+at the top of its row in the request list and of its Slack and Discord post:
+**⚠️ Heavy request: any command**, **⚠️ Heavy request: secrets not
+masked**, or both.
+
+### Requests filed before roles
+
+Requests for a target, filed before requests asked for a role, cannot be
+approved any more. Pending ones are denied by the upgrade with a reason
+that asks the requester to file a new request for a role. Requests approved
+but never activated stay inert. Tickets already issued stay valid until
+they expire. The per-target request settings (`ticket_requests_disabled`,
+`ticket_require_approval`, `ticket_max_duration_seconds`,
+`ticket_max_uses`, `ticket_requests_role_holders_only`) and the global
+`ticket_auto_approve_existing_access`, `ticket_request_show_all_targets`
+and `ticket_max_uses` are kept in the database and API but no longer affect
+requests; the admin interface does not show them.

@@ -13,6 +13,7 @@ use futures::{Future, FutureExt};
 use russh::keys::{PublicKey, PublicKeyBase64};
 use russh::server::ChannelOpenHandle;
 use russh::{ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Sig};
+use sea_orm::EntityTrait;
 use termcolor::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{Mutex, broadcast, oneshot};
@@ -27,14 +28,16 @@ use warpgate_common::auth::{
 };
 use warpgate_common::eventhub::{EventHub, EventSender};
 use warpgate_common::helpers::username::username_eq_ci;
+use warpgate_common::role_command_policy::admits_request;
 use warpgate_common::ssh_channel_policy::SshChannelKind;
 use warpgate_common::{
-    Secret, TargetOptions, TargetSSHOptions, TargetSessionId, UserFacingReason, UserSessionId,
-    WarpgateError,
+    Secret, TargetId, TargetOptions, TargetSSHOptions, TargetSessionId, UserFacingReason, UserId,
+    UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::auth::submit_credential;
+use warpgate_core::command_access::{CommandPermission, effective_access};
 use warpgate_core::login_protection::FailedAttemptInfo;
 use warpgate_core::recordings::{
     ConnectionRecorder, SessionRecordings, TerminalRecorder, TrafficConnectionParams,
@@ -45,10 +48,9 @@ use warpgate_core::{
     TargetAuthorization, TargetSessionStart, WarpgateServerHandle, authorize_for_target,
     authorize_for_target_by_name, validate_ticket,
 };
-use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
-use warpgate_named_ops::decision::class_permits;
-use warpgate_named_ops::{Allowed, Catalog, decide};
+use warpgate_db_entities::{Parameters, RegisteredCommand};
+use warpgate_named_ops::{Command, decide};
 
 use super::channel_policy::{ChannelPolicyState, Refused};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
@@ -206,86 +208,96 @@ pub struct ServerSession {
     client_closer: Option<ClientCloser>,
     /// The selected target's SSH channel policy
     channel_policy: ChannelPolicyState,
-    /// The selected target's named operations, if it has any
-    named_operations: Option<NamedGate>,
-    /// Accepted operations until each has its one finished record
+    /// Whose roles the requests are checked against, once a target is
+    /// selected
+    command_gate: Option<CommandGate>,
+    /// The session was opened with a ticket
+    ticket_session: bool,
+    /// Accepted registered commands until each has its one finished record
     named_running: NamedRunning,
 }
 
-/// The named-operations gate of the selected target
-struct NamedGate {
+/// The registered-commands gate: the user's roles for the selected target,
+/// looked up again at every request, so a role that is revoked or expires
+/// stops new requests in a session that is already open
+struct CommandGate {
     target: String,
-    /// A catalog that does not parse lets nothing run
-    catalog: Result<Catalog, String>,
-    allow_change: Vec<String>,
-    /// Named operations are enforced only together with an exec-only
-    /// channel policy; any other policy lets nothing run
-    exec_only: bool,
+    target_id: TargetId,
+    user_id: UserId,
+    /// Opened with a ticket. A ticket for a target on which the user holds
+    /// no role gives any command, as tickets did before roles carried
+    /// commands
+    ticket: bool,
 }
 
-impl NamedGate {
-    fn for_target(target: &str, options: &TargetSSHOptions) -> Option<Self> {
-        let config = options.named_operations.as_ref()?;
-        Some(Self {
-            target: target.to_owned(),
-            catalog: Catalog::parse(&config.catalog).map_err(|e| e.to_string()),
-            allow_change: config.allow_change.clone(),
-            exec_only: options.channel_policy.grants().is_exec_only(),
-        })
-    }
+/// The user's access to the target, as the gate needs it
+#[derive(Debug, PartialEq, Eq)]
+enum GateAccess {
+    /// No role includes the target any more
+    None,
+    Any,
+    /// Only registered commands. `registered` is every definition that
+    /// parses; `allowed` names those the user's roles assign
+    Only {
+        registered: Vec<Command>,
+        allowed: Vec<String>,
+    },
+}
 
-    /// The accepted operation's name and canonical request, or the reason
-    /// for refusing (the audit reason only)
-    #[cfg(test)]
-    fn check(&self, request: &[u8]) -> Result<(String, String), &'static str> {
-        self.check_with_notice(request)
-            .map_err(|(reason, _)| reason)
-    }
+/// What the gate decided for one request
+#[derive(Debug, PartialEq, Eq)]
+enum GateDecision {
+    /// Goes on unchanged
+    Pass,
+    /// An accepted exec request: `line` is sent to the target instead of
+    /// what the client wrote
+    Command {
+        name: String,
+        canonical: String,
+        line: String,
+    },
+    Refuse {
+        /// For the audit trail
+        reason: &'static str,
+        notice: &'static RefusalNotice,
+    },
+}
 
-    /// The accepted operation's name and canonical request, or the audit
-    /// reason for refusing and the notice the client gets
-    fn check_with_notice(
-        &self,
-        request: &[u8],
-    ) -> Result<(String, String), (&'static str, &'static RefusalNotice)> {
-        if !self.exec_only {
-            return Err((
-                "channel_policy_not_exec_only",
-                &refusal_notice::OPERATIONS_UNAVAILABLE,
-            ));
+/// The decision for a request of `kind`; `exec` is the command of an exec
+/// request. Without "any command" only exec of a registered command the
+/// user's roles assign goes on, rewritten to the command line Warpgate
+/// builds
+fn gate_decision(access: &GateAccess, kind: SshChannelKind, exec: Option<&[u8]>) -> GateDecision {
+    match access {
+        GateAccess::None => GateDecision::Refuse {
+            reason: "no_access",
+            notice: &refusal_notice::NO_ACCESS,
+        },
+        GateAccess::Any => GateDecision::Pass,
+        GateAccess::Only {
+            registered,
+            allowed,
+        } => {
+            let is_exec = kind == SshChannelKind::Exec;
+            let (true, Some(request)) = (admits_request(false, is_exec), exec) else {
+                return GateDecision::Refuse {
+                    reason: "registered_commands_only",
+                    notice: &refusal_notice::COMMANDS_ONLY,
+                };
+            };
+            let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+            match decide(registered, &allowed, request) {
+                Ok(invocation) => GateDecision::Command {
+                    name: invocation.command.name.clone(),
+                    canonical: invocation.canonical(),
+                    line: invocation.command_line(),
+                },
+                Err(refusal) => GateDecision::Refuse {
+                    reason: refusal.reason(),
+                    notice: refusal_notice::for_command_refusal(&refusal),
+                },
+            }
         }
-        let catalog = self
-            .catalog
-            .as_ref()
-            .map_err(|_| ("catalog_invalid", &refusal_notice::OPERATIONS_UNAVAILABLE))?;
-        let allowed = Allowed {
-            read: true,
-            granted: &self.allow_change,
-        };
-        let invocation = decide(catalog, request, &allowed).map_err(|refusal| {
-            let available = Self::available(catalog, request, &allowed);
-            (
-                refusal.reason(),
-                refusal_notice::for_named_refusal(&refusal, available),
-            )
-        })?;
-        Ok((invocation.operation.name.clone(), invocation.canonical()))
-    }
-
-    /// Whether the operation a request names exists and may run, whatever
-    /// its arguments. Only chooses the notice of a refusal; the decision is
-    /// `decide`'s alone
-    fn available(catalog: &Catalog, request: &[u8], allowed: &Allowed<'_>) -> bool {
-        warpgate_named_ops::request::parse(request)
-            .ok()
-            .and_then(|parsed| catalog.operation(parsed.operation))
-            .is_some_and(|operation| {
-                class_permits(
-                    operation.class,
-                    allowed.read,
-                    allowed.granted.contains(&operation.name),
-                )
-            })
     }
 }
 
@@ -388,213 +400,120 @@ impl StampedTargetSession {
 }
 
 #[cfg(test)]
-mod named_gate_tests {
-    use warpgate_common::{SshChannelPolicy, SshNamedOperations, TargetSSHOptions};
+mod command_gate_tests {
+    use warpgate_common::ssh_channel_policy::SshChannelKind;
+    use warpgate_named_ops::Command;
 
-    use super::NamedGate;
+    use super::{GateAccess, GateDecision, gate_decision};
 
-    fn plain() -> TargetSSHOptions {
-        TargetSSHOptions {
-            host: "target.invalid".into(),
-            port: 22,
-            username: "warpgate-agent".into(),
-            allow_insecure_algos: false,
-            auth: Default::default(),
-            jump_host: None,
-            channel_policy: SshChannelPolicy::unrestricted(),
-            named_operations: None,
+    fn only(allowed: &[&str]) -> GateAccess {
+        GateAccess::Only {
+            registered: vec![
+                Command::parse("uptime", "/usr/bin/uptime", "", "").unwrap(),
+                Command::parse(
+                    "unit-status",
+                    "/usr/bin/systemctl",
+                    "status --no-pager -- {unit}",
+                    "unit = unit",
+                )
+                .unwrap(),
+            ],
+            allowed: allowed.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
 
-    const SAMPLE: &str = include_str!("../../../warpgate-named-ops/catalog/debian-ubuntu.catalog");
-
-    fn options(policy: SshChannelPolicy, catalog: &str, allow_change: &[&str]) -> TargetSSHOptions {
-        let mut options: TargetSSHOptions = plain();
-        options.channel_policy = policy;
-        options.named_operations = Some(SshNamedOperations {
-            catalog: catalog.into(),
-            allow_change: allow_change.iter().map(|s| (*s).to_owned()).collect(),
-        });
-        options
-    }
-
-    fn gate(allow_change: &[&str]) -> NamedGate {
-        NamedGate::for_target(
-            "t",
-            &options(SshChannelPolicy::exec_only(), SAMPLE, allow_change),
-        )
-        .unwrap()
+    fn code(decision: &GateDecision) -> &'static str {
+        match decision {
+            GateDecision::Refuse { notice, .. } => notice.code,
+            other => panic!("not refused: {other:?}"),
+        }
     }
 
     #[test]
-    fn no_catalog_no_gate() {
-        let options: TargetSSHOptions = plain();
-        assert!(NamedGate::for_target("t", &options).is_none());
-    }
-
-    #[test]
-    fn accepted_requests_are_forwarded_in_canonical_form() {
-        assert_eq!(
-            gate(&[]).check(b"unit-logs since=1h unit=nginx.service lines=5"),
-            Ok((
-                "unit-logs".into(),
-                "unit-logs unit=nginx.service lines=5 since=1h".into()
-            ))
-        );
-    }
-
-    #[test]
-    fn the_gateway_refuses_bypass_attempts() {
-        let gate = gate(&[]);
-        for (request, reason) in [
-            (&b"unit-status unit=nginx.service;id"[..], "invalid_value"),
-            (b"unit-status unit=nginx.service|id", "invalid_value"),
-            (b"unit-status unit=nginx.service&&id", "invalid_value"),
-            (b"unit-status unit=$(id).service", "invalid_value"),
-            (b"unit-status unit='a.service'", "invalid_value"),
-            (b"unit-status unit=--help", "invalid_value"),
-            (b"unit-status unit=a.service\\nid", "invalid_value"),
-            (
-                b"unit-status unit=a.service
-id",
-                "malformed",
-            ),
-            (b"unit-status unit=a.service ", "malformed"),
-            (b"unit-status  unit=a.service", "malformed"),
-            (
-                b"unit-status unit=a.service unit=b.service",
-                "duplicate_argument",
-            ),
-            (b"unit-status", "missing_argument"),
-            (b"uptime extra=1", "unknown_argument"),
-            (b"UNIT-STATUS unit=a.service", "malformed"),
-            (b"sh -c id", "malformed"),
-            (b"bash", "unknown_operation"),
-            (b"restart-unit unit=nginx.service", "not_permitted"),
-        ] {
+    fn any_command_passes_everything_unchanged() {
+        for kind in SshChannelKind::ALL {
             assert_eq!(
-                gate.check(request),
-                Err(reason),
-                "{}",
-                request.escape_ascii()
+                gate_decision(&GateAccess::Any, kind, Some(b"rm -rf /")),
+                GateDecision::Pass
             );
         }
-        let long = [b'a'; 4096];
-        assert_eq!(gate.check(&long), Err("too_long"));
     }
 
     #[test]
-    fn a_change_operation_runs_only_when_allowed_by_name() {
-        assert!(
-            gate(&["restart-unit"])
-                .check(b"restart-unit unit=nginx.service")
-                .is_ok()
-        );
-        assert_eq!(
-            gate(&["restart-unit"]).check(b"upgrade-package package=openssh-server"),
-            Err("not_permitted")
-        );
-    }
-
-    #[test]
-    fn anything_but_exec_only_lets_nothing_run() {
-        let mut policy = SshChannelPolicy::exec_only();
-        policy.sftp = true;
-        let gate = NamedGate::for_target("t", &options(policy, SAMPLE, &[])).unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("channel_policy_not_exec_only"));
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::unrestricted(), SAMPLE, &[]))
-                .unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("channel_policy_not_exec_only"));
-    }
-
-    #[test]
-    fn a_broken_catalog_lets_nothing_run() {
-        let broken = SAMPLE.replacen("class = read", "class = maybe", 1);
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::exec_only(), &broken, &[]))
-                .unwrap();
-        assert_eq!(gate.check(b"uptime"), Err("catalog_invalid"));
-    }
-
-    fn notice(gate: &NamedGate, request: &[u8]) -> &'static str {
-        match gate.check_with_notice(request) {
-            Err((_, notice)) => notice.code,
-            Ok(_) => "accepted",
-        }
-    }
-
-    #[test]
-    fn the_client_is_told_only_what_it_may_know() {
-        let gate = gate(&[]);
-        for (request, audit_reason, code) in [
-            (
-                &b"unit-status unit=a.service;id"[..],
-                "invalid_value",
-                "invalid_value",
-            ),
-            (b"unit-status", "missing_argument", "missing_argument"),
-            (
-                b"unit-status unit=a.service unit=b.service",
-                "duplicate_argument",
-                "duplicate_argument",
-            ),
-            (b"uptime extra=1", "unknown_argument", "unknown_argument"),
-            (b"sh -c id", "malformed", "malformed_request"),
-            (b"bash", "unknown_operation", "operation_not_available"),
-            // A change operation that is not allowed reads like one that
-            // does not exist, whatever is wrong with its arguments
-            (
-                b"restart-unit unit=nginx.service",
-                "not_permitted",
-                "operation_not_available",
-            ),
-            (
-                b"restart-unit",
-                "missing_argument",
-                "operation_not_available",
-            ),
-            (
-                b"restart-unit unit=--help",
-                "invalid_value",
-                "operation_not_available",
-            ),
-            (
-                b"restart-unit unit=a.service other=1",
-                "unknown_argument",
-                "operation_not_available",
-            ),
-        ] {
-            // The audit reason is unchanged; only the client's notice merges
+    fn without_a_role_nothing_passes() {
+        for kind in SshChannelKind::ALL {
             assert_eq!(
-                gate.check(request),
-                Err(audit_reason),
-                "{}",
-                request.escape_ascii()
+                code(&gate_decision(&GateAccess::None, kind, Some(b"uptime"))),
+                "no_access"
             );
-            assert_eq!(notice(&gate, request), code, "{}", request.escape_ascii());
         }
-        assert_eq!(notice(&gate, &[b'a'; 4096]), "request_too_long");
-        // Once allowed, the same operation gets the specific notices
-        let allowed = self::gate(&["restart-unit"]);
-        assert_eq!(notice(&allowed, b"restart-unit"), "missing_argument");
+    }
+
+    #[test]
+    fn restricted_access_is_exec_of_an_assigned_command_only() {
+        let access = only(&["uptime", "unit-status"]);
+        for kind in SshChannelKind::ALL {
+            if kind != SshChannelKind::Exec {
+                assert_eq!(
+                    code(&gate_decision(&access, kind, None)),
+                    "registered_commands_only",
+                    "{kind:?}"
+                );
+            }
+        }
         assert_eq!(
-            notice(&allowed, b"restart-unit unit=nginx.service"),
-            "accepted"
+            gate_decision(
+                &access,
+                SshChannelKind::Exec,
+                Some(b"unit-status unit=nginx.service")
+            ),
+            GateDecision::Command {
+                name: "unit-status".into(),
+                canonical: "unit-status unit=nginx.service".into(),
+                line: "'/usr/bin/systemctl' 'status' '--no-pager' '--' 'nginx.service'".into(),
+            }
+        );
+        assert_eq!(
+            code(&gate_decision(&access, SshChannelKind::Exec, Some(b"id"))),
+            "command_not_available"
+        );
+        assert_eq!(
+            code(&gate_decision(
+                &access,
+                SshChannelKind::Exec,
+                Some(b"unit-status unit=$(id).service")
+            )),
+            "invalid_value"
+        );
+        assert_eq!(
+            code(&gate_decision(
+                &access,
+                SshChannelKind::Exec,
+                Some(b"uptime; id")
+            )),
+            "malformed_request"
         );
     }
 
     #[test]
-    fn a_target_that_cannot_run_operations_gives_one_notice() {
-        let broken = SAMPLE.replacen("class = read", "class = maybe", 1);
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::exec_only(), &broken, &[]))
-                .unwrap();
-        assert_eq!(notice(&gate, b"uptime"), "operations_unavailable");
-        let gate =
-            NamedGate::for_target("t", &options(SshChannelPolicy::unrestricted(), SAMPLE, &[]))
-                .unwrap();
-        assert_eq!(notice(&gate, b"uptime"), "operations_unavailable");
+    fn an_unassigned_command_and_an_unknown_one_look_the_same() {
+        let access = only(&["uptime"]);
+        let unassigned = gate_decision(
+            &access,
+            SshChannelKind::Exec,
+            Some(b"unit-status unit=a.service"),
+        );
+        let wrong_arguments =
+            gate_decision(&access, SshChannelKind::Exec, Some(b"unit-status nope=1"));
+        let unknown = gate_decision(&access, SshChannelKind::Exec, Some(b"reboot"));
+        assert_eq!(code(&unassigned), "command_not_available");
+        assert_eq!(code(&wrong_arguments), "command_not_available");
+        assert_eq!(code(&unknown), "command_not_available");
+        let GateDecision::Refuse { reason, .. } = unassigned else {
+            unreachable!()
+        };
+        // The audit trail still tells them apart
+        assert_eq!(reason, "not_permitted");
     }
 }
 
@@ -666,7 +585,8 @@ impl ServerSession {
             probe: ProbeState::NoAttempt,
             client_closer: Some(client_closer),
             channel_policy: ChannelPolicyState::Unknown,
-            named_operations: None,
+            command_gate: None,
+            ticket_session: false,
             named_running: NamedRunning::default(),
         };
 
@@ -1145,68 +1065,124 @@ impl ServerSession {
         );
     }
 
-    /// The canonical request to forward, or the notice for the client when
-    /// the request is refused. Both outcomes are audited. `None` when the
-    /// target has no named operations
-    fn admit_named_operation(
+    /// The user's access to the gate's target, read now
+    async fn load_access(&self, gate: &CommandGate) -> Result<GateAccess, WarpgateError> {
+        let db = &self.services.db;
+        let access = match effective_access(db, gate.user_id, gate.target_id).await? {
+            None if gate.ticket => return Ok(GateAccess::Any),
+            None => return Ok(GateAccess::None),
+            Some(access) => access,
+        };
+        let CommandPermission::Only(assigned) = access.commands else {
+            return Ok(GateAccess::Any);
+        };
+        let mut registered = vec![];
+        for row in RegisteredCommand::Entity::find().all(db).await? {
+            match Command::parse(&row.name, &row.program, &row.args, &row.params) {
+                Ok(command) => registered.push(command),
+                // Saving checks the definition; one that no longer parses
+                // (a later build is stricter) runs nowhere
+                Err(error) => {
+                    warn!(command = %row.name, %error, "Registered command does not parse")
+                }
+            }
+        }
+        Ok(GateAccess::Only {
+            registered,
+            allowed: assigned.into_iter().map(|c| c.name).collect(),
+        })
+    }
+
+    /// Checks one request against the user's roles for the target. Both
+    /// outcomes are audited. `None` when no target is selected yet (the
+    /// target's own check comes when it is)
+    async fn check_command_gate(
         &mut self,
-        channel: ServerChannelId,
-        request: &[u8],
-    ) -> Option<Result<String, &'static RefusalNotice>> {
-        let gate = self.named_operations.as_ref()?;
-        let channel_id = self.channels.uuid_for(channel);
+        channel: Option<ServerChannelId>,
+        kind: SshChannelKind,
+        exec: Option<&[u8]>,
+    ) -> Option<GateDecision> {
+        let gate = self.command_gate.as_ref()?;
+        let channel_id = channel.and_then(|channel| self.channels.uuid_for(channel));
         let user = self
             .user_info
             .as_ref()
             .map(|u| u.username.clone())
             .unwrap_or_default();
-        // An operation the gateway cannot tie to a channel could never get
-        // its finished record, so it is not accepted
-        let decision = gate.check_with_notice(request).and_then(|accepted| {
-            channel_id
-                .map(|_| accepted)
-                .ok_or(("unknown_channel", &refusal_notice::OPERATIONS_UNAVAILABLE))
-        });
-        match decision {
-            Ok((operation, canonical)) => {
+        let target = gate.target.clone();
+        let decision = match self.load_access(gate).await {
+            Ok(access) => gate_decision(&access, kind, exec),
+            Err(error) => {
+                error!(%error, "Could not look up the user's access to the target");
+                GateDecision::Refuse {
+                    reason: "lookup_failed",
+                    notice: &refusal_notice::CHECK_FAILED,
+                }
+            }
+        };
+        // A command the gateway cannot tie to a channel could never get its
+        // finished record, so it is not accepted
+        let decision = match decision {
+            GateDecision::Command { .. } if channel_id.is_none() => GateDecision::Refuse {
+                reason: "unknown_channel",
+                notice: &refusal_notice::CHECK_FAILED,
+            },
+            decision => decision,
+        };
+        match &decision {
+            GateDecision::Pass => {}
+            GateDecision::Command {
+                name,
+                canonical,
+                line,
+            } => {
                 info!(
                     target: "audit",
-                    _type = "SshNamedOperationRequested1",
+                    _type = "SshCommandRequested1",
                     session = %self.id,
                     channel_id = %channel_id.map(|id| id.to_string()).unwrap_or_default(),
-                    target_name = %gate.target,
+                    target_name = %target,
                     user = %user,
-                    operation = %operation,
+                    command = %name,
                     request = %canonical,
-                    "Named operation requested"
+                    command_line = %line,
+                    "Registered command requested"
                 );
                 if let Some(channel_id) = channel_id
-                    && let Some(replaced) = self.named_running.start(channel_id, operation)
+                    && let Some(replaced) = self.named_running.start(channel_id, name.clone())
                 {
                     self.record_named_finished(channel_id, &replaced, &Ending::Replaced);
                 }
-                Some(Ok(canonical))
             }
-            Err((reason, notice)) => {
+            GateDecision::Refuse { reason, .. } => {
                 // Only printable ASCII of a bounded length reaches the log
-                let shown = request.get(..512).unwrap_or(request).escape_ascii();
+                let shown = exec
+                    .map(|request| {
+                        request
+                            .get(..512)
+                            .unwrap_or(request)
+                            .escape_ascii()
+                            .to_string()
+                    })
+                    .unwrap_or_default();
                 warn!(
                     target: "audit",
-                    _type = "SshNamedOperationDenied1",
+                    _type = "SshCommandDenied1",
                     session = %self.id,
                     channel_id = %channel_id.map(|id| id.to_string()).unwrap_or_default(),
-                    target_name = %gate.target,
+                    target_name = %target,
                     user = %user,
+                    kind = kind.as_str(),
                     reason,
                     request = %shown,
-                    "Named operation refused"
+                    "Request refused by the user's command permissions"
                 );
-                Some(Err(notice))
             }
         }
+        Some(decision)
     }
 
-    /// The one finished record of an accepted operation
+    /// The one finished record of an accepted registered command
     fn record_named_finished(&self, channel: Uuid, operation: &str, ending: &Ending) {
         let (exit_code, signal) = match ending {
             Ending::ExitStatus(code) => (code.to_string(), String::new()),
@@ -1215,14 +1191,14 @@ impl ServerSession {
         };
         info!(
             target: "audit",
-            _type = "SshNamedOperationFinished1",
+            _type = "SshCommandFinished1",
             session = %self.id,
             channel_id = %channel,
-            operation = %operation,
+            command = %operation,
             ended = ending.kind(),
             exit_code = %exit_code,
             signal = %signal,
-            "Named operation finished"
+            "Registered command finished"
         );
     }
 
@@ -1411,23 +1387,31 @@ impl ServerSession {
                     return Ok(());
                 };
                 // The menu runs in a shell on a terminal, and whatever the
-                // client requested meanwhile is queued for this target
-                // Requests made in the menu were queued without the named
-                // operations check, so such a target is only reachable by name
-                if authorization.options().named_operations.is_some() {
+                // client requested meanwhile is queued for this target.
+                // Those requests were queued without the command check, so a
+                // target the user may only run registered commands on is
+                // reachable by name only
+                let gate = CommandGate {
+                    target: authorization.target().name.clone(),
+                    target_id: authorization.target().id,
+                    user_id: identity.user_info().id,
+                    ticket: false,
+                };
+                if !matches!(self.load_access(&gate).await, Ok(GateAccess::Any)) {
                     warn!(
                         target: "audit",
-                        _type = "SshNamedOperationDenied1",
+                        _type = "SshCommandDenied1",
                         session = %self.id,
-                        target_name = %authorization.target().name,
+                        target_name = %gate.target,
                         reason = "menu_selection",
-                        "A target with named operations was selected from the menu"
+                        "A target with registered commands only was selected from the menu"
                     );
                     self.emit_service_message("Access denied: name this target when connecting")?;
                     self.request_disconnect();
                     self.disconnect_server().await;
                     return Ok(());
                 }
+                self.command_gate = Some(gate);
                 if let Err(refused) = self.channel_policy.select(
                     authorization.target().name.clone(),
                     authorization.options().channel_policy.grants(),
@@ -1742,61 +1726,76 @@ impl ServerSession {
                 return Ok(());
             }
         }
-        // Only the canonical request line may reach a target with named
-        // operations: the client's environment variables are not passed on
-        let event = match event {
-            ServerHandlerEvent::EnvRequest(channel, name, _, reply)
-                if self.named_operations.is_some() =>
+        // The user's roles for the target decide what goes on, at every
+        // request. Without "any command" only an exec of a registered
+        // command does, rewritten to the command line Warpgate builds
+        let event = if let Some(kind) = event.policy_kind() {
+            let exec = match &event {
+                ServerHandlerEvent::ExecRequest(_, data, _) => Some(data.clone()),
+                _ => None,
+            };
+            match self
+                .check_command_gate(event.existing_channel(), kind, exec.as_deref())
+                .await
             {
-                warn!(
-                    target: "audit",
-                    _type = "SshChannelDenied1",
-                    session = %self.id,
-                    channel_id = %self
-                        .channels
-                        .uuid_for(channel)
-                        .map(|id| id.to_string())
-                        .unwrap_or_default(),
-                    target_name = %self
-                        .named_operations
-                        .as_ref()
-                        .map(|gate| gate.target.as_str())
-                        .unwrap_or_default(),
-                    user = %self
-                        .user_info
-                        .as_ref()
-                        .map(|u| u.username.as_str())
-                        .unwrap_or_default(),
-                    kind = "env",
-                    requested_by = "client",
-                    variable = %name.as_bytes().get(..64).unwrap_or(name.as_bytes()).escape_ascii(),
-                    "Environment variable refused on a target with named operations"
-                );
-                let _ = reply.send(());
-                return Ok(());
+                None | Some(GateDecision::Pass) => event,
+                Some(GateDecision::Command { line, .. }) => match event {
+                    ServerHandlerEvent::ExecRequest(channel, _, reply) => {
+                        ServerHandlerEvent::ExecRequest(channel, Bytes::from(line), reply)
+                    }
+                    // Only an exec request is ever accepted as a command
+                    other => {
+                        other.refuse_with(&refusal_notice::CHECK_FAILED).await;
+                        return Ok(());
+                    }
+                },
+                Some(GateDecision::Refuse { notice, .. }) => {
+                    event.refuse_with(notice).await;
+                    return Ok(());
+                }
             }
-            event => event,
+        } else {
+            event
         };
-        // An exec request on a target with named operations must be one of
-        // them. What goes on to the target is the request rebuilt from what
-        // was accepted
+        // Only the command line Warpgate built may reach the target: without
+        // "any command" the client's environment variables are not passed on
         let event = match event {
-            ServerHandlerEvent::ExecRequest(channel, data, reply)
-                if self.named_operations.is_some() =>
+            ServerHandlerEvent::EnvRequest(channel, name, value, reply)
+                if self.command_gate.is_some() =>
             {
-                match self.admit_named_operation(channel, &data) {
-                    Some(Ok(canonical)) => {
-                        ServerHandlerEvent::ExecRequest(channel, Bytes::from(canonical), reply)
-                    }
-                    Some(Err(notice)) => {
-                        let _ = reply.refuse_with(notice);
-                        return Ok(());
-                    }
-                    // Checked by the guard above
-                    None => {
-                        let _ = reply.send(false);
-                        return Ok(());
-                    }
+                let any = match self.command_gate.as_ref() {
+                    Some(gate) => matches!(self.load_access(gate).await, Ok(GateAccess::Any)),
+                    None => true,
+                };
+                if any {
+                    ServerHandlerEvent::EnvRequest(channel, name, value, reply)
+                } else {
+                    warn!(
+                        target: "audit",
+                        _type = "SshChannelDenied1",
+                        session = %self.id,
+                        channel_id = %self
+                            .channels
+                            .uuid_for(channel)
+                            .map(|id| id.to_string())
+                            .unwrap_or_default(),
+                        target_name = %self
+                            .command_gate
+                            .as_ref()
+                            .map(|gate| gate.target.as_str())
+                            .unwrap_or_default(),
+                        user = %self
+                            .user_info
+                            .as_ref()
+                            .map(|u| u.username.as_str())
+                            .unwrap_or_default(),
+                        kind = "env",
+                        requested_by = "client",
+                        variable = %name.as_bytes().get(..64).unwrap_or(name.as_bytes()).escape_ascii(),
+                        "Environment variable refused: only registered commands may run"
+                    );
+                    let _ = reply.send(());
+                    return Ok(());
                 }
             }
             event => event,
@@ -3255,6 +3254,7 @@ impl ServerSession {
                     authorization.target().name
                 );
                 let user_info = authorization.user_info().clone();
+                self.ticket_session = true;
                 self._auth_accept(user_info.clone(), Some(authorization))
                     .await?;
                 Ok(AuthResult::Accepted { user_info })
@@ -3289,7 +3289,12 @@ impl ServerSession {
             warn!("Selected target is not an SSH target");
             return Ok(());
         };
-        self.named_operations = NamedGate::for_target(&target_name, authorization.options());
+        self.command_gate = Some(CommandGate {
+            target: target_name.clone(),
+            target_id: authorization.target().id,
+            user_id: user_info.id,
+            ticket: self.ticket_session,
+        });
         self.channel_policy = ChannelPolicyState::Known {
             target: target_name,
             grants: authorization.options().channel_policy.grants(),

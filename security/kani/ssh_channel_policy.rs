@@ -110,8 +110,7 @@ fn requests_accepted_before_the_policy_was_known_are_rechecked() {
     }
 }
 
-/// docs/named-operations.md「カタログを設定したターゲットでは、チャネルポリシーが
-/// exec だけを許すときに限って操作を実行します。」
+/// 「exec のみ」の判定は、exec 以外をすべて拒否するポリシーとちょうど一致する
 #[kani::proof]
 fn exec_only_means_exec_and_nothing_else() {
     let grants = any_grants();
