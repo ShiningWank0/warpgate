@@ -47,7 +47,7 @@ fn no_safe_byte_is_special_to_a_shell() {
 /// read lines of other shapes back with `quoted_words`, and the harness
 /// below covers empty elements.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(10)]
 fn the_command_line_reads_back_as_the_argv() {
     let first: [u8; 2] = kani::any();
     let second: [u8; 2] = kani::any();
