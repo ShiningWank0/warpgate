@@ -103,7 +103,11 @@ pub fn command_line(argv: &[&[u8]]) -> Option<Vec<u8>> {
     if argv.is_empty() {
         return None;
     }
-    let mut line = Vec::new();
+    // Sized up front: each element, its two quotes and a separator
+    let size = argv.iter().fold(0, |total: usize, element| {
+        total.saturating_add(element.len().saturating_add(3))
+    });
+    let mut line = Vec::with_capacity(size);
     for (index, element) in argv.iter().enumerate() {
         if !is_safe_element(element) {
             return None;

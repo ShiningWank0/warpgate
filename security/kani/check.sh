@@ -97,7 +97,7 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case with KANI_SUITE=mask (its job's limit must stay above it):
 # 3 secret masker harnesses + 7 secret masker mutants at 5 min = 50 min.
 # Worst case with KANI_SUITE=commands (its job's limit must stay above it):
-# 6 registered command harnesses + 15 of their mutants at 5 min = 105 min.
+# 7 registered command harnesses + 15 of their mutants at 5 min = 110 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

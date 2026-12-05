@@ -81,7 +81,7 @@ registered_commands::each_value_stays_inside_its_own_element	warpgate-named-ops/
 registered_commands::no_safe_byte_is_special_to_a_shell	warpgate-named-ops/src/decision.rs	b'_' | b'.' | b'-' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b','	b'_' | b'.' | b'-' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b',' | b';'
 registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	if !is_safe_element(element) {	if element.is_empty() {
 registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	line.push(b' ');	line.push(b';');
-registered_commands::the_command_line_reads_back_as_the_argv	warpgate-named-ops/src/decision.rs	!element.is_empty() && element.iter()	element.iter()
+registered_commands::an_empty_element_is_refused	warpgate-named-ops/src/decision.rs	!element.is_empty() && element.iter()	element.iter()
 registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	any_command = any_command || role.any_command;	any_command = role.any_command;
 registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	unmasked = unmasked || role.secrets_unmasked;	unmasked = role.secrets_unmasked;
 registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	secrets_masked: !unmasked,	secrets_masked: true,

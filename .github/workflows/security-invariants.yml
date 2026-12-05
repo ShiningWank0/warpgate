@@ -86,7 +86,7 @@ jobs:
   verify-registered-commands:
     name: Kani proofs of registered commands
     runs-on: ubuntu-24.04
-    # Above the 105 min worst case of the per-run limits in security/kani/check.sh
+    # Above the 110 min worst case of the per-run limits in security/kani/check.sh
     # with KANI_SUITE=commands.
     timeout-minutes: 115
     steps:
