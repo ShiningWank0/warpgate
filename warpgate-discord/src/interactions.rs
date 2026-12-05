@@ -11,10 +11,11 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{Value, json};
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::AdminPermission;
 use warpgate_common::chat_approval_policy::{
     ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
 };
+use warpgate_common::chat_text::fill;
+use warpgate_common::{AdminPermission, ChatLanguage};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
@@ -22,6 +23,7 @@ use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{DiscordUserLink, Target, TicketRequest};
 
 use crate::http::is_snowflake;
+use crate::lang::{self, Msg};
 use crate::{Bot, Settings};
 
 /// MESSAGE_COMPONENT
@@ -50,21 +52,6 @@ pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid)> {
     // Canonical form only, so one request has one custom id
     let parsed = Uuid::parse_str(id).ok()?;
     (parsed.hyphenated().to_string() == id).then_some((action, parsed))
-}
-
-pub fn refusal_text(refusal: ChatRefusal) -> &'static str {
-    match refusal {
-        ChatRefusal::Disabled => "chat approval is off",
-        ChatRefusal::TargetNotListed => "this target is not enabled for chat approval",
-        ChatRefusal::Permanent => "permanent access is decided in Warpgate only",
-        ChatRefusal::RoleHoldersOnly => "this target is limited to role holders",
-        ChatRefusal::NoDuration => "the request has no time limit",
-        ChatRefusal::TooLong => "the requested duration is over the chat approval limit",
-        ChatRefusal::NotPending => "the request was already decided",
-        ChatRefusal::UnlinkedDecider => "your Discord account is not linked to a Warpgate user",
-        ChatRefusal::NoPermission => "your Warpgate user may not decide requests",
-        ChatRefusal::OwnRequest => "you cannot decide your own request",
-    }
 }
 
 const fn refusal_code(refusal: ChatRefusal) -> &'static str {
@@ -132,6 +119,9 @@ pub async fn handle(bot: &Bot, data: &Value) {
     if !is_snowflake(interaction_id) || token.is_empty() || token.len() > 500 {
         return;
     }
+    // The language in force at the moment of the press
+    let settings = bot.settings().await;
+    let l = settings.as_ref().map_or(ChatLanguage::En, |s| s.language);
     let parsed = (crate::at(data, "/type").as_u64() == Some(INTERACTION_COMPONENT))
         .then(|| {
             crate::at(data, "/data/custom_id")
@@ -145,7 +135,7 @@ pub async fn handle(bot: &Bot, data: &Value) {
             .interaction_callback(
                 interaction_id,
                 token,
-                &json!({"type": REPLY, "data": {"content": "Not something Warpgate handles.", "flags": EPHEMERAL}}),
+                &json!({"type": REPLY, "data": {"content": Msg::NotOurs.text(l), "flags": EPHEMERAL}}),
             )
             .await;
         return;
@@ -160,11 +150,11 @@ pub async fn handle(bot: &Bot, data: &Value) {
         warn!("Could not acknowledge a Discord button press");
         return;
     }
-    let answer = match decide(bot, data, action, request_id).await {
+    let answer = match decide(bot, data, settings.as_ref(), action, request_id).await {
         Ok(answer) => answer,
         Err(e) => {
             warn!(error = %e, "Discord button press failed");
-            "Warpgate could not process this; decide in the admin interface.".to_string()
+            Msg::CouldNotProcess.text(l).to_string()
         }
     };
     if let Some(application_id) = crate::at(data, "/application_id")
@@ -187,11 +177,13 @@ pub async fn handle(bot: &Bot, data: &Value) {
 async fn decide(
     bot: &Bot,
     data: &Value,
+    settings: Option<&Settings>,
     action: Action,
     request_id: Uuid,
 ) -> Result<String, warpgate_common::WarpgateError> {
+    let l = settings.map_or(ChatLanguage::En, |s| s.language);
     let Some(discord_user_id) = clicker_id(data) else {
-        return Ok("Could not tell who pressed the button.".into());
+        return Ok(Msg::UnknownPresser.text(l).into());
     };
     let refuse = |refusal: ChatRefusal, user_id| {
         AuditEvent::ChatTicketDecisionRefused {
@@ -201,14 +193,17 @@ async fn decide(
             reason: refusal_code(refusal).into(),
         }
         .emit();
-        Ok(format!("Not done: {}.", refusal_text(refusal)))
+        Ok(fill(
+            Msg::NotDone.text(l),
+            &[("reason", lang::refusal(refusal).text(l))],
+        ))
     };
 
     let Some(request) = TicketRequest::Entity::find_by_id(request_id)
         .one(&bot.db)
         .await?
     else {
-        return Ok("This request no longer exists.".into());
+        return Ok(Msg::NoSuchRequest.text(l).into());
     };
     let link = DiscordUserLink::Entity::find()
         .filter(DiscordUserLink::Column::DiscordUserId.eq(discord_user_id.clone()))
@@ -230,11 +225,8 @@ async fn decide(
     };
     let user_id = link.as_ref().map(|l| l.user_id);
     // The configuration in force at the moment of the press, not at start
-    let settings = bot.settings().await;
-    if let Err(refusal) = check_chat_decision(
-        chat_request(bot, settings.as_ref(), &request).await?,
-        decider,
-    ) {
+    if let Err(refusal) = check_chat_decision(chat_request(bot, settings, &request).await?, decider)
+    {
         return refuse(refusal, user_id);
     }
     let Some(user_id) = user_id else {
@@ -267,11 +259,8 @@ async fn decide(
         user_id,
     }
     .emit();
-    Ok(if approved {
-        format!("Approved request {request_id}.")
-    } else {
-        format!("Denied request {request_id}.")
-    })
+    let answer = if approved { Msg::Approved } else { Msg::Denied };
+    Ok(fill(answer.text(l), &[("id", &request_id.to_string())]))
 }
 
 #[cfg(test)]

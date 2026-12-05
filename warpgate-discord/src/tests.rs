@@ -17,14 +17,14 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
 use warpgate_common::{
-    DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, DiscordComment, DiscordOutbox, DiscordPost, DiscordUserLink, LogEntry, Target,
-    TicketRequest, User, UserAdminRoleAssignment,
+    AdminRole, AgentReport, DiscordComment, DiscordOutbox, DiscordPost, DiscordUserLink, LogEntry,
+    Target, TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::{Bot, Settings, http, notify};
@@ -689,6 +689,261 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         followup_text(&calls_for_reload, "9105")
             .await
             .starts_with("Approved")
+    );
+}
+
+/// With `discord.language: ja` everything people see is Japanese: request,
+/// decision, expiry, alert and report messages, buttons, thread names, the
+/// refusals and answers to presses. After a reload to `en`, the next message
+/// is English.
+#[tokio::test]
+async fn japanese_posts_and_refusals() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.language = ChatLanguage::Ja;
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, rest, discord);
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let unlisted = target(&db, "prod-db").await;
+
+    notify::scan(&bot).await.unwrap();
+    let eligible = request(&db, agent, listed, 600, false).await;
+    let elsewhere = request(&db, agent, unlisted, 90, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    let posts = |calls: &[(String, String, Value)]| -> Vec<Value> {
+        calls
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    };
+    let posted = posts(&calls.lock().await);
+    assert_eq!(posted.len(), 2);
+    let content_for = |id: Uuid| {
+        posted
+            .iter()
+            .find(|b| b["content"].as_str().unwrap().contains(&id.to_string()))
+            .unwrap()
+            .clone()
+    };
+    let body = content_for(eligible);
+    let lines: Vec<&str> = body["content"].as_str().unwrap().lines().collect();
+    assert_eq!(
+        lines[0],
+        "**アクセス申請**（申請者：agent\\-ci（エージェント））"
+    );
+    assert_eq!(lines[1], "ターゲット：db\\-replica");
+    assert_eq!(lines[2], "期間：10 分");
+    assert!(lines[3].starts_with("理由：check disk"), "{lines:?}");
+    assert_eq!(lines[4], format!("申請 ID：`{eligible}`"));
+    let buttons = &body["components"][0]["components"];
+    assert_eq!(buttons[0]["label"], "承認");
+    assert_eq!(buttons[1]["label"], "却下");
+    // Custom IDs stay as they are
+    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}"));
+    let other = content_for(elsewhere);
+    let other = other["content"].as_str().unwrap();
+    assert!(other.contains("期間：90 秒"), "{other}");
+    assert!(
+        other.contains(
+            "Warpgate の管理画面で判断してください（このターゲットはチャットでの承認の対象外です）。"
+        ),
+        "{other}"
+    );
+    let thread_names: Vec<Value> = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/threads"))
+        .map(|(_, _, b)| b["name"].clone())
+        .collect();
+    assert!(thread_names.contains(&json!(format!("申請 {eligible}"))));
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    events
+        .send(press("9201", OUTSIDER, "approve", eligible))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9201").await,
+        "実行しませんでした：Discord アカウントが Warpgate ユーザーに紐付けられていません。"
+    );
+    events
+        .send(press("9202", APPROVER, "approve", elsewhere))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9202").await,
+        "実行しませんでした：このターゲットはチャットでの承認の対象外です。"
+    );
+    events
+        .send(press("9203", APPROVER, "approve", Uuid::new_v4()))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9203").await,
+        "この申請はもう存在しません。"
+    );
+    // Not one of Warpgate's buttons: answered at once
+    let mut foreign = press("9204", APPROVER, "approve", eligible);
+    foreign["d"]["data"]["custom_id"] = json!("other:button");
+    events.send(foreign).await.unwrap();
+    let mut reply = None;
+    for _ in 0..100 {
+        reply = calls
+            .lock()
+            .await
+            .iter()
+            .find(|(_, p, _)| p == "interactions/9204/tok9204/callback")
+            .map(|(_, _, b)| b.clone());
+        if reply.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        reply.unwrap()["data"]["content"],
+        "Warpgate が扱う操作ではありません。"
+    );
+    events
+        .send(press("9205", APPROVER, "approve", eligible))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9205").await,
+        format!("申請 {eligible} を承認しました。")
+    );
+
+    // The decision, in Japanese
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let decision = posts(&calls.lock().await)
+        .into_iter()
+        .find(|b| b["content"].as_str().unwrap().contains("承認されました"))
+        .unwrap();
+    let decision = decision["content"].as_str().unwrap();
+    assert!(
+        decision.starts_with(
+            "**申請が承認されました**：agent\\-ci（エージェント） → db\\-replica（10 分）\n判断した人：alice"
+        ),
+        "{decision}"
+    );
+
+    // Expiry, an alert and a report, as composed now
+    let s = bot.settings().await.unwrap();
+    let expired = notify::compose(&bot, &s, notify::KIND_EXPIRED, &eligible.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        expired.body["content"].as_str().unwrap().lines().next(),
+        Some("**チケットの期限切れ**：agent\\-ci（エージェント） → db\\-replica")
+    );
+    let entry = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(entry),
+        text: Set("Agent credential refused outside the agent API".into()),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1", "username": "agent-ci", "target_name": "db-replica"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let alert = notify::compose(&bot, &s, notify::KIND_ALERT, &entry.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let alert: Vec<String> = alert.body["content"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(alert[0], "**セキュリティアラート**：AgentRequestRefused1");
+    // The audit text and event name stay as recorded
+    assert_eq!(alert[1], "Agent credential refused outside the agent API");
+    assert_eq!(alert[2], "ユーザー：agent\\-ci");
+    assert_eq!(alert[3], "ターゲット：db\\-replica");
+    assert_eq!(alert[4], format!("ログ ID：`{entry}`"));
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(Some(agent)),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set("disk usage".into()),
+        target_id: Set(None),
+        target_name: Set(Some("db-replica".into())),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let report_post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let lines: Vec<String> = report_post.body["content"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(lines[0], "**エージェントレポート** [info] disk usage");
+    assert_eq!(lines[1], "エージェント：agent\\-ci");
+    assert_eq!(lines[2], "ターゲット：db\\-replica");
+    assert_eq!(lines[3], format!("レポート ID：`{report}`"));
+    assert_eq!(report_post.thread_name, Some(format!("レポート {report}")));
+
+    // Switched to English by a reload: the next message is English
+    bot.config.lock().await.store.discord.language = ChatLanguage::En;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        elsewhere,
+        Some(approver),
+        Some("not now".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let denial = posts(&calls.lock().await)
+        .into_iter()
+        .find(|b| b["content"].as_str().unwrap().contains("Request denied"))
+        .unwrap();
+    let denial = denial["content"].as_str().unwrap();
+    assert!(
+        denial.starts_with("**Request denied**: agent\\-ci (agent) → prod\\-db (90 s)\nDecided by alice\nReason: not now"),
+        "{denial}"
     );
 }
 

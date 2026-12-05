@@ -20,6 +20,7 @@
 //! integration logs it and stays out of the way; nothing else depends on it.
 
 mod api;
+mod lang;
 mod net;
 mod notify;
 mod press;
@@ -40,7 +41,7 @@ use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::slack_ids::{is_channel_id, is_team_id};
-use warpgate_common::{Secret, SecretRef, SlackConfig, WarpgateConfig};
+use warpgate_common::{ChatLanguage, Secret, SecretRef, SlackConfig, WarpgateConfig};
 use warpgate_core::Services;
 
 pub use crate::net::{ProxyAddr, check_socket_url};
@@ -64,6 +65,8 @@ pub(crate) struct Settings {
     /// Base of links into the admin interface, without a trailing slash.
     pub admin_url: Option<String>,
     pub proxy: Option<ProxyAddr>,
+    /// The language of what the app shows people.
+    pub language: ChatLanguage,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +135,7 @@ impl Settings {
                 .map_err(|_| SettingsError::MaxDuration)?,
             admin_url,
             proxy,
+            language: config.language,
         })
     }
 }

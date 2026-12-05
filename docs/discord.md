@@ -10,7 +10,7 @@ Warpgate の中で動く bot が Discord に通知を投稿し、条件を満た
 
 | 種類 | 投稿先(`discord.channels.*`) | 内容 |
 | --- | --- | --- |
-| 申請 | `approvals` | 申請者(エージェントには「(agent)」と表示)、ターゲット、時間、理由、申請 ID、管理画面へのリンク。Discord で決定できる申請にだけ「Approve」「Deny」ボタンが付く |
+| 申請 | `approvals` | 申請者(エージェントには「(agent)」、`ja` では「（エージェント）」と表示)、ターゲット、時間、理由、申請 ID、管理画面へのリンク。Discord で決定できる申請にだけ「Approve」「Deny」(`ja` では「承認」「却下」)ボタンが付く |
 | 承認・却下 | `approvals` | 結果、決定した人、却下理由。元の申請メッセージのボタンは外れる |
 | 失効 | `approvals` | 申請から発行されたチケットが有効期限を迎えたこと |
 | 警報 | `alerts` | `alert_events` に挙げた監査イベント(既定では、チャネルポリシーによる拒否 `SshChannelDenied1`、エージェントの許可外アクセス、許可外の場所からの認証情報の使用、期限切れの認証情報、Discord での決定の拒否) |
@@ -124,9 +124,16 @@ discord:
     max_duration: 1h
   # alert_events: [SshChannelDenied1, AgentRequestRefused1, ...]   # 既定の一覧を変える場合
   record_thread_comments: true         # Message Content Intent が必要
+  language: ja                         # bot が表示する言語。en(既定)か ja
 ```
 
 `discord.admin_url` を書かなければ、`https://<external_host>/@warpgate/admin` をリンクの基点に使います。
+
+`discord.language` は、bot が Discord に表示する文の言語です。`en`(英語、既定)と `ja`(日本語)があります。
+
+- 対象は、通知の本文、ボタンの文字、スレッド名、ボタンを押した人への返答(断った理由を含む)です。
+- 英語のままのもの:監査ログのイベント名と項目、Warpgate のログ、ボタンの custom_id、記録として残る値(Discord から却下した申請の理由 `Denied from Discord` など)、ターゲット名・ユーザー名・ID などの名前。
+- 設定を読み直した後に投稿するメッセージと返答から、新しい言語になります。投稿済みのメッセージの文は書き換えません(決定時にボタンを外すだけです)。
 
 `discord:` の変更は、Warpgate が設定ファイルを読み直した時点から、再起動なしで効きます。ボタンの判定は押された時点の設定で行い、通知の投稿先もその時点の設定に従います。ただし `record_thread_comments` で変わる Gateway の Intent だけは、接続し直す(再起動する)まで変わりません。
 

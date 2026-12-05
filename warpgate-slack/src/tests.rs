@@ -26,7 +26,9 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
-use warpgate_common::{Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore};
+use warpgate_common::{
+    ChatLanguage, Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
@@ -1019,6 +1021,163 @@ async fn direct_connection_and_a_refused_socket_url() {
         async move { bot.app_id.read().await.is_some() }
     })
     .await;
+}
+
+/// With `slack.language: ja` everything people see is Japanese: the post,
+/// its buttons, the refusals and answers to presses, and the update. After
+/// a reload to `en`, the next update of a message is English.
+#[tokio::test]
+async fn japanese_posts_updates_and_refusals() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.language = ChatLanguage::Ja;
+    let bot = bot_with(&db, &net, config);
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let unlisted = target(&db, "prod-db").await;
+    notify::run_once(&bot).await.unwrap();
+    let eligible = request(&db, agent, listed).await;
+    let elsewhere = request(&db, agent, unlisted).await;
+    notify::run_once(&bot).await.unwrap();
+
+    let posted = fake.calls("chat.postMessage").await;
+    assert_eq!(posted.len(), 2);
+    let body_for = |id: Uuid| {
+        posted
+            .iter()
+            .find(|c| c.body.to_string().contains(&id.to_string()))
+            .unwrap()
+            .body
+            .clone()
+    };
+    let post = body_for(eligible);
+    assert_eq!(
+        post["text"].as_str().unwrap(),
+        format!("Warpgate：アクセス申請 {eligible}")
+    );
+    assert_eq!(post["blocks"][0]["text"]["text"], "アクセス申請");
+    let fields: Vec<_> = post["blocks"][1]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(fields[0], "申請者：agent-ci（エージェント）");
+    assert_eq!(fields[1], "ターゲット：db-replica");
+    assert_eq!(fields[2], "期間：10 分");
+    assert!(fields[3].starts_with("理由：check disk"), "{fields:?}");
+    assert_eq!(fields[4], format!("申請 ID：{eligible}"));
+    let buttons = &post["blocks"][2]["elements"];
+    assert_eq!(buttons[0]["text"]["text"], "承認");
+    assert_eq!(buttons[1]["text"]["text"], "却下");
+    // IDs and values stay as they are
+    assert_eq!(buttons[0]["action_id"], APPROVE_ACTION);
+    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}"));
+    let all = post.to_string();
+    assert!(all.contains("|Warpgate で開く>"), "{all}");
+    for english in ["Requester", "Target:", "Approve\"", "Open in Warpgate"] {
+        assert!(!all.contains(english), "{english} in {all}");
+    }
+    assert!(body_for(elsewhere).to_string().contains(
+        "Warpgate の管理画面で判断してください（このターゲットはチャットでの承認の対象外です）。"
+    ));
+
+    crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+    let ts = message_ts(&db, eligible).await;
+    let ok = PressArgs {
+        envelope: "j-0",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: &ts,
+        action: APPROVE_ACTION,
+        request_id: eligible,
+    };
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "j-1",
+            channel: "C0OTHER",
+            ..ok
+        },
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "実行しませんでした：申請は別のチャンネルで判断します。"
+    );
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "j-2",
+            user: OUTSIDER,
+            ..ok
+        },
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "実行しませんでした：Slack アカウントが Warpgate ユーザーに紐付けられていません。"
+    );
+    let answer = press_and_answer(&fake, &conn, &ok).await;
+    assert_eq!(answer, format!("申請 {eligible} を承認しました。"));
+    assert_eq!(status(&db, eligible).await, TicketRequestStatus::Approved);
+
+    notify::run_once(&bot).await.unwrap();
+    let updates = fake.calls("chat.update").await;
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    let update = &updates[0].body;
+    assert_eq!(
+        update["text"].as_str().unwrap(),
+        format!("Warpgate：申請 {eligible} が承認されました")
+    );
+    assert_eq!(update["blocks"][0]["text"]["text"], "申請が承認されました");
+    assert!(update.to_string().contains("判断した人：alice"), "{update}");
+
+    // Switched to English by a reload: the next update is in English
+    bot.config.lock().await.store.slack.language = ChatLanguage::En;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        elsewhere,
+        Some(approver),
+        Some("not now".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let updates = fake.calls("chat.update").await;
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    let update = updates[1].body.to_string();
+    assert!(update.contains("Request denied"), "{update}");
+    assert!(update.contains("Deny reason: not now"), "{update}");
+    assert!(update.contains("Requester: agent-ci (agent)"), "{update}");
 }
 
 #[test]
