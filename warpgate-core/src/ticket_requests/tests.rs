@@ -48,6 +48,7 @@ async fn request(
         created: Set(OffsetDateTime::now_utc()),
         resolved_at: Set(None),
         deny_reason: Set(None),
+        denied_via: Set(None),
     }
     .insert(db)
     .await
@@ -1022,4 +1023,54 @@ async fn a_request_without_a_duration_gets_the_capped_default() {
         create_ticket_request(&db, &config_provider, request).await,
         Err(CreateTicketRequestError::InvalidInput(message)) if message == "Agents must request a duration"
     ));
+}
+
+/// A denial records where it was made, for the requester; an approval
+/// records nothing there
+#[tokio::test]
+async fn a_denial_records_where_it_was_made() {
+    let db = db().await;
+    let owner = requester(&db, "owner").await;
+    let target = targets::create(
+        &db,
+        Actor::Admin,
+        &target("test", json!({"ssh": {"host": "test.invalid"}})),
+    )
+    .await
+    .unwrap()
+    .skip_audit();
+
+    for via in [
+        TicketRequestDeniedVia::Admin,
+        TicketRequestDeniedVia::Slack,
+        TicketRequestDeniedVia::Discord,
+    ] {
+        let id = request(&db, owner, target.id, TicketRequestStatus::Pending, false).await;
+        let denied = deny_ticket_request(&db, id, None, None, via)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(denied.denied_via, Some(via));
+        let stored = TicketRequest::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, TicketRequestStatus::Denied);
+        assert_eq!(stored.denied_via, Some(via));
+        // Decided once: a second denial changes nothing
+        assert!(
+            deny_ticket_request(&db, id, None, None, TicketRequestDeniedVia::Admin)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let id = request(&db, owner, target.id, TicketRequestStatus::Pending, false).await;
+    let approved = approve_ticket_request(&db, id, None, Some(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(approved.denied_via, None);
 }

@@ -10,6 +10,7 @@ use tracing::*;
 use warpgate_common::Secret;
 use warpgate_common::ssh_channel_policy::{SshChannelKind, classify_subsystem};
 
+use super::refusal_notice::RefusalNotice;
 use crate::common::{PtyRequest, ServerChannelId};
 use crate::{DirectTCPIPParams, X11Request};
 
@@ -32,13 +33,99 @@ impl Debug for ChannelOpenHandleWrapper {
     }
 }
 
+/// The reply to an exec, shell or subsystem request: success or failure,
+/// and with a failure optionally a fixed notice for the client's stderr
+/// (see [`RequestAnswer::answer`] for how a refusal with a notice ends)
+#[derive(Debug)]
+pub struct RequestReply {
+    accepted: oneshot::Sender<bool>,
+    notice: Option<oneshot::Sender<&'static RefusalNotice>>,
+}
+
+/// The handler's side of a [`RequestReply`]
+pub struct RequestAnswer {
+    accepted: oneshot::Receiver<bool>,
+    notice: oneshot::Receiver<&'static RefusalNotice>,
+}
+
+impl RequestReply {
+    pub fn channel() -> (Self, RequestAnswer) {
+        let (accepted, accepted_rx) = oneshot::channel();
+        let (notice, notice_rx) = oneshot::channel();
+        (
+            Self {
+                accepted,
+                notice: Some(notice),
+            },
+            RequestAnswer {
+                accepted: accepted_rx,
+                notice: notice_rx,
+            },
+        )
+    }
+
+    pub fn send(self, accepted: bool) -> Result<(), bool> {
+        self.accepted.send(accepted)
+    }
+
+    /// Refuses the request with `notice` on the client's stderr
+    pub fn refuse_with(self, notice: &'static RefusalNotice) -> Result<(), bool> {
+        if let Some(sender) = self.notice {
+            let _ = sender.send(notice);
+        }
+        self.accepted.send(false)
+    }
+}
+
+#[cfg(test)]
+impl From<oneshot::Sender<bool>> for RequestReply {
+    fn from(accepted: oneshot::Sender<bool>) -> Self {
+        Self {
+            accepted,
+            notice: None,
+        }
+    }
+}
+
+impl RequestAnswer {
+    /// Waits for the session's decision and answers the client. A dropped
+    /// reply is a failure.
+    ///
+    /// A refusal with a notice is not answered with a channel failure:
+    /// OpenSSH frees the channel on the failure without writing out the
+    /// stderr it has buffered for it, so the notice would never be shown.
+    /// Instead the request is acknowledged and the channel ends at once with
+    /// the notice on its stderr and exit status 255 (what ssh itself exits
+    /// with when a request fails). Nothing is started: the session never
+    /// passes the refused request on to the target, and the channel closes
+    /// here, before the client can send anything more on it
+    async fn answer(self, channel: ChannelId, session: &mut Session) -> Result<(), anyhow::Error> {
+        if self.accepted.await.unwrap_or(false) {
+            session.channel_success(channel)?;
+        } else if let Ok(notice) = self.notice.await {
+            session.channel_success(channel)?;
+            session.extended_data(channel, 1, notice.line().into_bytes())?;
+            session.exit_status_request(channel, REFUSED_EXIT_STATUS)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
+        Ok(())
+    }
+}
+
+/// The exit status a channel ends with when its request was refused with a
+/// notice
+pub const REFUSED_EXIT_STATUS: u32 = 255;
+
 #[derive(Debug)]
 pub enum ServerHandlerEvent {
     Authenticated(HandleWrapper),
     ChannelOpenSession(ServerChannelId, ChannelOpenHandleWrapper),
-    SubsystemRequest(ServerChannelId, String, oneshot::Sender<bool>),
+    SubsystemRequest(ServerChannelId, String, RequestReply),
     PtyRequest(ServerChannelId, PtyRequest, oneshot::Sender<bool>),
-    ShellRequest(ServerChannelId, oneshot::Sender<bool>),
+    ShellRequest(ServerChannelId, RequestReply),
     AuthPublicKey(Secret<String>, PublicKey, oneshot::Sender<Auth>),
     AuthPublicKeyOffer(Secret<String>, PublicKey, oneshot::Sender<Auth>),
     AuthPassword(Secret<String>, Secret<String>, oneshot::Sender<Auth>),
@@ -49,7 +136,7 @@ pub enum ServerHandlerEvent {
     ChannelEof(ServerChannelId, oneshot::Sender<()>),
     WindowChangeRequest(ServerChannelId, PtyRequest, oneshot::Sender<()>),
     Signal(ServerChannelId, Sig, oneshot::Sender<()>),
-    ExecRequest(ServerChannelId, Bytes, oneshot::Sender<bool>),
+    ExecRequest(ServerChannelId, Bytes, RequestReply),
     ChannelOpenDirectTcpIp(ServerChannelId, DirectTCPIPParams, ChannelOpenHandleWrapper),
     ChannelOpenDirectStreamlocal(ServerChannelId, String, ChannelOpenHandleWrapper),
     EnvRequest(ServerChannelId, String, String, oneshot::Sender<()>),
@@ -157,9 +244,11 @@ impl ServerHandlerEvent {
     pub(crate) async fn refuse(self) {
         match self {
             Self::SubsystemRequest(_, _, reply)
-            | Self::PtyRequest(_, _, reply)
             | Self::ShellRequest(_, reply)
-            | Self::ExecRequest(_, _, reply)
+            | Self::ExecRequest(_, _, reply) => {
+                let _ = reply.send(false);
+            }
+            Self::PtyRequest(_, _, reply)
             | Self::X11Request(_, _, reply)
             | Self::TcpIpForward(_, _, reply)
             | Self::CancelTcpIpForward(_, _, reply)
@@ -191,6 +280,19 @@ impl ServerHandlerEvent {
             | Self::Signal(..)
             | Self::EnvRequest(..)
             | Self::Disconnect => {}
+        }
+    }
+
+    /// [`Self::refuse`], with `notice` on the client's stderr where the
+    /// request has a channel to carry it (exec, shell, subsystem)
+    pub(crate) async fn refuse_with(self, notice: &'static RefusalNotice) {
+        match self {
+            Self::SubsystemRequest(_, _, reply)
+            | Self::ShellRequest(_, reply)
+            | Self::ExecRequest(_, _, reply) => {
+                let _ = reply.refuse_with(notice);
+            }
+            other => other.refuse().await,
         }
     }
 }
@@ -248,7 +350,7 @@ impl russh::server::Handler for ServerHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let name = name.to_string();
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = RequestReply::channel();
 
         self.send_event(ServerHandlerEvent::SubsystemRequest(
             ServerChannelId(channel),
@@ -256,13 +358,7 @@ impl russh::server::Handler for ServerHandler {
             tx,
         ))?;
 
-        if rx.await.unwrap_or(false) {
-            session.channel_success(channel)?;
-        } else {
-            session.channel_failure(channel)?;
-        }
-
-        Ok(())
+        rx.answer(channel, session).await
     }
 
     async fn pty_request(
@@ -313,20 +409,14 @@ impl russh::server::Handler for ServerHandler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = RequestReply::channel();
 
         self.send_event(ServerHandlerEvent::ShellRequest(
             ServerChannelId(channel),
             tx,
         ))?;
 
-        if rx.await.unwrap_or(false) {
-            session.channel_success(channel)?;
-        } else {
-            session.channel_failure(channel)?;
-        }
-
-        Ok(())
+        rx.answer(channel, session).await
     }
 
     async fn auth_publickey_offered(
@@ -510,20 +600,14 @@ impl russh::server::Handler for ServerHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let data = Bytes::from(data.to_vec());
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = RequestReply::channel();
         self.send_event(ServerHandlerEvent::ExecRequest(
             ServerChannelId(channel),
             data,
             tx,
         ))?;
 
-        if rx.await.unwrap_or(false) {
-            session.channel_success(channel)?;
-        } else {
-            session.channel_failure(channel)?;
-        }
-
-        Ok(())
+        rx.answer(channel, session).await
     }
 
     async fn env_request(
@@ -765,23 +849,23 @@ mod tests {
             events.push((make(tx), kind, rx));
         };
         add(
-            &|tx| ServerHandlerEvent::ShellRequest(channel(), tx),
+            &|tx| ServerHandlerEvent::ShellRequest(channel(), tx.into()),
             SshChannelKind::Shell,
         );
         add(
-            &|tx| ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"id"), tx),
+            &|tx| ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"id"), tx.into()),
             SshChannelKind::Exec,
         );
         add(
-            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "sftp".into(), tx),
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "sftp".into(), tx.into()),
             SshChannelKind::Sftp,
         );
         add(
-            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "netconf".into(), tx),
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "netconf".into(), tx.into()),
             SshChannelKind::OtherSubsystem,
         );
         add(
-            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "SFTP".into(), tx),
+            &|tx| ServerHandlerEvent::SubsystemRequest(channel(), "SFTP".into(), tx.into()),
             SshChannelKind::Unclassified,
         );
         add(
@@ -831,6 +915,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_refusal_notice_goes_with_session_channel_requests_only() {
+        use crate::server::refusal_notice::CHANNEL_NOT_ALLOWED;
+
+        let (reply, answer) = RequestReply::channel();
+        ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"id"), reply)
+            .refuse_with(&CHANNEL_NOT_ALLOWED)
+            .await;
+        assert_eq!(answer.notice.await, Ok(&CHANNEL_NOT_ALLOWED));
+        assert_eq!(answer.accepted.await, Ok(false));
+
+        // A plain refusal sends no notice
+        let (reply, answer) = RequestReply::channel();
+        ServerHandlerEvent::ShellRequest(channel(), reply)
+            .refuse()
+            .await;
+        assert_eq!(answer.accepted.await, Ok(false));
+        assert!(answer.notice.await.is_err());
+
+        // A request without a session channel's stderr is refused as before
+        let (tx, rx) = oneshot::channel();
+        ServerHandlerEvent::PtyRequest(channel(), pty(), tx)
+            .refuse_with(&CHANNEL_NOT_ALLOWED)
+            .await;
+        assert_eq!(rx.await, Ok(false));
+    }
+
     #[test]
     fn channel_data_and_housekeeping_are_not_governed() {
         let (tx, _rx) = oneshot::channel();
@@ -854,7 +965,8 @@ mod tests {
     #[test]
     fn exec_command_is_kept_for_the_audit_trail() {
         let (tx, _rx) = oneshot::channel();
-        let event = ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"uptime"), tx);
+        let event =
+            ServerHandlerEvent::ExecRequest(channel(), Bytes::from_static(b"uptime"), tx.into());
         assert_eq!(event.exec_command().as_deref(), Some("uptime"));
     }
 }
