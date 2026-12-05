@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod export;
 mod fork_name_rule;
+pub mod fork_target_keys;
 pub mod reconcile;
 pub mod roles;
 pub mod ssh_client_keys;
@@ -45,6 +46,9 @@ pub enum ResourceError {
     KeyTaken,
     #[error("at least one SSH client key must remain")]
     LastClientKey,
+    /// Fork: a target's own key cannot be made or changed this way
+    #[error("{0}")]
+    TargetKey(&'static str),
 
     #[error(transparent)]
     Other(#[from] WarpgateError),

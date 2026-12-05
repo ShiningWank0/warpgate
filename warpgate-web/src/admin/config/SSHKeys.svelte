@@ -5,26 +5,42 @@
         type SSHClientKey,
         type SSHClientKeyKind,
         type SSHKnownHost,
+        type Target,
     } from 'admin/lib/api'
     import ManagedObjectStatus from 'admin/lib/ManagedObjectStatus.svelte'
     import { adminPermissions } from 'admin/lib/store'
+    import AsyncButton from 'common/AsyncButton.svelte'
     import CopyableTextArea from 'common/CopyableTextArea.svelte'
+    import CopyButton from 'common/CopyButton.svelte'
     import { stringifyError } from 'common/errors'
-    import InfoBox from 'common/InfoBox.svelte'
     import OnboardingHint from 'common/OnboardingHint.svelte'
     import { isSecretRef } from 'common/SecretRefInput.svelte'
     import ClientKeyModal from './ClientKeyModal.svelte'
     import GenerateClientKeyModal from './GenerateClientKeyModal.svelte'
+    import { type KeyEntry, keyEntries, SHARED_ENTRY_ID } from './sshKeyEntries'
 
     let error: string | undefined = $state()
     let knownHosts: SSHKnownHost[] | undefined = $state()
     let clientKeys: SSHClientKey[] | undefined = $state()
+    let targets: Target[] = $state([])
     let keyModalOpen = $state(false)
     let editingKey: SSHClientKey | undefined = $state()
     let generateModalOpen = $state(false)
+    let selectedId = $state(SHARED_ENTRY_ID)
+
+    let entries = $derived(clientKeys ? keyEntries(clientKeys, targets) : [])
+    let selected = $derived(
+        entries.find(e => e.id === selectedId) ?? entries[0],
+    )
+    let canMakeTargetKeys = $derived(
+        $adminPermissions.configEdit && $adminPermissions.targetsEdit,
+    )
 
     async function load() {
-        clientKeys = await api.getSshOwnKeys()
+        ;[clientKeys, targets] = await Promise.all([
+            api.getSshOwnKeys(),
+            api.getTargets({}),
+        ])
         if ($adminPermissions.configEdit) {
             knownHosts = await api.getSshKnownHosts()
         }
@@ -65,35 +81,62 @@
                 return
             }
             if (isSecretRef(secretKey)) {
-                await api.importSshOwnKeyReference({
+                const created = await api.importSshOwnKeyReference({
                     importSshClientKeyReferenceRequest: {
                         label,
                         reference: secretKey,
                         isDefault,
                     },
                 })
+                selectedId = isDefault ? SHARED_ENTRY_ID : `key-${created.id}`
                 return
             }
-            await api.importSshOwnKey({
+            const created = await api.importSshOwnKey({
                 importSshClientKeyRequest: { label, secretKey, isDefault },
             })
+            selectedId = isDefault ? SHARED_ENTRY_ID : `key-${created.id}`
         })
     }
 
     function generateKey(label: string, kind: SSHClientKeyKind) {
         run(async () => {
-            await api.generateSshOwnKey({
+            const created = await api.generateSshOwnKey({
                 generateSSHClientKeyRequest: { label, kind },
             })
+            selectedId = `key-${created.id}`
+        })
+    }
+
+    async function createTargetKey(target: Target) {
+        await run(async () => {
+            await api.createTargetSshOwnKey({ id: target.id })
+            selectedId = `target-${target.id}`
         })
     }
 
     async function deleteKey(key: SSHClientKey) {
-        await run(() => api.deleteSshOwnKey(key))
+        if (!confirm(`Delete key ${key.label}?`)) {
+            return
+        }
+        await run(async () => {
+            await api.deleteSshOwnKey(key)
+            selectedId = SHARED_ENTRY_ID
+        })
     }
 
     async function deleteHost(host: SSHKnownHost) {
         await run(() => api.deleteSshKnownHost(host))
+    }
+
+    function entryName(entry: KeyEntry): string {
+        switch (entry.kind) {
+            case 'shared':
+                return ''
+            case 'target':
+                return entry.target.name
+            case 'unused':
+                return entry.key.label
+        }
     }
 </script>
 
@@ -113,69 +156,151 @@
     <Alert color="danger">{error}</Alert>
 {/if}
 
+{#snippet keyDetails(key: SSHClientKey)}
+    <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+        <strong>{key.label}</strong>
+        <span class="text-muted">{key.kind}</span>
+        {#if key.isDefault}
+            <Badge color="primary">Shared</Badge>
+        {/if}
+        {#if key.secretBackend}
+            <Tooltip target="keyRow-{key.id}">
+                Private key will be loaded from the secret backend on use
+            </Tooltip>
+            <Badge color="info" id="keyRow-{key.id}">
+                {key.secretBackend}
+            </Badge>
+        {/if}
+        <ManagedObjectStatus
+            class="ms-auto"
+            provider={key.provider}
+            release={async () => {
+                await api.releaseSshOwnKey(key)
+                await load()
+            }}
+        />
+        {#if $adminPermissions.configEdit && !key.provider}
+            <Button
+                class="ms-auto"
+                color="link px-0"
+                onclick={e => {
+                    e.preventDefault()
+                    openEditKey(key)
+                }}
+            >
+                Edit
+            </Button>
+            <Button
+                class="ms-3"
+                color="link px-0"
+                onclick={e => {
+                    e.preventDefault()
+                    deleteKey(key)
+                }}
+            >
+                Delete
+            </Button>
+        {/if}
+    </div>
+    <CopyableTextArea label="Public key" value={key.publicKey} />
+    <CopyButton
+        class="d-inline-flex align-items-center mb-3"
+        color="secondary"
+        outline
+        text={key.publicKey}
+        label="Copy public key"
+    />
+{/snippet}
+
 {#if clientKeys}
     <OnboardingHint>
         These are Warpgate's internal SSH private keys that it uses to connect
         to SSH targets. You can import your existing private keys if needed.
     </OnboardingHint>
 
-    <InfoBox>
-        Add one of these keys to the targets'
-        <code>authorized_keys</code>
-        files
-    </InfoBox>
-
-    <div class="list-group list-group-flush">
-        {#each clientKeys as key (key.id)}
-            <div class="list-group-item px-0">
-                <div class="d-flex align-items-center gap-2 mb-2">
-                    <strong>{key.label}</strong>
-                    {#if key.isDefault}
-                        <Badge color="primary">Default</Badge>
+    <div class="row g-4 mb-5">
+        <div class="col-md-4">
+            <div class="list-group" data-testid="key-entries">
+                {#each entries as entry, i (entry.id)}
+                    {#if entry.kind === 'unused' &&
+                        entries[i - 1]?.kind !== 'unused'}
+                        <div class="list-group-item text-muted small">
+                            Unused
+                        </div>
                     {/if}
-                    {#if key.secretBackend}
-                        <Tooltip target="keyRow-{key.id}">
-                            Private key will be loaded from the secret backend
-                            on use
-                        </Tooltip>
-                        <Badge color="info" id="keyRow-{key.id}">
-                            {key.secretBackend}
-                        </Badge>
-                    {/if}
-                    <ManagedObjectStatus
-                        class="ms-auto"
-                        provider={key.provider}
-                        release={async () => {
-                            await api.releaseSshOwnKey(key)
-                            await load()
-                        }}
-                    />
-                    {#if $adminPermissions.configEdit && !key.provider}
-                        <Button
-                            class="ms-auto"
-                            color="link px-0"
-                            onclick={e => {
-                                e.preventDefault()
-                                openEditKey(key)
-                            }}
-                        >
-                            Edit
-                        </Button>
-                        <Button
-                            class="ms-3"
-                            color="link px-0"
-                            onclick={e => {
-                                e.preventDefault()
-                                deleteKey(key)
-                            }}
-                        >
-                            Delete
-                        </Button>
-                    {/if}
-                </div>
-                <CopyableTextArea label="Public key" value={key.publicKey} />
+                    <button
+                        type="button"
+                        class="list-group-item list-group-item-action text-break"
+                        class:active={selected?.id === entry.id}
+                        onclick={() => (selectedId = entry.id)}
+                    >
+                        {#if entry.kind === 'shared'}
+                            Shared
+                        {:else}
+                            {entryName(entry)}
+                        {/if}
+                    </button>
+                {/each}
             </div>
-        {/each}
+        </div>
+
+        <div class="col-md-8" data-testid="key-entry-details">
+            {#if selected?.kind === 'shared'}
+                <h4>Shared</h4>
+                <p class="text-muted">
+                    Offered to every target that has no key of its own. Add one
+                    of them to the target's authorized_keys file.
+                </p>
+                {#each selected.keys as key (key.id)}
+                    {@render keyDetails(key)}
+                {/each}
+
+                {#if selected.targets.length}
+                    <h5 class="mt-4">Targets that use these keys</h5>
+                    <div class="list-group list-group-flush">
+                        {#each selected.targets as target (target.id)}
+                            <div
+                                class="list-group-item px-0 d-flex align-items-center flex-wrap gap-2"
+                            >
+                                <a href="#/manage/targets/{target.id}">
+                                    {target.name}
+                                </a>
+                                {#if canMakeTargetKeys && !target.provider}
+                                    <AsyncButton
+                                        class="ms-auto"
+                                        color="secondary"
+                                        outline
+                                        type="button"
+                                        click={() => createTargetKey(target)}
+                                    >
+                                        Create a key for this target
+                                    </AsyncButton>
+                                {/if}
+                            </div>
+                        {/each}
+                    </div>
+                {/if}
+            {:else if selected?.kind === 'target'}
+                <h4>{selected.target.name}</h4>
+                <p>
+                    <a href="#/manage/targets/{selected.target.id}">
+                        Open target settings
+                    </a>
+                </p>
+                {#if selected.alsoUsedBy.length}
+                    <Alert color="info">
+                        This key is also used by:
+                        {selected.alsoUsedBy.map(t => t.name).join(', ')}
+                    </Alert>
+                {/if}
+                <p>Add this public key to the target's authorized_keys file.</p>
+                {@render keyDetails(selected.key)}
+            {:else if selected?.kind === 'unused'}
+                <h4>{selected.key.label}</h4>
+                <p class="text-muted">No target uses this key.</p>
+                {@render keyDetails(selected.key)}
+            {/if}
+        </div>
     </div>
 {/if}
 
@@ -194,7 +319,6 @@
     />
 {/if}
 
-<div class="mb-3"></div>
 {#if knownHosts}
     {#if knownHosts.length}
         <h2>Known hosts: {knownHosts.length}</h2>

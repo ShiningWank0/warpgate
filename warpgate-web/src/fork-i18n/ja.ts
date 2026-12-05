@@ -266,10 +266,20 @@ const ja: Record<string, string> = {
     Import: 'インポート',
     "These are Warpgate's internal SSH private keys that it uses to connect to SSH targets. You can import your existing private keys if needed.":
         'これらは Warpgate が SSH ターゲットへの接続に使用する内部の SSH 秘密鍵です。必要に応じて既存の秘密鍵をインポートできます。',
-    "Add one of these keys to the targets'":
-        'これらの鍵のいずれかをターゲットの',
-    files: 'ファイルに追加してください。',
-    Default: 'デフォルト',
+    Shared: '共通',
+    'Copy public key': '公開鍵をコピー',
+    Unused: '未使用',
+    "Offered to every target that has no key of its own. Add one of them to the target's authorized_keys file.":
+        '専用の鍵を持たないすべてのターゲットに提示されます。いずれかをターゲットの authorized_keys ファイルに追加してください。',
+    'Targets that use these keys': 'これらの鍵を使用するターゲット',
+    'Create a key for this target': 'この接続先専用の鍵を作る',
+    'Open target settings': 'ターゲットの設定を開く',
+    'This key is also used by: {0}':
+        'この鍵は次のターゲットでも使用されています：{0}',
+    "Add this public key to the target's authorized_keys file.":
+        'この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
+    'No target uses this key.': 'この鍵を使用しているターゲットはありません。',
+    'Delete key {0}?': '鍵 {0} を削除しますか？',
     'Private key will be loaded from the secret backend on use':
         '秘密鍵は使用時にシークレットバックエンドから読み込まれます',
     Edit: '編集',
@@ -858,8 +868,10 @@ const ja: Record<string, string> = {
     "Certificate signed by a secret backend's SSH CA":
         'シークレットバックエンドの SSH CA で署名された証明書',
     Key: '鍵',
-    'Use default keys': 'デフォルトの鍵を使用',
-    '— default': '— デフォルト',
+    'Shared keys': '共通の鍵',
+    '— shared': '— 共通',
+    "This target now has its own key. Add this public key to the target's authorized_keys file.":
+        'このターゲット専用の鍵を作成しました。この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
     Security: 'セキュリティ',
     'Allow insecure SSH algorithms (e.g. for older network devices)':
         '安全でない SSH アルゴリズムを許可（古いネットワーク機器向けなど）',

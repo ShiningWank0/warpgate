@@ -1,0 +1,74 @@
+//! Fork: SSH client keys that belong to one target
+
+use poem_openapi::param::Path;
+use poem_openapi::payload::Json;
+use poem_openapi::{ApiResponse, Object, OpenApi};
+use warpgate_common::{AdminPermission, Target as TargetConfig, TargetId, WarpgateError};
+use warpgate_core::resources::fork_target_keys::{self, TargetKey};
+use warpgate_core::resources::{Actor, ResourceError};
+
+use super::AdminContext;
+use super::common::audited;
+use super::ssh_keys::SSHClientKey;
+use super::targets::maybe_redacted_target;
+
+pub struct Api;
+
+/// A target and the key generated for it. Never contains a private key.
+#[derive(Object)]
+struct TargetSSHKey {
+    target: TargetConfig,
+    key: SSHClientKey,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(ApiResponse)]
+enum CreateTargetSSHKeyResponse {
+    #[oai(status = 201)]
+    Created(Json<TargetSSHKey>),
+    #[oai(status = 404)]
+    NotFound,
+    #[oai(status = 409)]
+    Conflict(Json<String>),
+}
+
+async fn logged(admin: &AdminContext, made: TargetKey) -> Result<TargetSSHKey, WarpgateError> {
+    let key = audited(admin, made.key).await;
+    let target = audited(admin, made.target).await;
+    Ok(TargetSSHKey {
+        target: maybe_redacted_target(admin, target)?,
+        key: key.into(),
+    })
+}
+
+#[OpenApi]
+impl Api {
+    /// Generates an Ed25519 key named after the target and makes the target
+    /// use it, for a target that uses the shared (default) keys
+    #[oai(
+        path = "/targets/:id/ssh-own-key",
+        method = "post",
+        operation_id = "create_target_ssh_own_key"
+    )]
+    async fn api_create_target_ssh_own_key(
+        &self,
+        admin: AdminContext,
+        id: Path<TargetId>,
+    ) -> Result<CreateTargetSSHKeyResponse, WarpgateError> {
+        admin.require(AdminPermission::TargetsEdit)?;
+        admin.require(AdminPermission::ConfigEdit)?;
+
+        match fork_target_keys::create_for_target(&admin.services().db, Actor::Admin, id.0).await {
+            Ok(made) => Ok(CreateTargetSSHKeyResponse::Created(Json(
+                logged(&admin, made).await?,
+            ))),
+            Err(ResourceError::NotFound) => Ok(CreateTargetSSHKeyResponse::NotFound),
+            Err(
+                err @ (ResourceError::TargetKey(_)
+                | ResourceError::OwnedBy(_)
+                | ResourceError::NameTaken),
+            ) => Ok(CreateTargetSSHKeyResponse::Conflict(Json(err.to_string()))),
+            Err(err) => Err(err.into()),
+        }
+    }
+}

@@ -6343,6 +6343,58 @@
         ],
         "operationId": "set_target_appearance_mark"
       }
+    },
+    "/targets/{id}/ssh-own-key": {
+      "post": {
+        "summary": "Generates an Ed25519 key named after the target and makes the target\nuse it, for a target that uses the shared (default) keys",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetSSHKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_target_ssh_own_key"
+      }
     }
   },
   "components": {
@@ -10991,6 +11043,23 @@
           },
           "tls_security": {
             "$ref": "#/components/schemas/RdpTlsSecurity"
+          }
+        }
+      },
+      "TargetSSHKey": {
+        "type": "object",
+        "title": "TargetSSHKey",
+        "description": "A target and the key generated for it. Never contains a private key.",
+        "required": [
+          "target",
+          "key"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/Target"
+          },
+          "key": {
+            "$ref": "#/components/schemas/SSHClientKey"
           }
         }
       },

@@ -10,6 +10,7 @@ pub mod cluster_notifications;
 pub mod cluster_proxy;
 mod discord;
 mod fork_name_checks;
+mod fork_target_keys;
 mod gitops;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
@@ -102,6 +103,6 @@ pub fn get() -> impl OpenApi {
             certificate_credentials::DetailApi,
         ),
         (secret_backends::Api, gitops::Api, discord::Api),
-        appearance_marks::Api,
+        (appearance_marks::Api, fork_target_keys::Api),
     )
 }
