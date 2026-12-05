@@ -12,6 +12,7 @@ pub mod fork_names;
 pub mod fuzzy;
 pub mod helpers;
 pub mod http_headers;
+pub mod role_command_policy;
 pub mod secrets;
 pub mod secret_mask;
 pub mod slack_ids;

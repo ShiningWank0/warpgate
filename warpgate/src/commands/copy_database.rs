@@ -33,6 +33,7 @@ macro_rules! with_every_table_in_order {
             LogEntry,
             CertificateRevocation,
             ProviderSync,
+            RegisteredCommand,
             // Referencing the tables above
             Ticket,
             UserSession,
@@ -42,6 +43,7 @@ macro_rules! with_every_table_in_order {
             TicketRequest,
             TicketRequestNotification,
             TargetRoleAssignment,
+            RoleCommand,
             UserRoleAssignment,
             UserAdminRoleAssignment,
             ApiToken,
