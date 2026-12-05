@@ -4,37 +4,13 @@ mod secret_mask;
 
 use secret_mask::{MARKER, Masker, Patterns};
 
-// Two values of one to three bytes over a two-letter alphabet, and an input
-// of four bytes that may also hold a third byte found in no value: small
-// enough for the solver, large enough for overlapping, nested, adjacent and
-// repeated occurrences, a value that is a suffix of another's prefix, a
-// value split by the cut, and a held tail released at the end.
-const INPUT: usize = 4;
-const LONGEST: usize = 3;
-
-struct Value {
-    bytes: [u8; LONGEST],
-    len: usize,
-}
-
-impl Value {
-    fn any() -> Self {
-        let len: usize = kani::any();
-        kani::assume((1..=LONGEST).contains(&len));
-        let bytes = [value_letter(), value_letter(), value_letter()];
-        Self { bytes, len }
-    }
-
-    fn as_slice(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
-
-fn value_letter() -> u8 {
-    let b: u8 = kani::any();
-    kani::assume(b == b'a' || b == b'b');
-    b
-}
+// Each harness fixes a small set of values whose automaton has one of the
+// shapes that are easy to get wrong, and checks every input of five bytes
+// over the values' letters and a third letter found in no value, cut into
+// three chunks at any two points. With the values fixed, building the
+// automaton costs the solver nothing; the input and the cuts stay free.
+// The property tests in `secret_mask.rs` cover values chosen at random.
+const INPUT: usize = 5;
 
 fn input_letter() -> u8 {
     let b: u8 = kani::any();
@@ -44,12 +20,11 @@ fn input_letter() -> u8 {
 
 /// Masked by definition: every byte inside an occurrence is covered, and
 /// each run of covered bytes becomes one marker
-fn reference(values: &[Value; 2], input: &[u8; INPUT]) -> Vec<u8> {
+fn reference(values: &[&[u8]], input: &[u8; INPUT]) -> Vec<u8> {
     let mut covered = [false; INPUT];
     for value in values {
-        let value = value.as_slice();
         for start in 0..=INPUT - value.len() {
-            if &input[start..start + value.len()] == value {
+            if &input[start..start + value.len()] == *value {
                 for c in &mut covered[start..start + value.len()] {
                     *c = true;
                 }
@@ -69,64 +44,67 @@ fn reference(values: &[Value; 2], input: &[u8; INPUT]) -> Vec<u8> {
     out
 }
 
-/// The stream cut in two at any point gives the output of the definition:
-/// every byte inside a value is withheld, every other byte passes unchanged
-/// and in order, and the cut changes nothing.
-#[kani::proof]
-#[kani::unwind(10)]
-fn any_cut_masks_like_the_definition() {
-    let values = [Value::any(), Value::any()];
-    let input = [input_letter(), input_letter(), input_letter(), input_letter()];
-    let cut: usize = kani::any();
-    kani::assume(cut <= INPUT);
+/// The input cut in three at any two points gives the output of the
+/// definition: every byte inside a value is withheld, every other byte
+/// passes unchanged and in order, and the cuts change nothing. What has
+/// been released is final, and no more than the longest value is held.
+fn masks_like_the_definition(values: &[&[u8]]) -> ([u8; INPUT], usize, Vec<u8>) {
+    let input = [
+        input_letter(),
+        input_letter(),
+        input_letter(),
+        input_letter(),
+        input_letter(),
+    ];
+    let first: usize = kani::any();
+    let second: usize = kani::any();
+    kani::assume(first <= second && second <= INPUT);
+    let longest = values.iter().map(|v| v.len()).max().unwrap_or(0);
 
-    let patterns = Patterns::new([values[0].as_slice(), values[1].as_slice()]);
+    let patterns = Patterns::new(values.iter().copied());
     let mut masker = Masker::new();
     let mut out = vec![];
-    masker.push(&patterns, &input[..cut], &mut out);
-    masker.push(&patterns, &input[cut..], &mut out);
-    masker.finish(&mut out);
-
-    let expected = reference(&values, &input);
-    assert!(out == expected);
-
-    kani::cover!(out.as_slice() == input.as_slice(), "nothing masked");
-    kani::cover!(out.as_slice() == MARKER, "everything masked in one run");
-    kani::cover!(
-        cut == 1 && values[0].len == 2 && input[..2] == values[0].bytes[..2],
-        "a value split by the cut"
-    );
-    kani::cover!(
-        values[0].as_slice() == b"aba" && values[1].as_slice() == b"b" && input == *b"abzz",
-        "a value inside an unfinished longer one"
-    );
-    kani::cover!(
-        values[0].as_slice() == b"abb" && values[1].as_slice() == b"ba" && input == *b"abaz",
-        "a value starting inside an unfinished longer one"
-    );
-}
-
-/// What has been released is final: more input only appends to it, and
-/// what is held is never longer than the longest value.
-#[kani::proof]
-#[kani::unwind(10)]
-fn released_bytes_are_final() {
-    let values = [Value::any(), Value::any()];
-    let input = [input_letter(), input_letter(), input_letter()];
-    let patterns = Patterns::new([values[0].as_slice(), values[1].as_slice()]);
-    let mut masker = Masker::new();
-    let mut out = vec![];
-    masker.push(&patterns, &input, &mut out);
+    masker.push(&patterns, &input[..first], &mut out);
+    assert!(masker.held() <= longest);
     let released = out.clone();
-    let held = masker.held();
-    assert!(held <= LONGEST);
-
-    masker.push(&patterns, &[input_letter()], &mut out);
+    masker.push(&patterns, &input[first..second], &mut out);
+    assert!(masker.held() <= longest);
+    assert!(out.starts_with(&released));
+    masker.push(&patterns, &input[second..], &mut out);
     masker.finish(&mut out);
-    assert!(out.len() >= released.len());
-    assert!(out[..released.len()] == released[..]);
     assert!(masker.held() == 0);
 
-    kani::cover!(held > 0, "a tail was held");
-    kani::cover!(held == LONGEST, "a whole value was held");
+    assert!(out == reference(values, &input));
+    (input, first, out)
+}
+
+/// `b` is found while `aba` is still unfinished: its match is inherited
+/// through the failure link of `ab`. `aba` overlaps itself in `ababa`.
+#[kani::proof]
+#[kani::unwind(10)]
+fn a_value_inside_an_unfinished_longer_one() {
+    let (input, first, out) = masks_like_the_definition(&[b"aba", b"b"]);
+    kani::cover!(out.as_slice() == input.as_slice(), "nothing masked");
+    kani::cover!(out.as_slice() == MARKER, "everything masked in one run");
+    kani::cover!(input[..3] == *b"abz", "a value inside an unfinished longer one");
+    kani::cover!(first == 1 && input[..3] == *b"aba", "a value split by a cut");
+    kani::cover!(input[3..] == *b"ab", "a held tail released at the end");
+}
+
+/// After `aa`, an `a` falls back to `aa` through the failure links, so
+/// `aab` is still found in `aaab`.
+#[kani::proof]
+#[kani::unwind(10)]
+fn a_value_found_through_failure_links() {
+    let (input, _, out) = masks_like_the_definition(&[b"aab", b"ba"]);
+    kani::cover!(input[..4] == *b"aaab", "a value found after a fallback");
+    kani::cover!(out.as_slice() == MARKER, "everything masked in one run");
+}
+
+/// `ba` starts inside `abb` before `abb` is given up: `abaz` masks `ba`.
+#[kani::proof]
+#[kani::unwind(10)]
+fn a_value_starting_inside_an_unfinished_longer_one() {
+    let (input, _, _) = masks_like_the_definition(&[b"abb", b"ba"]);
+    kani::cover!(input[..4] == *b"abaz", "a value starting inside an unfinished longer one");
 }

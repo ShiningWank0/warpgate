@@ -51,6 +51,10 @@ impl Default for Patterns {
     }
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "node ids are only ever indexes of pushed nodes; the Kani harnesses check every index"
+)]
 impl Patterns {
     /// Empty patterns are ignored.
     pub fn new<'a>(patterns: impl IntoIterator<Item = &'a [u8]>) -> Self {
@@ -166,7 +170,8 @@ fn child(node: &Node, byte: u8) -> Option<u32> {
     node.next
         .binary_search_by_key(&byte, |(b, _)| *b)
         .ok()
-        .map(|index| node.next[index].1)
+        .and_then(|index| node.next.get(index))
+        .map(|(_, next)| *next)
 }
 
 /// The masking state of one stream.
@@ -270,7 +275,7 @@ pub fn patterns_of(value: &[u8]) -> Vec<Vec<u8>> {
     }
     let mut crlf = Vec::with_capacity(value.len() + 16);
     for (i, &byte) in value.iter().enumerate() {
-        if byte == b'\n' && (i == 0 || value[i - 1] != b'\r') {
+        if byte == b'\n' && i.checked_sub(1).and_then(|j| value.get(j)) != Some(&b'\r') {
             crlf.push(b'\r');
         }
         crlf.push(byte);
