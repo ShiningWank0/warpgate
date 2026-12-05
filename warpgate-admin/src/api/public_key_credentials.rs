@@ -146,12 +146,8 @@ impl ListApi {
         user_id: Path<UserId>,
     ) -> Result<CreatePublicKeyCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
-        warpgate_core::agents::refuse_for_agent(
-            &admin.services().db,
-            *user_id,
-            "A public key credential",
-        )
-        .await?;
+        // Agents may hold public keys too: it is their one standing login
+        // credential (SSH only, see `get_credential_policy`).
 
         let db = &admin.services().db;
 
@@ -219,12 +215,8 @@ impl DetailApi {
         id: Path<Uuid>,
     ) -> Result<UpdatePublicKeyCredentialResponse, WarpgateError> {
         admin.require(AdminPermission::UsersEdit)?;
-        warpgate_core::agents::refuse_for_agent(
-            &admin.services().db,
-            *user_id,
-            "A public key credential",
-        )
-        .await?;
+        // Agents may hold public keys too: it is their one standing login
+        // credential (SSH only, see `get_credential_policy`).
 
         let db = &admin.services().db;
 

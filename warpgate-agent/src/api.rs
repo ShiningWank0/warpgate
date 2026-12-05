@@ -145,7 +145,7 @@ impl Client {
         // reqwest is built without a default crypto provider.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        let mut token = HeaderValue::from_str(config.token.expose())
+        let mut token = HeaderValue::from_str(config.token()?.expose())
             .map_err(|_| AgentError::config("the credential contains invalid characters"))?;
         token.set_sensitive(true);
         let mut headers = HeaderMap::new();

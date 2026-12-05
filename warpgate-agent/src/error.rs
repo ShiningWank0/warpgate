@@ -13,7 +13,7 @@ pub enum ErrorKind {
     /// The gateway rejected the agent credential.
     Auth,
     /// The agent may not do this (unknown or ungranted target, not its request,
-    /// self-service disabled, outside the agent API).
+    /// outside the agent API).
     NotAllowed,
     /// A human denied the request.
     Denied,

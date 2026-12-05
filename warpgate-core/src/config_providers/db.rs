@@ -287,19 +287,25 @@ impl DatabaseConfigProvider {
         Ok(())
     }
 
+    /// The account a login credential is checked against. `public_key`: the
+    /// credential is an SSH public key, the only standing login credential an
+    /// agent account may have. Any other kind is refused for an agent, even
+    /// if a row slipped past the admin API.
     async fn user_for_login(
         &self,
         username: &str,
+        public_key: bool,
     ) -> Result<Option<entities::User::Model>, WarpgateError> {
         let user_model = crate::fork_user_names::find_user(&self.db, username).await?;
         let Some(user_model) = user_model else {
             error!("Selected user not found: {}", username);
             return Ok(None);
         };
-        // Defense in depth: the admin API refuses standing credentials for
-        // agents, and none would be accepted even if one existed.
-        if user_model.is_agent {
-            warn!("Credential presented for agent account {}", username);
+        if user_model.is_agent && !public_key {
+            warn!(
+                "Non-key credential presented for agent account {}",
+                username
+            );
             return Ok(None);
         }
         Ok(Some(user_model))
@@ -630,13 +636,15 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         };
 
-        // Agents have no interactive login of any kind: they reach targets only
-        // with tickets, which bypass the credential policy.
-        if user_model.is_agent {
-            warn!("Interactive login refused for agent account {}", username);
+        // An agent logs in only with a registered SSH public key, so only
+        // where public keys are accepted (the SSH listener): never on the web
+        // interface or any other listener.
+        if user_model.is_agent && !supported_credential_types.contains(&CredentialKind::PublicKey) {
+            warn!("Login refused for agent account {username}: only SSH keys are accepted");
             return Ok(None);
         }
 
+        let user_model_is_agent = user_model.is_agent;
         let user = user_model.load_details(db).await?;
 
         let mut available_credential_types = user
@@ -644,7 +652,15 @@ impl ConfigProvider for DatabaseConfigProvider {
             .iter()
             .map(UserAuthCredential::kind)
             .collect::<HashSet<_>>();
-        available_credential_types.insert(CredentialKind::WebUserApproval);
+        if user_model_is_agent {
+            // Everything below (per-protocol requirements, enforced MFA,
+            // disabled entry points) applies to an agent as to a person, but
+            // an agent satisfies it with a public key only: no password, OTP,
+            // SSO or in-browser approval.
+            available_credential_types.retain(|kind| *kind == CredentialKind::PublicKey);
+        } else {
+            available_credential_types.insert(CredentialKind::WebUserApproval);
+        }
 
         let supported_credential_types = supported_credential_types
             .iter()
@@ -826,7 +842,8 @@ impl ConfigProvider for DatabaseConfigProvider {
     ) -> Result<Option<StoredCredential>, WarpgateError> {
         let db = &self.db;
 
-        let Some(user_model) = self.user_for_login(username).await? else {
+        let public_key = matches!(client_credential, AuthCredential::PublicKey { .. });
+        let Some(user_model) = self.user_for_login(username, public_key).await? else {
             return Ok(None);
         };
 
@@ -915,7 +932,7 @@ impl ConfigProvider for DatabaseConfigProvider {
         kind: &russh::keys::Algorithm,
         public_key_bytes: &[u8],
     ) -> Result<bool, WarpgateError> {
-        let Some(user_model) = self.user_for_login(username).await? else {
+        let Some(user_model) = self.user_for_login(username, true).await? else {
             return Ok(false);
         };
         Ok(self

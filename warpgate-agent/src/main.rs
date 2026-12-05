@@ -1,10 +1,9 @@
 //! `warpgate-agent`: the command-line client for Warpgate agent accounts.
 //!
-//! An agent can identify itself, list the targets it may request, file a
-//! time-boxed request with a reason, wait for a human's decision, activate an
-//! approved request and run one command over SSH with the resulting ticket.
-//! It can also file reports (periodic checks, vulnerability investigations,
-//! work logs) that Warpgate keeps. See docs/agent-accounts.md.
+//! An agent runs commands on the SSH targets of its roles, logging in with its
+//! own SSH key over one connection per target, and asks for temporary access
+//! beyond its roles. It can also file reports (periodic checks, vulnerability
+//! investigations, work logs) that Warpgate keeps. See docs/agent-accounts.md.
 
 mod api;
 mod config;
@@ -89,18 +88,20 @@ impl SeverityArg {
 #[command(
     name = "warpgate-agent",
     version,
-    about = "Request and use time-boxed access through a Warpgate gateway as an agent account",
+    about = "Run commands on SSH targets through a Warpgate gateway as an agent account",
     arg_required_else_help = true,
     after_help = "Typical flow:\n  \
                   warpgate-agent targets\n  \
-                  warpgate-agent request <target> --duration 10m --reason \"<why>\"\n  \
-                  warpgate-agent wait <request-id>\n  \
-                  warpgate-agent activate <request-id> --secret-file <path>\n\n\
-                  In one step (request, wait, activate, run one command):\n  \
-                  warpgate-agent ssh <target> --reason \"<why>\" -- <command>\n\n\
+                  warpgate-agent ssh <target> -- <command>\n  \
+                  warpgate-agent ssh <target> -- <another command>\n  \
+                  warpgate-agent session close <target>\n\n\
+                  Commands for one target share one SSH connection, opened by the first and closed \
+                  after --idle without use or by `session close`.\n\n\
                   Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
                   KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
-                  The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
+                  SSH logs in with the private key named by WARPGATE_AGENT_SSH_KEY_FILE (made with \
+                  ssh-keygen on this machine; only its path is used). The API credential for requests \
+                  and reports is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
                   never from the command line."
 )]
 struct Cli {
@@ -191,28 +192,47 @@ enum Command {
     /// List this agent's recent reports (without bodies)
     #[command(after_help = "Example:\n  warpgate-agent reports")]
     Reports,
-    /// Request, wait, activate, and run one command on an SSH target
+    /// Run one command on an SSH target of this agent's roles. Commands for
+    /// the same target share one connection, opened by the first
     #[command(after_help = "Examples:\n  \
-                            warpgate-agent ssh <target> --duration 10m --reason \"<why>\" -- <command>\n  \
-                            warpgate-agent ssh <target> --request <request-id> -- <command>")]
+                            warpgate-agent ssh <target> -- <command>\n  \
+                            warpgate-agent ssh <target> --idle 30m -- <command>")]
     Ssh {
         target: String,
-        /// How long the ticket should last
+        /// Close the shared connection after it has been unused this long
+        /// (when this command opens it)
         #[arg(long, value_parser = parse_duration, default_value = "10m")]
-        duration: Duration,
-        /// Why the access is needed (required unless --request is given)
-        #[arg(long, required_unless_present = "request")]
-        reason: Option<String>,
-        /// Use this approved request instead of filing a new one
-        #[arg(long)]
-        request: Option<String>,
-        /// How long to wait for a human's approval
-        #[arg(long, value_parser = parse_duration, default_value = "15m")]
-        timeout: Duration,
+        idle: Duration,
         /// The command to run on the target
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<String>,
     },
+    /// Open, check or close the shared SSH connection to a target
+    #[command(
+        subcommand,
+        after_help = "Examples:\n  \
+                      warpgate-agent session open <target>\n  \
+                      warpgate-agent session close <target>"
+    )]
+    Session(SessionCommand),
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionCommand {
+    /// Open the connection now (the first `ssh` command also does)
+    #[command(after_help = "Example:\n  warpgate-agent session open <target> --idle 30m")]
+    Open {
+        target: String,
+        /// Close it after it has been unused this long
+        #[arg(long, value_parser = parse_duration, default_value = "10m")]
+        idle: Duration,
+    },
+    /// Tell whether the connection is open
+    #[command(after_help = "Example:\n  warpgate-agent session check <target>")]
+    Check { target: String },
+    /// Close the connection
+    #[command(after_help = "Example:\n  warpgate-agent session close <target>")]
+    Close { target: String },
 }
 
 /// Reads at most one byte more than the limit, so a huge input is not
@@ -463,17 +483,76 @@ fn activation_summary(
     (data, text)
 }
 
-/// What `ssh --json` reports on standard error, without the ticket secret.
-/// It takes the request and expiry only, so the secret cannot be put in.
-fn ssh_summary(request: &TicketRequest, expires_at: Option<&str>, status: u8) -> serde_json::Value {
+/// What `ssh --json` reports on standard error.
+fn ssh_summary(target: &str, connection: Connection, status: u8) -> serde_json::Value {
     json!({
         "ok": status == 0,
         "data": {
-            "request": request,
+            "target": target,
+            "connection": connection,
             "remote_exit_status": status,
-            "ticket_expires_at": expires_at,
         }
     })
+}
+
+/// Whether a command found the shared connection open or opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Connection {
+    Opened,
+    Reused,
+}
+
+/// The agent's SSH user name and target. The name comes from the
+/// configuration, or else from the gateway (`whoami`, needs the API credential).
+async fn ssh_login(config: &config::Config, target: &str) -> Result<ssh::Login> {
+    let name = match &config.name {
+        Some(name) => name.clone(),
+        None => Client::new(config)?.whoami().await?.username,
+    };
+    ssh::Login::new(&name, target)
+}
+
+/// Settings for an invocation that does not log in itself (`-O`, commands
+/// over the shared connection): it needs no key.
+fn ssh_settings<'a>(
+    config: &'a config::Config,
+    login: &'a ssh::Login,
+    key_file: &'a std::path::Path,
+) -> ssh::Settings<'a> {
+    ssh::Settings {
+        host: &config.ssh_host,
+        port: config.ssh_port,
+        login,
+        key_file,
+        control_dir: &config.state_dir,
+    }
+}
+
+fn client_invocation(config: &config::Config, login: &ssh::Login) -> Result<ssh::Invocation> {
+    ssh::prepare_control_dir(&config.state_dir, config.uid)?;
+    ssh::Invocation::prepare(
+        &ssh_settings(config, login, std::path::Path::new("")),
+        &config.ssh_host_keys,
+        ssh::Role::Client,
+    )
+}
+
+/// Opens the shared connection unless it is open already.
+fn ensure_open(config: &config::Config, login: &ssh::Login, idle: Duration) -> Result<Connection> {
+    let client = client_invocation(config, login)?;
+    if ssh::is_open(&config.ssh_program, &client)? {
+        return Ok(Connection::Reused);
+    }
+    let key_file = config.ssh_key_file()?;
+    let master = ssh::Invocation::prepare(
+        &ssh_settings(config, login, key_file),
+        &config.ssh_host_keys,
+        ssh::Role::Master { idle },
+    )?;
+    let log = master.config.with_file_name("ssh.log");
+    ssh::open(&config.ssh_program, &master, &log)?;
+    Ok(Connection::Opened)
 }
 
 /// A new, empty mode-0600 file reserved for a ticket secret *before* the
@@ -531,11 +610,11 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
     let env = config::environment();
     let settings = config::load_settings(cli.config.as_deref(), &env)?;
     let config = config::build(&settings)?;
-    let client = Client::new(&config)?;
+    let api = || Client::new(&config);
 
     match cli.command {
         Command::Whoami => {
-            let identity = client.whoami().await?;
+            let identity = api()?.whoami().await?;
             let fingerprints: Vec<String> = config
                 .ssh_host_keys
                 .iter()
@@ -559,7 +638,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             );
         }
         Command::Targets => {
-            let targets = client.targets().await?;
+            let targets = api()?.targets().await?;
             out.success(&targets, || {
                 if targets.is_empty() {
                     return "no targets: ask an administrator to give this agent an access role"
@@ -586,7 +665,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             });
         }
         Command::Requests => {
-            let requests = client.requests().await?;
+            let requests = api()?.requests().await?;
             out.success(&requests, || {
                 requests.iter().map(describe).collect::<Vec<_>>().join("\n")
             });
@@ -596,26 +675,26 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             duration,
             reason,
         } => {
-            let request = client.create_request(&target, duration, &reason).await?;
+            let request = api()?.create_request(&target, duration, &reason).await?;
             out.success(&request, || {
                 let mut text = describe(&request);
                 if request.status == "pending" {
                     text.push_str(&format!("\nnext: {}", pending_hint(&request.id)));
                 } else if request.status == "approved" {
                     text.push_str(&format!(
-                        "\nnext: warpgate-agent ssh {} --request {} -- <command>",
-                        request.target, request.id
+                        "\nnext: warpgate-agent activate {} --secret-file <path>",
+                        request.id
                     ));
                 }
                 text
             });
         }
         Command::Status { request } => {
-            let request = client.request(&request).await?;
+            let request = api()?.request(&request).await?;
             out.success(&request, || describe(&request));
         }
         Command::Wait { request, timeout } => {
-            let request = wait_for_decision(&client, &request, timeout, out).await?;
+            let request = wait_for_decision(&api()?, &request, timeout, out).await?;
             out.success(&request, || describe(&request));
         }
         Command::Activate {
@@ -627,7 +706,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             // The file exists before the server hands out the secret; on any
             // failure below it is removed again
             let reserved = SecretFile::create(&secret_file)?;
-            let ticket = client.activate(&request).await?;
+            let ticket = api()?.activate(&request).await?;
             reserved.store(&ticket.secret)?;
             let (data, text) = activation_summary(&ticket, &secret_file);
             out.success(&data, || text);
@@ -642,7 +721,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             session,
         } => {
             let body = read_report_body(&body_file)?;
-            let report = client
+            let report = api()?
                 .submit_report(&NewReport {
                     kind: kind.api_name(),
                     severity: severity.api_name(),
@@ -658,7 +737,7 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
             });
         }
         Command::Reports => {
-            let reports = client.reports().await?;
+            let reports = api()?.reports().await?;
             out.success(&reports, || {
                 reports
                     .iter()
@@ -669,87 +748,55 @@ async fn run(cli: Cli, out: &Output) -> Result<u8> {
         }
         Command::Ssh {
             target,
-            duration,
-            reason,
-            request,
-            timeout,
+            idle,
             command,
         } => {
-            if config.ssh_host_keys.is_empty() {
-                return Err(AgentError::config("the gateway SSH host key is not configured").hint(
-                    "set WARPGATE_AGENT_SSH_HOST_KEY to the gateway's public host key (Warpgate admin UI → SSH keys)",
-                ));
-            }
-            let request = match request {
-                Some(id) => client.request(&id).await?,
-                None => {
-                    let reason = reason.unwrap_or_default();
-                    client.create_request(&target, duration, &reason).await?
-                }
-            };
-            if request.target != target {
-                return Err(AgentError::new(
-                    ErrorKind::NotAllowed,
-                    format!(
-                        "request {} is for {}, not {target}",
-                        request.id, request.target
-                    ),
-                ));
-            }
-            let request = match settled(&request) {
-                Some(Ok(())) => request,
-                Some(Err(error)) => return Err(error),
-                None => wait_for_decision(&client, &request.id, timeout, out).await?,
-            };
-            // Checked before activating, which spends the approval
-            let kind = client
-                .targets()
-                .await?
-                .into_iter()
-                .find(|t| t.name == request.target)
-                .map(|t| t.kind);
-            if kind.as_deref() != Some("Ssh") {
-                return Err(AgentError::new(
-                    ErrorKind::NotAllowed,
-                    format!("{target} is not an SSH target this agent may use"),
-                )
-                .request(&request.id));
-            }
-            let ticket = client.activate(&request.id).await?;
-            if ticket.target_kind != "Ssh" {
-                return Err(AgentError::new(
-                    ErrorKind::NotAllowed,
-                    format!("{target} is not an SSH target"),
-                )
-                .request(&request.id));
-            }
-            let session = ssh::Session::prepare(
-                &config.ssh_host,
-                config.ssh_port,
-                &config.ssh_host_keys,
-                &ticket.secret,
-            )?;
-            drop(ticket.secret);
-            let status = ssh::run(ssh::command(&config.ssh_program, &session, &command)?)
-                .map_err(|e| e.request(&request.id))?;
-            drop(session);
+            let login = ssh_login(&config, &target).await?;
+            let connection = ensure_open(&config, &login, idle)?;
+            let client = client_invocation(&config, &login)?;
+            let status = ssh::exec(&config.ssh_program, &client, &command)?;
             if out.json {
-                out.emit_json(&ssh_summary(
-                    &ticket.request,
-                    ticket.expires_at.as_deref(),
-                    status,
-                ));
+                out.emit_json(&ssh_summary(&target, connection, status));
             }
             return Ok(status);
+        }
+        Command::Session(SessionCommand::Open { target, idle }) => {
+            let login = ssh_login(&config, &target).await?;
+            let connection = ensure_open(&config, &login, idle)?;
+            out.success(
+                &json!({"target": target, "connection": connection}),
+                || match connection {
+                    Connection::Opened => format!("connection to {target} opened"),
+                    Connection::Reused => format!("connection to {target} was already open"),
+                },
+            );
+        }
+        Command::Session(SessionCommand::Check { target }) => {
+            let login = ssh_login(&config, &target).await?;
+            let open = ssh::is_open(&config.ssh_program, &client_invocation(&config, &login)?)?;
+            out.success(&json!({"target": target, "open": open}), || {
+                format!(
+                    "connection to {target} is {}",
+                    if open { "open" } else { "closed" }
+                )
+            });
+        }
+        Command::Session(SessionCommand::Close { target }) => {
+            let login = ssh_login(&config, &target).await?;
+            let closed = ssh::close(&config.ssh_program, &client_invocation(&config, &login)?)?;
+            out.success(&json!({"target": target, "closed": closed}), || {
+                if closed {
+                    format!("connection to {target} closed")
+                } else {
+                    format!("no connection to {target} was open")
+                }
+            });
         }
     }
     Ok(0)
 }
 
 fn main() -> ExitCode {
-    if std::env::var_os(ssh::ASKPASS_ENV).is_some() {
-        return ssh::askpass_main();
-    }
     let cli = Cli::parse();
     let out = Output {
         json: cli.json,
@@ -816,16 +863,14 @@ mod tests {
         let top = help_of(&[]);
         for line in [
             "warpgate-agent targets",
-            "warpgate-agent request <target> --duration 10m --reason \"<why>\"",
-            "warpgate-agent wait <request-id>",
-            "warpgate-agent activate <request-id> --secret-file <path>",
-            "warpgate-agent ssh <target> --reason \"<why>\" -- <command>",
+            "warpgate-agent ssh <target> -- <command>",
+            "warpgate-agent session close <target>",
         ] {
             assert!(top.contains(line), "{line:?} missing from:\n{top}");
         }
         for command in [
             "whoami", "targets", "requests", "request", "status", "wait", "activate", "report",
-            "reports", "ssh",
+            "reports", "ssh", "session",
         ] {
             let help = help_of(&[command]);
             let example = format!("warpgate-agent {command}");
@@ -873,12 +918,7 @@ mod tests {
         let path = PathBuf::from("/tmp/ticket");
         let (data, text) = activation_summary(&ticket, &path);
         let json_output = json!({"ok": true, "data": data}).to_string();
-        for printed in [
-            json_output,
-            text,
-            ssh_summary(&ticket.request, ticket.expires_at.as_deref(), 0).to_string(),
-            format!("{ticket:?}"),
-        ] {
+        for printed in [json_output, text, format!("{ticket:?}")] {
             assert!(!printed.contains(TICKET_SECRET), "{printed}");
             assert!(!printed.contains("SECRET"), "{printed}");
         }
@@ -1007,43 +1047,32 @@ mod tests {
 
     #[test]
     fn parsing() {
-        let cli = Cli::try_parse_from([
-            "warpgate-agent",
-            "--json",
-            "ssh",
-            "db",
-            "--reason",
-            "check disk",
-            "--",
-            "df",
-            "-h",
-        ])
-        .unwrap();
+        let cli = Cli::try_parse_from(["warpgate-agent", "--json", "ssh", "db", "--", "df", "-h"])
+            .unwrap();
         assert!(cli.json);
-        let Command::Ssh {
-            command, duration, ..
-        } = cli.command
-        else {
+        let Command::Ssh { command, idle, .. } = cli.command else {
             panic!()
         };
         assert_eq!(command, ["df", "-h"]);
-        assert_eq!(duration, Duration::from_secs(600));
+        assert_eq!(idle, Duration::from_secs(600));
 
-        // A reason or an existing request is required, and a command.
-        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--", "df"]).is_err());
-        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db", "--reason", "r"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "warpgate-agent",
-                "ssh",
-                "db",
-                "--request",
-                "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-                "--",
-                "df"
-            ])
-            .is_ok()
-        );
+        // A command is required; tickets and reasons are gone from `ssh`.
+        assert!(Cli::try_parse_from(["warpgate-agent", "ssh", "db"]).is_err());
+        for gone in ["--reason", "--request"] {
+            assert!(
+                Cli::try_parse_from(["warpgate-agent", "ssh", "db", gone, "x", "--", "df"])
+                    .is_err()
+            );
+        }
+        let cli = Cli::try_parse_from(["warpgate-agent", "session", "open", "db", "--idle", "30m"])
+            .unwrap();
+        let Command::Session(SessionCommand::Open { idle, .. }) = cli.command else {
+            panic!()
+        };
+        assert_eq!(idle, Duration::from_secs(1800));
+        for op in ["check", "close"] {
+            assert!(Cli::try_parse_from(["warpgate-agent", "session", op, "db"]).is_ok());
+        }
         // No flag takes the credential.
         assert!(Cli::try_parse_from(["warpgate-agent", "--token", "x", "whoami"]).is_err());
         assert!(Cli::try_parse_from(["warpgate-agent", "activate", "x"]).is_err());
