@@ -188,7 +188,15 @@ mod tests {
         Migrator::up(&db, None).await.unwrap();
         assert_eq!(emails(&db).await, [None, Some("a@b".into())]);
 
-        Migrator::down(&db, Some(1)).await.unwrap();
+        // Down to just before this migration (fork migrations may follow it)
+        let migrations = Migrator::migrations();
+        let this = migrations
+            .iter()
+            .position(|m| m.name() == "m00105_sso_credential_subject")
+            .unwrap();
+        Migrator::down(&db, Some((migrations.len() - this) as u32))
+            .await
+            .unwrap();
         assert_eq!(emails(&db).await, [Some(String::new()), Some("a@b".into())]);
     }
 }

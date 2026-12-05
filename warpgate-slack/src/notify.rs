@@ -1,0 +1,349 @@
+//! Posting. A scan reads ticket requests created since a stored position
+//! and gives each a `slack_posts` row (unique per request); delivery claims
+//! a row before posting it, so a restart or a second node does not post
+//! twice. Once a posted request is decided (here, in the admin interface or
+//! anywhere else), its message is updated with `chat.update`: the result,
+//! who decided, the deny reason, and no buttons.
+
+use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+use tracing::warn;
+use uuid::Uuid;
+use warpgate_common::chat_approval_policy::check_chat_request;
+use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::{SlackCursor, SlackPost, Target, TicketRequest, User};
+
+use crate::press::{Action, button_value, chat_request, refusal_text};
+use crate::text::{admin_link, fields, inline, plain};
+use crate::{Bot, Settings};
+
+/// Rows committed late are still seen: each scan looks this far behind.
+/// The uniqueness of `slack_posts.request_id` absorbs the overlap.
+const LOOKBACK: Duration = Duration::seconds(60);
+pub const SCAN_LIMIT: u64 = 200;
+const BATCH: u64 = 20;
+const MAX_ATTEMPTS: i32 = 20;
+const CURSOR: &str = "requests_created";
+const ENABLED_AT: &str = "enabled_at";
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotifyError {
+    #[error(transparent)]
+    Db(#[from] sea_orm::DbErr),
+}
+
+/// A stored time, created as `now` the first time it is asked for.
+async fn stored_time(
+    bot: &Bot,
+    name: &str,
+    now: OffsetDateTime,
+) -> Result<OffsetDateTime, sea_orm::DbErr> {
+    SlackCursor::Entity::insert(SlackCursor::ActiveModel {
+        name: Set(name.to_string()),
+        position: Set(now),
+    })
+    .on_conflict(
+        OnConflict::column(SlackCursor::Column::Name)
+            .do_nothing()
+            .to_owned(),
+    )
+    .exec_without_returning(&bot.db)
+    .await?;
+    Ok(SlackCursor::Entity::find_by_id(name.to_string())
+        .one(&bot.db)
+        .await?
+        .map_or(now, |c| c.position))
+}
+
+/// Where the next scan starts: a look-back before the last position, but
+/// never before the integration was first enabled, so enabling it does not
+/// post old requests.
+async fn scan_start(bot: &Bot, now: OffsetDateTime) -> Result<OffsetDateTime, sea_orm::DbErr> {
+    let floor = stored_time(bot, ENABLED_AT, now).await?;
+    let position = stored_time(bot, CURSOR, now).await?;
+    Ok((position - LOOKBACK).max(floor))
+}
+
+async fn advance(bot: &Bot, to: OffsetDateTime) -> Result<(), sea_orm::DbErr> {
+    SlackCursor::Entity::update_many()
+        .col_expr(SlackCursor::Column::Position, Expr::value(to))
+        .filter(SlackCursor::Column::Name.eq(CURSOR))
+        .filter(SlackCursor::Column::Position.lt(to))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
+pub async fn run_once(bot: &Bot) -> Result<(), NotifyError> {
+    let Some(s) = bot.settings().await else {
+        return Ok(());
+    };
+    scan(bot, &s).await?;
+    deliver_due(bot, &s).await?;
+    show_decisions(bot, &s).await?;
+    Ok(())
+}
+
+/// Queues the requests created since the last scan for the channel in force
+/// now.
+pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
+    let now = OffsetDateTime::now_utc();
+    let since = scan_start(bot, now).await?;
+    let mut offset = 0;
+    loop {
+        let page = TicketRequest::Entity::find()
+            .filter(TicketRequest::Column::Created.gt(since))
+            .filter(TicketRequest::Column::Created.lte(now))
+            .order_by_asc(TicketRequest::Column::Created)
+            .order_by_asc(TicketRequest::Column::Id)
+            .offset(offset)
+            .limit(SCAN_LIMIT)
+            .all(&bot.db)
+            .await?;
+        let read = page.len() as u64;
+        for r in page {
+            SlackPost::Entity::insert(SlackPost::ActiveModel {
+                id: Set(Uuid::new_v4()),
+                request_id: Set(r.id),
+                team_id: Set(s.team_id.clone()),
+                channel_id: Set(s.approvals_channel.clone()),
+                message_ts: Set(None),
+                created: Set(now),
+                next_attempt_at: Set(now),
+                attempts: Set(0),
+                finished_at: Set(None),
+            })
+            .on_conflict(
+                OnConflict::column(SlackPost::Column::RequestId)
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .exec_without_returning(&bot.db)
+            .await?;
+        }
+        if read < SCAN_LIMIT {
+            break;
+        }
+        offset += read;
+    }
+    advance(bot, now).await
+}
+
+fn duration_text(request: &TicketRequest::Model) -> String {
+    if request.permanent {
+        return "permanent".into();
+    }
+    match request.requested_duration_seconds {
+        Some(s) if s % 60 == 0 => format!("{} min", s / 60),
+        Some(s) => format!("{s} s"),
+        None => "not limited".into(),
+    }
+}
+
+/// The message for a request as it stands now: with buttons only while it
+/// is pending and `check_chat_request` allows chat decisions, with the
+/// result once it is decided. `None` if the request is gone.
+pub async fn compose(
+    bot: &Bot,
+    s: &Settings,
+    request_id: Uuid,
+) -> Result<Option<(Value, bool)>, sea_orm::DbErr> {
+    let Some(request) = TicketRequest::Entity::find_by_id(request_id)
+        .one(&bot.db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let user = User::Entity::find_by_id(request.user_id)
+        .one(&bot.db)
+        .await?;
+    let target = Target::Entity::find_by_id(request.target_id)
+        .one(&bot.db)
+        .await?;
+    let mut who = user
+        .as_ref()
+        .map_or_else(|| "deleted user".into(), |u| inline(&u.username, 100));
+    if user.as_ref().is_some_and(|u| u.is_agent) {
+        who.push_str(" (agent)");
+    }
+    let target = target.map_or_else(|| "deleted target".into(), |t| inline(&t.name, 100));
+
+    let decided = request.status != TicketRequestStatus::Pending;
+    let title = match request.status {
+        TicketRequestStatus::Pending => "Access request",
+        TicketRequestStatus::Approved => "Request approved",
+        TicketRequestStatus::Denied => "Request denied",
+    };
+    let mut lines = vec![
+        format!("Requester: {who}"),
+        format!("Target: {target}"),
+        format!("Duration: {}", duration_text(&request)),
+        format!("Reason: {}", inline(&request.description, 300)),
+        format!("Request: {}", request.id),
+    ];
+    if decided {
+        let by = match request.resolved_by_user_id {
+            Some(uid) => User::Entity::find_by_id(uid)
+                .one(&bot.db)
+                .await?
+                .map_or_else(|| "a deleted user".into(), |u| inline(&u.username, 100)),
+            None => "automatic approval".into(),
+        };
+        lines.push(format!("Decided by: {by}"));
+        if let Some(reason) = &request.deny_reason {
+            lines.push(format!("Deny reason: {}", inline(reason, 300)));
+        }
+    }
+    let mut blocks = vec![
+        json!({"type": "header", "text": plain(title)}),
+        fields(&lines),
+    ];
+    if !decided {
+        match check_chat_request(chat_request(bot, Some(s), &request).await?) {
+            Ok(()) => blocks.push(json!({
+                "type": "actions",
+                "elements": [
+                    {"type": "button", "style": "primary", "text": plain("Approve"),
+                     "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id)},
+                    {"type": "button", "style": "danger", "text": plain("Deny"),
+                     "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id)},
+                ],
+            })),
+            Err(refusal) => blocks.push(json!({
+                "type": "context",
+                "elements": [plain(&format!(
+                    "Decide in the Warpgate admin interface ({}).",
+                    refusal_text(refusal)
+                ))],
+            })),
+        }
+    }
+    if let Some(base) = &s.admin_url {
+        blocks.push(admin_link(&format!("{base}#/status/requests")));
+    }
+    // The fallback text (notifications) carries nothing untrusted
+    let text = format!("Warpgate: {} {}", title.to_lowercase(), request.id);
+    Ok(Some((
+        json!({
+            "text": text,
+            "blocks": blocks,
+            "unfurl_links": false,
+            "unfurl_media": false,
+        }),
+        decided,
+    )))
+}
+
+fn insert(body: &mut Value, key: &str, value: Value) {
+    if let Some(object) = body.as_object_mut() {
+        object.insert(key.into(), value);
+    }
+}
+
+async fn finish(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
+    SlackPost::Entity::update_many()
+        .col_expr(
+            SlackPost::Column::FinishedAt,
+            Expr::value(OffsetDateTime::now_utc()),
+        )
+        .filter(SlackPost::Column::Id.eq(id))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
+/// Posts the queued requests that are due.
+pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
+    let now = OffsetDateTime::now_utc();
+    let due = SlackPost::Entity::find()
+        .filter(SlackPost::Column::MessageTs.is_null())
+        .filter(SlackPost::Column::FinishedAt.is_null())
+        .filter(SlackPost::Column::NextAttemptAt.lte(now))
+        .order_by_asc(SlackPost::Column::NextAttemptAt)
+        .limit(BATCH)
+        .all(&bot.db)
+        .await?;
+    for item in due {
+        // Claim the row; the claim also schedules its retry. The attempt
+        // count is the row's version.
+        let retry_at = now + Duration::seconds(10 * 2i64.pow(item.attempts.clamp(0, 8) as u32));
+        let claim = SlackPost::Entity::update_many()
+            .col_expr(SlackPost::Column::NextAttemptAt, Expr::value(retry_at))
+            .col_expr(SlackPost::Column::Attempts, Expr::value(item.attempts + 1))
+            .filter(SlackPost::Column::Id.eq(item.id))
+            .filter(SlackPost::Column::MessageTs.is_null())
+            .filter(SlackPost::Column::Attempts.eq(item.attempts))
+            .exec(&bot.db)
+            .await?;
+        if claim.rows_affected != 1 {
+            continue;
+        }
+        // Posted only to the channel and workspace in force now
+        let same_place = item.channel_id == s.approvals_channel && item.team_id == s.team_id;
+        if !same_place {
+            finish(bot, item.id).await?;
+            continue;
+        }
+        let Some((mut body, decided)) = compose(bot, s, item.request_id).await? else {
+            finish(bot, item.id).await?;
+            continue;
+        };
+        insert(&mut body, "channel", json!(item.channel_id));
+        match bot.api.post_message(&body).await {
+            Ok(ts) => {
+                SlackPost::Entity::update_many()
+                    .col_expr(SlackPost::Column::MessageTs, Expr::value(ts))
+                    .filter(SlackPost::Column::Id.eq(item.id))
+                    .exec(&bot.db)
+                    .await?;
+                if decided {
+                    finish(bot, item.id).await?;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "Slack post of a ticket request will be retried");
+                if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
+                    finish(bot, item.id).await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Updates posted messages whose request was decided since.
+pub async fn show_decisions(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
+    let open = SlackPost::Entity::find()
+        .filter(SlackPost::Column::MessageTs.is_not_null())
+        .filter(SlackPost::Column::FinishedAt.is_null())
+        .inner_join(TicketRequest::Entity)
+        .filter(TicketRequest::Column::Status.ne(TicketRequestStatus::Pending))
+        .order_by_asc(SlackPost::Column::Created)
+        .limit(BATCH)
+        .all(&bot.db)
+        .await?;
+    for post in open {
+        let Some(ts) = post.message_ts.clone() else {
+            continue;
+        };
+        let Some((mut body, _)) = compose(bot, s, post.request_id).await? else {
+            finish(bot, post.id).await?;
+            continue;
+        };
+        insert(&mut body, "channel", json!(post.channel_id));
+        insert(&mut body, "ts", json!(ts));
+        match bot.api.update_message(&body).await {
+            Ok(()) => finish(bot, post.id).await?,
+            Err(e) if e.is_permanent() => {
+                warn!(error = %e, "Could not show a decision on its Slack message; giving up");
+                finish(bot, post.id).await?;
+            }
+            Err(e) => {
+                warn!(error = %e, "Could not show a decision on its Slack message; will retry")
+            }
+        }
+    }
+    Ok(())
+}

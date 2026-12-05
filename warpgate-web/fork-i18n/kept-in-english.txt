@@ -13,6 +13,7 @@ URL
 https://git.example.com/infra.git
 Webhook
 Discord
+Slack
 sshPublicKey
 Azure Blob Storage
 us-east-1

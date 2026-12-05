@@ -1,0 +1,1072 @@
+//! The app against a local fake of Slack's Web API and Socket Mode, over
+//! TLS, optionally behind a fake HTTP CONNECT proxy. Nothing here talks to
+//! Slack.
+//!
+//! The production code runs unchanged: the Socket Mode URL the fake hands
+//! out is a real-looking `wss://wss-primary.slack.com/...` that passes the
+//! strict host check. What the tests change exists only under `cfg(test)`
+//! (`net::TestNet`): the TLS trust anchor (a test CA), the Web API base
+//! (`https://slack.com:<port>/api/`), and where a *direct* connection to a
+//! host name lands. Direct connections land on a "trap" listener in the
+//! proxy tests, so any connection that bypasses the proxy is counted.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc};
+use tokio_tungstenite::tungstenite::Message;
+use url::Url;
+use uuid::Uuid;
+use warpgate_common::{Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore};
+use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+use warpgate_db_entities::Target::TargetKind;
+use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::{
+    AdminRole, SlackPost, SlackUserLink, Target, TicketRequest, User, UserAdminRoleAssignment,
+};
+
+use crate::net::{Net, ProxyAddr, TestNet};
+use crate::press::{APPROVE_ACTION, DENY_ACTION};
+use crate::{Bot, api, notify};
+
+const BOT_TOKEN: &str = "xoxb-test-bot-token";
+const APP_TOKEN: &str = "xapp-test-app-token";
+const TEAM: &str = "T0TEAM";
+const CHANNEL: &str = "C0APPROVE";
+const APP: &str = "A0WARPGATE";
+const APPROVER: &str = "U0ALICE";
+const REQUESTER: &str = "U0BOB";
+const OUTSIDER: &str = "U0EVE";
+const WS_HOST: &str = "wss-primary.slack.com";
+
+// --- TLS --------------------------------------------------------------------
+
+struct Tls {
+    server: Arc<rustls::ServerConfig>,
+    client: Arc<rustls::ClientConfig>,
+}
+
+fn tls() -> Tls {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::from_ca_cert_pem(&ca.pem(), ca_key).unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf = rcgen::CertificateParams::new(vec!["slack.com".to_string(), WS_HOST.to_string()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut server = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        )
+        .unwrap();
+    server.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Tls {
+        server: Arc::new(server),
+        client: Arc::new(client),
+    }
+}
+
+// --- Fake Web API -----------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    auth: String,
+    body: Value,
+}
+
+#[derive(Default)]
+struct FakeApi {
+    calls: Mutex<Vec<Call>>,
+    /// URLs `apps.connections.open` hands out next; then the good one.
+    urls: Mutex<Vec<String>>,
+    ts: AtomicUsize,
+}
+
+impl FakeApi {
+    async fn calls(&self, method: &str) -> Vec<Call> {
+        self.calls
+            .lock()
+            .await
+            .iter()
+            .filter(|c| c.method == method)
+            .cloned()
+            .collect()
+    }
+
+    async fn answer(&self, method: &str, auth: &str, body: Value) -> Value {
+        self.calls.lock().await.push(Call {
+            method: method.into(),
+            auth: auth.into(),
+            body: body.clone(),
+        });
+        let bot = format!("Bearer {BOT_TOKEN}");
+        match method {
+            "apps.connections.open" if auth == format!("Bearer {APP_TOKEN}") => {
+                let mut urls = self.urls.lock().await;
+                let url = if urls.is_empty() {
+                    format!(
+                        "wss://{WS_HOST}/link/?ticket=t{}",
+                        self.ts.fetch_add(1, Ordering::SeqCst)
+                    )
+                } else {
+                    urls.remove(0)
+                };
+                json!({"ok": true, "url": url})
+            }
+            "chat.postMessage" if auth == bot => {
+                let n = self.ts.fetch_add(1, Ordering::SeqCst);
+                json!({"ok": true, "channel": body["channel"], "ts": format!("1700000000.{n:06}")})
+            }
+            "chat.update" if auth == bot => {
+                json!({"ok": true, "channel": body["channel"], "ts": body["ts"]})
+            }
+            "chat.postEphemeral" if auth == bot => json!({"ok": true, "message_ts": "1.2"}),
+            _ => json!({"ok": false, "error": "invalid_auth"}),
+        }
+    }
+}
+
+/// Reads one HTTP/1.1 request (headers and a Content-Length body).
+async fn read_request<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+) -> Option<(String, HashMap<String, String>, Vec<u8>)> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).await.ok()? == 0 || head.len() > 64 * 1024 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?.to_string();
+    let headers: HashMap<String, String> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).await.ok()?;
+    Some((request_line, headers, body))
+}
+
+async fn fake_api(tls: &Tls) -> (SocketAddr, Arc<FakeApi>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(FakeApi::default());
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls.server.clone());
+    let fake = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            let fake = fake.clone();
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                while let Some((line, headers, body)) = read_request(&mut stream).await {
+                    let method = line
+                        .split(' ')
+                        .nth(1)
+                        .and_then(|p| p.strip_prefix("/api/"))
+                        .unwrap_or_default()
+                        .to_string();
+                    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let auth = headers.get("authorization").cloned().unwrap_or_default();
+                    let answer = fake.answer(&method, &auth, body).await.to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    if stream.write_all(response.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (addr, state)
+}
+
+// --- Fake Socket Mode -------------------------------------------------------
+
+/// One accepted Socket Mode connection: send envelopes, read the acks.
+struct Conn {
+    send: mpsc::Sender<Value>,
+    acks: Arc<Mutex<Vec<String>>>,
+}
+
+async fn fake_socket(tls: &Tls) -> (SocketAddr, mpsc::Receiver<Conn>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls.server.clone());
+    let (conns_tx, conns_rx) = mpsc::channel(8);
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let Ok(stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                continue;
+            };
+            let (send, mut rx) = mpsc::channel::<Value>(16);
+            let acks = Arc::new(Mutex::new(vec![]));
+            conns_tx
+                .send(Conn {
+                    send,
+                    acks: acks.clone(),
+                })
+                .await
+                .unwrap();
+            tokio::spawn(async move {
+                ws.send(Message::text(
+                    json!({"type": "hello", "num_connections": 1, "connection_info": {"app_id": APP},
+                           "debug_info": {"host": "applink-test", "approximate_connection_time": 18060}})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+                loop {
+                    tokio::select! {
+                        message = ws.next() => match message {
+                            Some(Ok(Message::Text(text))) => {
+                                let value: Value = serde_json::from_str(&text).unwrap();
+                                acks.lock().await.push(value["envelope_id"].as_str().unwrap().to_string());
+                                assert_eq!(value.as_object().unwrap().len(), 1, "an ack is the envelope id only");
+                            }
+                            Some(Ok(_)) => {}
+                            _ => return,
+                        },
+                        out = rx.recv() => {
+                            let Some(out) = out else { return };
+                            if ws.send(Message::text(out.to_string())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (addr, conns_rx)
+}
+
+// --- Fake proxy and trap ----------------------------------------------------
+
+#[derive(Default)]
+struct FakeProxy {
+    /// `host:port` of every CONNECT seen.
+    connects: Mutex<Vec<String>>,
+}
+
+/// A CONNECT proxy. With `routes`, tunnels each host name to its fake;
+/// without, refuses everything with 403.
+async fn fake_proxy(routes: Option<HashMap<String, SocketAddr>>) -> (ProxyAddr, Arc<FakeProxy>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(FakeProxy::default());
+    let seen = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let routes = routes.clone();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let Some((line, _, _)) = read_request(&mut stream).await else {
+                    return;
+                };
+                let mut parts = line.split(' ');
+                assert_eq!(parts.next(), Some("CONNECT"), "{line}");
+                let authority = parts.next().unwrap().to_string();
+                seen.connects.lock().await.push(authority.clone());
+                let host = authority.rsplit_once(':').unwrap().0;
+                let Some(target) = routes.as_ref().and_then(|r| r.get(host)) else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                        .await;
+                    return;
+                };
+                let mut upstream = TcpStream::connect(target).await.unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            });
+        }
+    });
+    (
+        ProxyAddr {
+            host: "127.0.0.1".into(),
+            port,
+        },
+        state,
+    )
+}
+
+/// Counts connections made to it; stands in for "Slack, reached directly".
+async fn trap() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    (addr, count)
+}
+
+// --- Database ---------------------------------------------------------------
+
+async fn db() -> DatabaseConnection {
+    set_config_migration_values(ConfigMigrationValues::default());
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    warpgate_db_migrations::migrate_database(&db).await.unwrap();
+    db
+}
+
+async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
+    let id = UserId(Uuid::new_v4());
+    User::ActiveModel {
+        id: Set(id),
+        username: Set(name.into()),
+        description: Set(String::new()),
+        credential_policy: Set(Value::Null),
+        rate_limit_bytes_per_second: Set(None),
+        ldap_server_id: Set(None),
+        ldap_object_uuid: Set(None),
+        allowed_ip_ranges: Set(Value::Null),
+        provider: Set(None),
+        is_agent: Set(is_agent),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn grant_request_management(db: &DatabaseConnection, user_id: UserId) {
+    let role = Uuid::new_v4();
+    AdminRole::ActiveModel {
+        id: Set(role),
+        name: Set(format!("deciders-{role}")),
+        description: Set(String::new()),
+        builtin: Set(false),
+        targets_create: Set(false),
+        targets_edit: Set(false),
+        targets_delete: Set(false),
+        users_create: Set(false),
+        users_edit: Set(false),
+        users_delete: Set(false),
+        access_roles_create: Set(false),
+        access_roles_edit: Set(false),
+        access_roles_delete: Set(false),
+        access_roles_assign: Set(false),
+        sessions_view: Set(false),
+        sessions_terminate: Set(false),
+        approve_sessions: Set(false),
+        recordings_view: Set(false),
+        tickets_create: Set(false),
+        tickets_delete: Set(false),
+        config_edit: Set(false),
+        admin_roles_manage: Set(false),
+        ticket_requests_manage: Set(true),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    UserAdminRoleAssignment::ActiveModel {
+        user_id: Set(user_id),
+        admin_role_id: Set(role),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn link(db: &DatabaseConnection, team: &str, slack: &str, user_id: UserId) {
+    SlackUserLink::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        team_id: Set(team.into()),
+        slack_user_id: Set(slack.into()),
+        user_id: Set(user_id),
+        created: Set(OffsetDateTime::now_utc()),
+        created_by_user_id: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn target(db: &DatabaseConnection, name: &str) -> TargetId {
+    let id = TargetId(Uuid::new_v4());
+    Target::ActiveModel {
+        id: Set(id),
+        name: Set(name.into()),
+        description: Set(String::new()),
+        kind: Set(TargetKind::Ssh),
+        options: Set(json!({})),
+        rate_limit_bytes_per_second: Set(None),
+        group_id: Set(None),
+        ticket_max_duration_seconds: Set(None),
+        ticket_requests_disabled: Set(false),
+        ticket_require_approval: Set(true),
+        ticket_max_uses: Set(None),
+        require_approval: Set(false),
+        provider: Set(None),
+        ticket_requests_role_holders_only: Set(false),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn request(db: &DatabaseConnection, user_id: UserId, target_id: TargetId) -> Uuid {
+    let id = Uuid::new_v4();
+    TicketRequest::ActiveModel {
+        id: Set(id),
+        user_id: Set(user_id),
+        target_id: Set(target_id),
+        requested_duration_seconds: Set(Some(600)),
+        permanent: Set(false),
+        description: Set("check disk <!here> @everyone *now* https://example.invalid".into()),
+        status: Set(TicketRequestStatus::Pending),
+        resolved_by_user_id: Set(None),
+        ticket_id: Set(None),
+        created: Set(OffsetDateTime::now_utc()),
+        resolved_at: Set(None),
+        deny_reason: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn status(db: &DatabaseConnection, id: Uuid) -> TicketRequestStatus {
+    TicketRequest::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+async fn message_ts(db: &DatabaseConnection, id: Uuid) -> String {
+    SlackPost::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.request_id == id)
+        .unwrap()
+        .message_ts
+        .unwrap()
+}
+
+// --- The app ----------------------------------------------------------------
+
+fn slack_config(proxy: Option<&ProxyAddr>) -> SlackConfig {
+    let mut config = SlackConfig::default();
+    config.enabled = true;
+    config.team_id = Some(TEAM.into());
+    config.channels.approvals = Some(CHANNEL.into());
+    config.chat_approval.targets = vec!["db-replica".into()];
+    config.chat_approval.max_duration = Duration::from_secs(3600);
+    config.admin_url = Some("https://gateway.example.invalid/@warpgate/admin".into());
+    config.proxy = proxy.map(ProxyAddr::url);
+    config
+}
+
+fn bot_with(db: &DatabaseConnection, net: &Net, slack: SlackConfig) -> Arc<Bot> {
+    let store = WarpgateConfigStore {
+        slack,
+        ..Default::default()
+    };
+    Arc::new(Bot {
+        db: db.clone(),
+        api: api::SlackApi::new(
+            net,
+            api::Tokens {
+                bot: Secret::new(BOT_TOKEN.into()),
+                app: Secret::new(APP_TOKEN.into()),
+            },
+        )
+        .unwrap(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        app_id: RwLock::new(None),
+        wake: Notify::new(),
+        reported_invalid: std::sync::atomic::AtomicBool::new(false),
+    })
+}
+
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A block_actions envelope as Slack sends it over Socket Mode.
+struct PressArgs<'a> {
+    envelope: &'a str,
+    team: &'a str,
+    user: &'a str,
+    channel: &'a str,
+    ts: &'a str,
+    action: &'a str,
+    request_id: Uuid,
+}
+
+fn press(p: &PressArgs) -> Value {
+    let word = if p.action == APPROVE_ACTION {
+        "approve"
+    } else {
+        "deny"
+    };
+    json!({
+        "envelope_id": p.envelope,
+        "type": "interactive",
+        "accepts_response_payload": false,
+        "payload": {
+            "type": "block_actions",
+            "api_app_id": APP,
+            "team": {"id": p.team, "domain": "example"},
+            "user": {"id": p.user, "team_id": p.team},
+            "container": {"type": "message", "message_ts": p.ts, "channel_id": p.channel, "is_ephemeral": false},
+            "channel": {"id": p.channel},
+            "message": {"ts": p.ts},
+            "response_url": "https://hooks.slack.com/actions/T/1/x",
+            "trigger_id": "1.2.3",
+            "actions": [{"type": "button", "action_id": p.action, "block_id": "b",
+                         "value": format!("wg:{word}:{}", p.request_id), "action_ts": "1.2"}],
+        }
+    })
+}
+
+async fn answers(api: &FakeApi, user: &str) -> Vec<String> {
+    api.calls("chat.postEphemeral")
+        .await
+        .into_iter()
+        .filter(|c| c.body["user"] == user)
+        .map(|c| c.body["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Sends a press and waits for the presser's next private answer.
+async fn press_and_answer(api: &FakeApi, conn: &Conn, p: &PressArgs<'_>) -> String {
+    let before = answers(api, p.user).await.len();
+    conn.send.send(press(p)).await.unwrap();
+    let mut out = None;
+    for _ in 0..200 {
+        let now = answers(api, p.user).await;
+        if now.len() > before {
+            out = Some(now[before].clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let answer = out.expect("no answer to the press");
+    assert!(conn.acks.lock().await.contains(&p.envelope.to_string()));
+    answer
+}
+
+#[tokio::test]
+async fn requests_and_buttons_through_the_proxy() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let (trap_addr, trapped) = trap().await;
+    let (proxy, proxied) = fake_proxy(Some(HashMap::from([
+        ("slack.com".to_string(), api_addr),
+        (WS_HOST.to_string(), ws_addr),
+    ])))
+    .await;
+    let net = Net {
+        proxy: Some(proxy.clone()),
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", trap_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), trap_addr), (WS_HOST.into(), trap_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(Some(&proxy)));
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let human = user(&db, "bob", false).await;
+    grant_request_management(&db, human).await;
+    link(&db, TEAM, REQUESTER, human).await;
+    // The same Slack user ID in another workspace is someone else
+    link(&db, "T0OTHER", OUTSIDER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let unlisted = target(&db, "prod-db").await;
+
+    // Positions start now: nothing from before is posted
+    let old = request(&db, agent, listed).await;
+    notify::run_once(&bot).await.unwrap();
+    let eligible = request(&db, agent, listed).await;
+    let elsewhere = request(&db, agent, unlisted).await;
+    let own = request(&db, human, listed).await;
+    notify::run_once(&bot).await.unwrap();
+
+    let posted = fake.calls("chat.postMessage").await;
+    assert_eq!(posted.len(), 3);
+    for call in &posted {
+        assert_eq!(call.body["channel"], CHANNEL);
+        assert_eq!(call.body["unfurl_links"], false);
+        let all = call.body.to_string();
+        assert!(!all.contains(&old.to_string()));
+        for hostile in ["@everyone", "<!here>", "https://example.invalid"] {
+            assert!(!all.contains(hostile), "{hostile} in {all}");
+        }
+        // The fallback text carries nothing anyone wrote
+        assert!(
+            call.body["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Warpgate: access request ")
+        );
+        assert!(all.contains("Requester: agent-ci (agent)") || all.contains("Requester: bob"));
+    }
+    let body_for = |id: Uuid| {
+        posted
+            .iter()
+            .find(|c| c.body.to_string().contains(&id.to_string()))
+            .unwrap()
+            .body
+            .clone()
+    };
+    let has_buttons = |body: &Value| {
+        body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["type"] == "actions")
+    };
+    assert!(has_buttons(&body_for(eligible)));
+    assert!(has_buttons(&body_for(own)));
+    assert!(!has_buttons(&body_for(elsewhere)));
+    assert!(body_for(elsewhere).to_string().contains(
+        "Decide in the Warpgate admin interface (this target is not enabled for chat approval)."
+    ));
+    assert!(
+        body_for(eligible)
+            .to_string()
+            .contains(&format!("wg:approve:{eligible}"))
+    );
+    // Posting again does nothing
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(fake.calls("chat.postMessage").await.len(), 3);
+
+    crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+
+    let ts = message_ts(&db, eligible).await;
+    let ok = PressArgs {
+        envelope: "e-0",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: &ts,
+        action: APPROVE_ACTION,
+        request_id: eligible,
+    };
+    // Wrong channel
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-1",
+            channel: "C0OTHER",
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("another channel"), "{answer}");
+    // Wrong message: the right request on another message
+    let other_ts = message_ts(&db, own).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-2",
+            ts: &other_ts,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("not the message posted"), "{answer}");
+    // Unlinked (this ID is linked, but in another workspace)
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-3",
+            user: OUTSIDER,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("not linked"), "{answer}");
+    // The requester themself
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-4",
+            user: REQUESTER,
+            ts: &other_ts,
+            request_id: own,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("your own request"), "{answer}");
+    // Not eligible for chat at all
+    let elsewhere_ts = message_ts(&db, elsewhere).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-5",
+            ts: &elsewhere_ts,
+            request_id: elsewhere,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("not enabled"), "{answer}");
+    // Wrong workspace: refused, and not answered (the bot token is for the
+    // configured workspace only)
+    conn.send
+        .send(press(&PressArgs {
+            envelope: "e-6",
+            team: "T0OTHER",
+            ..ok
+        }))
+        .await
+        .unwrap();
+    eventually("ack of e-6", || {
+        let acks = conn.acks.clone();
+        async move { acks.lock().await.contains(&"e-6".to_string()) }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in [eligible, elsewhere, own] {
+        assert_eq!(status(&db, id).await, TicketRequestStatus::Pending);
+    }
+    // Other envelopes are acknowledged and do nothing
+    conn.send
+        .send(json!({"envelope_id": "e-7", "type": "events_api", "payload": {"type": "event_callback"}}))
+        .await
+        .unwrap();
+
+    // Two presses at once decide the request once
+    let before = answers(&fake, APPROVER).await.len();
+    conn.send
+        .send(press(&PressArgs {
+            envelope: "e-8",
+            ..ok
+        }))
+        .await
+        .unwrap();
+    conn.send
+        .send(press(&PressArgs {
+            envelope: "e-9",
+            action: DENY_ACTION,
+            ..ok
+        }))
+        .await
+        .unwrap();
+    eventually("two answers", || {
+        let fake = fake.clone();
+        async move { answers(&fake, APPROVER).await.len() >= before + 2 }
+    })
+    .await;
+    let both = answers(&fake, APPROVER).await[before..].to_vec();
+    let decided = both
+        .iter()
+        .filter(|a| a.starts_with("Approved") || a.starts_with("Denied"))
+        .count();
+    assert_eq!(decided, 1, "{both:?}");
+    assert!(
+        both.iter().any(|a| a.contains("already decided")),
+        "{both:?}"
+    );
+    let stored = TicketRequest::Entity::find_by_id(eligible)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(stored.status, TicketRequestStatus::Pending);
+    assert_eq!(stored.resolved_by_user_id, Some(approver));
+    let acks = conn.acks.lock().await.clone();
+    for id in [
+        "e-1", "e-2", "e-3", "e-4", "e-5", "e-6", "e-7", "e-8", "e-9",
+    ] {
+        assert!(
+            acks.contains(&id.to_string()),
+            "{id} not acknowledged: {acks:?}"
+        );
+    }
+
+    // The decision replaces the message: result, who, reason, no buttons.
+    // A request decided in the admin interface is shown the same way.
+    warpgate_core::ticket_requests::approve_ticket_request(&db, own, Some(approver), Some(false))
+        .await
+        .unwrap()
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let updates = fake.calls("chat.update").await;
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    for update in &updates {
+        assert_eq!(update.body["channel"], CHANNEL);
+        assert!(!has_buttons(&update.body));
+        let all = update.body.to_string();
+        assert!(all.contains("Decided by: alice"), "{all}");
+    }
+    let eligible_update = updates
+        .iter()
+        .find(|u| u.body["ts"] == ts.as_str())
+        .unwrap()
+        .body
+        .to_string();
+    if stored.status == TicketRequestStatus::Denied {
+        assert!(eligible_update.contains("Request denied"));
+        assert!(eligible_update.contains("Deny reason: Denied from Slack"));
+    } else {
+        assert!(eligible_update.contains("Request approved"));
+    }
+    // Shown once
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(fake.calls("chat.update").await.len(), 2);
+
+    // Slack refreshes the connection: the app connects to a fresh URL and
+    // presses work there
+    conn.send
+        .send(json!({"type": "disconnect", "reason": "refresh_requested", "debug_info": {"host": "wss-111.slack.com"}}))
+        .await
+        .unwrap();
+    let conn2 = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 2);
+    let fresh = request(&db, agent, listed).await;
+    notify::run_once(&bot).await.unwrap();
+    let fresh_ts = message_ts(&db, fresh).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn2,
+        &PressArgs {
+            envelope: "e-10",
+            ts: &fresh_ts,
+            request_id: fresh,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.starts_with("Approved"), "{answer}");
+    assert_eq!(status(&db, fresh).await, TicketRequestStatus::Approved);
+
+    // Every connection went through the proxy; none was made directly
+    assert_eq!(trapped.load(Ordering::SeqCst), 0);
+    let connects = proxied.connects.lock().await.clone();
+    assert!(
+        connects.contains(&format!("slack.com:{}", trap_addr.port())),
+        "{connects:?}"
+    );
+    assert!(connects.contains(&format!("{WS_HOST}:443")), "{connects:?}");
+    // Each token went only where it belongs, and never into a body
+    for call in fake.calls.lock().await.iter() {
+        let expected = if call.method == "apps.connections.open" {
+            APP_TOKEN
+        } else {
+            BOT_TOKEN
+        };
+        assert_eq!(call.auth, format!("Bearer {expected}"), "{}", call.method);
+        let body = call.body.to_string();
+        assert!(!body.contains(BOT_TOKEN) && !body.contains(APP_TOKEN));
+        // response_url is never used
+        assert!(!body.contains("hooks.slack.com"));
+    }
+}
+
+#[tokio::test]
+async fn a_refusing_proxy_leads_to_no_direct_connection() {
+    let tls = tls();
+    let db = db().await;
+    let (_api_addr, fake) = fake_api(&tls).await;
+    let (trap_addr, trapped) = trap().await;
+    let (proxy, proxied) = fake_proxy(None).await;
+    let net = Net {
+        proxy: Some(proxy.clone()),
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", trap_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), trap_addr), (WS_HOST.into(), trap_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(Some(&proxy)));
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::run_once(&bot).await.unwrap();
+    let id = request(&db, agent, listed).await;
+    notify::run_once(&bot).await.unwrap();
+    crate::start_socket(bot.clone(), net);
+    eventually("two refused CONNECTs", || {
+        let proxied = proxied.clone();
+        async move { proxied.connects.lock().await.len() >= 2 }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(trapped.load(Ordering::SeqCst), 0);
+    assert!(fake.calls.lock().await.is_empty());
+    // The post stays queued for a retry
+    let post = SlackPost::Entity::find().all(&db).await.unwrap();
+    assert_eq!(post.len(), 1);
+    assert_eq!(post[0].request_id, id);
+    assert!(post[0].message_ts.is_none() && post[0].finished_at.is_none());
+}
+
+#[tokio::test]
+async fn direct_connection_and_a_refused_socket_url() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let (evil_addr, evil) = trap().await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![
+                ("slack.com".into(), api_addr),
+                (WS_HOST.into(), ws_addr),
+                ("wss-primary.slack.com.evil.test".into(), evil_addr),
+                ("evil.test".into(), evil_addr),
+            ],
+        }),
+    };
+    // The first URLs handed out are not Slack's: refused, not connected to
+    fake.urls.lock().await.extend([
+        "wss://wss-primary.slack.com.evil.test/link/?ticket=x".to_string(),
+        "wss://evil.test/link/".to_string(),
+    ]);
+    let bot = bot_with(&db, &net, slack_config(None));
+    crate::start_socket(bot.clone(), net);
+    let _conn = tokio::time::timeout(Duration::from_secs(15), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 3);
+    assert_eq!(evil.load(Ordering::SeqCst), 0);
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.is_some() }
+    })
+    .await;
+}
+
+#[test]
+fn settings_are_checked() {
+    use crate::Settings;
+    let mut config = slack_config(None);
+    config.admin_url = None;
+    let s = Settings::from_config(&config, Some("gw.example.invalid")).unwrap();
+    assert_eq!(
+        s.admin_url.as_deref(),
+        Some("https://gw.example.invalid/@warpgate/admin")
+    );
+    assert_eq!(s.proxy, None);
+    config.proxy = Some("http://127.0.0.1:3128".into());
+    assert_eq!(
+        Settings::from_config(&config, None).unwrap().proxy,
+        ProxyAddr::parse("http://127.0.0.1:3128")
+    );
+    for edit in [
+        (|c: &mut SlackConfig| c.proxy = Some("socks5://127.0.0.1:1080".into()))
+            as fn(&mut SlackConfig),
+        |c| c.team_id = None,
+        |c| c.team_id = Some("my-team".into()),
+        |c| c.channels.approvals = None,
+        |c| c.channels.approvals = Some("#approvals".into()),
+        |c| c.channels.approvals = Some("D0DIRECT".into()),
+        |c| c.admin_url = Some("http://insecure.example.invalid".into()),
+        |c| c.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600),
+    ] {
+        let mut c = slack_config(None);
+        edit(&mut c);
+        assert!(Settings::from_config(&c, None).is_err());
+    }
+    assert!(!SlackConfig::default().enabled);
+    assert!(SlackConfig::default().chat_approval.targets.is_empty());
+}
+
+#[test]
+fn tokens_are_checked() {
+    use crate::{TokenKind, token_is_well_formed};
+    assert!(token_is_well_formed(TokenKind::Bot, "xoxb-1-2-abc"));
+    assert!(token_is_well_formed(TokenKind::App, "xapp-1-A1-2-abc"));
+    assert!(!token_is_well_formed(TokenKind::Bot, "xapp-1-A1-2-abc"));
+    assert!(!token_is_well_formed(TokenKind::App, "xoxb-1-2-abc"));
+    assert!(!token_is_well_formed(TokenKind::Bot, "xoxb-"));
+    assert!(!token_is_well_formed(TokenKind::Bot, "xoxb-a b"));
+    assert!(!token_is_well_formed(
+        TokenKind::Bot,
+        &format!("xoxb-{}", "a".repeat(600))
+    ));
+}

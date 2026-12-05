@@ -58,7 +58,9 @@ restarts after a successful send. The request UUID identifies duplicates.
 
 For a bot that also posts decisions, alerts and agent reports, and lets
 administrators decide narrowly allowed requests with buttons, see
-[Discord integration](discord.md) (Japanese).
+[Discord integration](discord.md) (Japanese). To post requests to one Slack
+channel and decide them there with buttons, see
+[Slack integration](slack.md) (Japanese).
 
 Administrators review the request in Warpgate. Their decision requires the
 ticket-request permission and is audited. A pending or denied request

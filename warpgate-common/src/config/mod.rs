@@ -1068,6 +1068,9 @@ pub struct WarpgateConfigStore {
 
     #[serde(default)]
     pub discord: DiscordConfig,
+
+    #[serde(default)]
+    pub slack: SlackConfig,
 }
 
 /// Limits for agent accounts (non-human identities). Kept in the
@@ -1181,7 +1184,8 @@ pub struct DiscordChannels {
     pub work_logs: Option<String>,
 }
 
-/// Which ticket requests may be approved or denied with Discord buttons.
+/// Which ticket requests may be approved or denied with chat buttons
+/// (`discord.chat_approval` and `slack.chat_approval` are set separately).
 /// Nothing is, unless targets are listed here. Even then, only temporary
 /// requests no longer than `max_duration`, for targets not limited to role
 /// holders, by a person an administrator linked to a Warpgate user who may
@@ -1190,7 +1194,7 @@ pub struct DiscordChannels {
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChatApprovalConfig {
-    /// Target names whose requests may be decided from Discord.
+    /// Target names whose requests may be decided from this chat.
     #[serde(default)]
     pub targets: Vec<String>,
 
@@ -1209,6 +1213,66 @@ impl Default for ChatApprovalConfig {
             max_duration: _default_chat_approval_max_duration(),
         }
     }
+}
+
+/// The Slack integration: a Slack app inside Warpgate that connects out to
+/// Slack over Socket Mode to post ticket requests to one channel and receive
+/// Approve/Deny button presses. Warpgate opens no inbound endpoint for Slack.
+/// Off by default.
+///
+/// The tokens never go in this file: they come from the
+/// `WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`
+/// (`xapp-`) environment variables, or from `secret://` references to a
+/// configured secret backend in `bot_token` and `app_token`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlackConfig {
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// A `secret://backend/mount/path#field` reference to the bot token
+    /// (`xoxb-`). Without it the token is read from `WARPGATE_SLACK_BOT_TOKEN`.
+    #[serde(default)]
+    pub bot_token: Option<String>,
+
+    /// A `secret://backend/mount/path#field` reference to the app-level token
+    /// (`xapp-`). Without it the token is read from `WARPGATE_SLACK_APP_TOKEN`.
+    #[serde(default)]
+    pub app_token: Option<String>,
+
+    /// The Slack workspace (team) ID, such as `T0123ABCD`. Button presses
+    /// from any other workspace are refused.
+    #[serde(default)]
+    pub team_id: Option<String>,
+
+    /// Base URL of the Warpgate admin interface used in links, such as
+    /// `https://gateway.example.net/@warpgate/admin`. Defaults to one built
+    /// from `external_host`.
+    #[serde(default)]
+    pub admin_url: Option<String>,
+
+    /// An HTTP proxy, such as `http://127.0.0.1:3128`, through which every
+    /// connection to Slack (Web API and Socket Mode) is opened with CONNECT.
+    /// When set there is no direct connection, also not when the proxy fails.
+    /// When unset Warpgate connects directly; proxy environment variables are
+    /// never used. Read at start only.
+    #[serde(default)]
+    pub proxy: Option<String>,
+
+    #[serde(default)]
+    pub channels: SlackChannels,
+
+    #[serde(default)]
+    pub chat_approval: ChatApprovalConfig,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlackChannels {
+    /// The one channel (ID, such as `C0123ABCD`) where ticket requests are
+    /// posted and decided. Button presses from any other channel are refused.
+    #[serde(default)]
+    pub approvals: Option<String>,
 }
 
 /// Storage limits for the reports agents file.
@@ -1252,6 +1316,7 @@ impl Default for WarpgateConfigStore {
             log: <_>::default(),
             agents: <_>::default(),
             discord: <_>::default(),
+            slack: <_>::default(),
         }
     }
 }
