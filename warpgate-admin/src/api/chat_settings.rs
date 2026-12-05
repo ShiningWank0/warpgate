@@ -74,7 +74,9 @@ enum State {
 struct ChatSettingsView {
     settings: Vec<ChatSettingView>,
     tokens: Vec<ChatTokenView>,
-    /// The integration on the node that answered
+    // The integration on the node that answered. Not a doc comment: one
+    // would wrap the enum's $ref in allOf, which generated clients mistake
+    // for a model.
     state: State,
     /// Why it is off or not working, if known
     reason: Option<String>,

@@ -7867,15 +7867,7 @@
             }
           },
           "state": {
-            "description": "The integration on the node that answered",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ChatIntegrationState"
-              },
-              {
-                "description": "The integration on the node that answered"
-              }
-            ]
+            "$ref": "#/components/schemas/ChatIntegrationState"
           },
           "reason": {
             "type": "string",
