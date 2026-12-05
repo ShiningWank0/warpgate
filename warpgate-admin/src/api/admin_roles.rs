@@ -3,12 +3,15 @@ use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
 use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, Set};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, AdminRole as AdminRoleConfig, WarpgateError};
+use warpgate_common::{
+    AdminPermission, AdminPermissionSet, AdminRole as AdminRoleConfig, WarpgateError,
+};
 use warpgate_common_http::errors::invalid_field;
 use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, User};
 
 use super::AdminContext;
+use super::admin_self_guard::{AdminRemovalTxn, acting_user, refuse_own_role_shrink};
 use super::fork_name_checks::admit_admin_role;
 use crate::api::common::{case_insensitive_search, is_unique_violation};
 
@@ -246,6 +249,33 @@ impl DetailApi {
             return Err(WarpgateError::NameTaken);
         };
 
+        let requested = AdminPermissionSet::from_roles([AdminRoleConfig {
+            id: role.id,
+            name: String::new(),
+            description: String::new(),
+            builtin: role.builtin,
+            targets_create: body.targets_create,
+            targets_edit: body.targets_edit,
+            targets_delete: body.targets_delete,
+            users_create: body.users_create,
+            users_edit: body.users_edit,
+            users_delete: body.users_delete,
+            access_roles_create: body.access_roles_create,
+            access_roles_edit: body.access_roles_edit,
+            access_roles_delete: body.access_roles_delete,
+            access_roles_assign: body.access_roles_assign,
+            sessions_view: body.sessions_view,
+            sessions_terminate: body.sessions_terminate,
+            approve_sessions: body.approve_sessions,
+            recordings_view: body.recordings_view,
+            tickets_create: body.tickets_create,
+            tickets_delete: body.tickets_delete,
+            config_edit: body.config_edit,
+            admin_roles_manage: body.admin_roles_manage,
+            ticket_requests_manage: body.ticket_requests_manage,
+        }]);
+        refuse_own_role_shrink(db, acting_user(&admin), &role, Some(requested)).await?;
+
         let mut model: AdminRole::ActiveModel = role.clone().into();
         model.name = Set(admitted.name);
         model.description = Set(admitted
@@ -270,14 +300,15 @@ impl DetailApi {
         model.config_edit = Set(body.config_edit);
         model.admin_roles_manage = Set(body.admin_roles_manage);
         model.ticket_requests_manage = Set(body.ticket_requests_manage);
-        match model.update(db).await {
-            Ok(updated) => {
-                audit::updated(db, admin.changed_by(), &role, &updated).await;
-                Ok(UpdateAdminRoleResponse::Ok(Json(updated.into())))
-            }
-            Err(err) if is_unique_violation(&err) => Err(WarpgateError::NameTaken),
-            Err(err) => Err(err.into()),
-        }
+        let guard = AdminRemovalTxn::begin(db).await?;
+        let updated = match model.update(guard.conn()).await {
+            Ok(updated) => updated,
+            Err(err) if is_unique_violation(&err) => return Err(WarpgateError::NameTaken),
+            Err(err) => return Err(err.into()),
+        };
+        guard.finish().await?;
+        audit::updated(db, admin.changed_by(), &role, &updated).await;
+        Ok(UpdateAdminRoleResponse::Ok(Json(updated.into())))
     }
 
     #[oai(
@@ -301,7 +332,10 @@ impl DetailApi {
             return Ok(DeleteAdminRoleResponse::Forbidden);
         }
 
-        role.clone().delete(db).await?;
+        refuse_own_role_shrink(db, acting_user(&admin), &role, None).await?;
+        let guard = AdminRemovalTxn::begin(db).await?;
+        role.clone().delete(guard.conn()).await?;
+        guard.finish().await?;
         audit::deleted(admin.changed_by(), &role);
 
         Ok(DeleteAdminRoleResponse::Deleted)
