@@ -155,6 +155,47 @@ class TestSsh:
             assert _ssh_with_key(processes, shared_wg, user, target, timeout) == (b"/bin/sh\n", 0)
 
 
+    def test_an_open_session_is_closed_when_ssh_is_disabled(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        timeout,
+        shared_wg: WarpgateProcess,
+    ):
+        ssh_port = processes.start_ssh_server(trusted_keys=[wg_c_ed25519_pubkey.read_text()])
+        wait_port(ssh_port)
+        url = _url(shared_wg)
+        with admin_client(url) as api:
+            user, target = _user_with_ssh_target(api, ssh_port)
+            policy = {"http": ["Password"], "ssh": ["PublicKey"]}
+            assert _set_policy(url, user.id, policy).status_code == 200
+            web = requests.Session()
+            web.verify = False
+            assert web.post(
+                f"{url}/@warpgate/api/auth/login",
+                json={"username": user.username, "password": "123"},
+            ).status_code == 201
+
+            client = processes.start_ssh_client(
+                f"{user.username}:{target.name}@localhost",
+                "-p",
+                str(shared_wg.ssh_port),
+                "-o",
+                "IdentityFile=ssh-keys/id_ed25519",
+                "-o",
+                "PreferredAuthentications=publickey",
+                "echo ready; sleep 120",
+            )
+            assert client.stdout.readline() == b"ready\n"
+
+            assert _set_policy(url, user.id, {**policy, "disabled": ["ssh"]}).status_code == 200
+            client.wait(timeout=timeout)
+            assert client.returncode != 0
+
+            # The web session, another entry point, stays
+            assert web.get(f"{url}/@warpgate/api/profile/api-tokens").status_code == 200
+
+
 class TestHttp:
     def test_password_and_api_token_are_refused_and_ssh_still_works(
         self,
@@ -187,6 +228,36 @@ class TestHttp:
             assert _set_policy(url, user.id, policy).status_code == 200
             assert _login(url, user.username).status_code == 201
             assert requests.get(tokens_url, headers=by_token, verify=False).status_code == 200
+
+    def test_a_signed_in_web_session_ends_when_http_is_disabled(
+        self, shared_wg: WarpgateProcess
+    ):
+        url = _url(shared_wg)
+        with admin_client(url) as api:
+            [builtin] = [r for r in api.get_admin_roles() if r.builtin]
+            user = api.create_user(sdk.CreateUserRequest(username=f"admin-{uuid4()}"))
+            api.create_password_credential(user.id, sdk.NewPasswordCredential(password="123"))
+            api.add_user_admin_role(user.id, builtin.id)
+
+        web = requests.Session()
+        web.verify = False
+        assert web.post(
+            f"{url}/@warpgate/api/auth/login",
+            json={"username": user.username, "password": "123"},
+        ).status_code == 201
+        assert web.get(f"{url}/@warpgate/admin/api/users").status_code == 200
+
+        # Another administrator (here the admin token) disables HTTP for them
+        assert _set_policy(url, user.id, {"disabled": ["http"]}).status_code == 200
+
+        assert web.get(f"{url}/@warpgate/api/profile/api-tokens").status_code == 401
+        assert web.get(f"{url}/@warpgate/admin/api/users").status_code == 401
+        # So the old cookie cannot turn HTTP back on either
+        r = _set_policy(url, user.id, {}, session=web)
+        assert r.status_code == 401
+        assert _admin(url, "GET", f"users/{user.id}").json()["credential_policy"]["disabled"] == [
+            "http"
+        ]
 
 
 def test_admin_cannot_disable_http_for_themself(shared_wg: WarpgateProcess):

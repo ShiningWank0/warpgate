@@ -923,8 +923,8 @@ const ja: Record<string, string> = {
     'No authentication methods available': '利用できる認証方式がありません',
     'You cannot disable HTTP for yourself: you would no longer be able to sign in to the web UI.':
         '自分自身の HTTP は無効にできません。Web UI にログインできなくなるためです。',
-    'This user cannot get in this way: no credential, ticket or API token is accepted.':
-        'このユーザーは、この入り口からは入れません。認証情報、チケット、API トークンのどれも受け付けません。',
+    'This user cannot sign in through this entry point. Access to targets is set by roles.':
+        'このユーザーは、この入り口からは入れません。ターゲットへのアクセスはロールで決まります。',
     'This protocol always requires a password.':
         'このプロトコルでは常にパスワードが必要です。',
     'Required by global MFA enforcement.':

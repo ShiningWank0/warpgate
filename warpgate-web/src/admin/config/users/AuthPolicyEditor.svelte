@@ -301,8 +301,8 @@
             </div>
             {#if disabled}
                 <div class="text-danger small mt-1">
-                    This user cannot get in this way: no credential, ticket or
-                    API token is accepted.
+                    This user cannot sign in through this entry point. Access to
+                    targets is set by roles.
                 </div>
             {/if}
             {#if value[protocol.id] && !disabled}

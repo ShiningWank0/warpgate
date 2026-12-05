@@ -366,6 +366,18 @@ impl DetailApi {
         let updated = model.update(db).await?;
         audit::updated(db, admin.changed_by(), &user, &updated).await;
 
+        // A disabled entry point takes effect at once: sessions that came in
+        // through it end now (for HTTP, the web sessions and their cookies)
+        let disabled: Vec<Protocol> = body.credential_policy.as_ref().map_or_else(Vec::new, |p| {
+            Protocol::all()
+                .filter(|protocol| p.disables(*protocol))
+                .collect()
+        });
+        admin
+            .services()
+            .close_user_sessions_through(user.id, &disabled)
+            .await?;
+
         warpgate_core::rate_limiting::apply_new_rate_limits(
             &admin.services().rate_limiter_registry,
             &admin.services().state,
