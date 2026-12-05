@@ -83,7 +83,8 @@ pub struct Api;
 struct AgentCredentialInfo {
     id: Uuid,
     label: String,
-    expires_at: OffsetDateTime,
+    /// Null: the credential does not expire; it is usable until revoked.
+    expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Object)]

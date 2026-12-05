@@ -38,13 +38,16 @@
     let agentRoles: UserRoleAssignmentResponse[] = $state([])
     let credentials: AgentCredentialModel[] = $state([])
 
+    // 0: the credential does not expire (unless the server requires an
+    // expiry: agents.credential_max_lifetime)
     const lifetimes = [
+        { label: 'Never', days: 0 },
         { label: '1 day', days: 1 },
         { label: '7 days', days: 7 },
         { label: '30 days', days: 30 },
     ]
     let newLabel = $state('')
-    let newLifetimeDays = $state(7)
+    let newLifetimeDays = $state(0)
     let newSourceRanges = $state('')
     let issuedSecret: string | null = $state(null)
 
@@ -138,9 +141,12 @@
                 id: params.id,
                 newAgentCredentialRequest: {
                     label: newLabel,
-                    expiry: new Date(
-                        Date.now() + newLifetimeDays * 24 * 60 * 60 * 1000,
-                    ),
+                    expiry: newLifetimeDays
+                        ? new Date(
+                              Date.now() +
+                                  newLifetimeDays * 24 * 60 * 60 * 1000,
+                          )
+                        : undefined,
                     allowedSourceRanges: splitRanges(newSourceRanges),
                 },
             })
@@ -272,10 +278,14 @@
                         <tr class:text-muted={credential.expired}>
                             <td>{credential.label}</td>
                             <td>
-                                {#if credential.expired}
-                                    expired
+                                {#if credential.expiry}
+                                    {#if credential.expired}
+                                        expired
+                                    {/if}
+                                    <RelativeDate date={credential.expiry} />
+                                {:else}
+                                    never
                                 {/if}
-                                <RelativeDate date={credential.expiry} />
                             </td>
                             <td>
                                 {#if credential.lastUsedAt}
@@ -310,9 +320,8 @@
             {#if $adminPermissions.usersEdit}
                 <h5>New credential</h5>
                 <p class="text-muted">
-                    At most two unexpired credentials at a time, so you can
-                    rotate: create the new one, switch the agent, revoke the old
-                    one.
+                    At most two usable credentials at a time, so you can rotate:
+                    create the new one, switch the agent, revoke the old one.
                 </p>
                 <FormGroup floating label="Label">
                     <Input bind:value={newLabel} />

@@ -7,7 +7,7 @@
       "$ref": "#/$defs/AgentsConfig",
       "default": {
         "auto_approve": false,
-        "credential_max_lifetime": "30days",
+        "credential_max_lifetime": null,
         "reports": {
           "max_per_agent": 10000,
           "retention": "11months 30days 3h 50m 24s"
@@ -226,9 +226,12 @@
           "default": false
         },
         "credential_max_lifetime": {
-          "description": "Longest lifetime an administrator may give an agent credential.",
-          "type": "string",
-          "default": "30days"
+          "description": "Longest lifetime an administrator may give an agent credential. Unset\n(the default): no cap, and a credential may be issued without an\nexpiry; revoke it to end it. Set: every credential needs an expiry\nwithin this.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "reports": {
           "$ref": "#/$defs/AgentReportsConfig",
