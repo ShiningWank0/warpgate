@@ -736,7 +736,7 @@ async fn japanese_posts_and_refusals() {
     assert_eq!(buttons[0]["label"], "承認");
     assert_eq!(buttons[1]["label"], "却下");
     // Custom IDs stay as they are
-    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}"));
+    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}:0"));
     let other = content_for(elsewhere);
     let other = other["content"].as_str().unwrap();
     assert!(other.contains("期間：無期限"), "{other}");
@@ -1590,4 +1590,99 @@ async fn a_heavy_request_says_so_first() {
         first_line(bot, both_request).await,
         "**⚠️ 重い申請：任意のコマンド・シークレットのマスクなし**"
     );
+}
+
+/// A role made heavier after its request was posted is not granted by a
+/// press on the old post: the presser is told it changed, the post is edited
+/// to show the marker, and a press on the edited post decides.
+#[tokio::test]
+async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    let id = request(&db, agent, role, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let old_id = calls
+        .lock()
+        .await
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+        .map(|(_, _, b)| b["components"][0]["components"][0]["custom_id"].clone())
+        .unwrap();
+    assert_eq!(old_id, json!(format!("wg:approve:{id}:0")));
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // An administrator lets the role show secrets unmasked after the post
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.secrets_unmasked = Set(true);
+    model.update(&db).await.unwrap();
+
+    let status = |db: DatabaseConnection| async move {
+        TicketRequest::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    };
+    let mut pressed = press("9301", APPROVER, "approve", id);
+    pressed["d"]["data"]["custom_id"] = old_id;
+    events.send(pressed).await.unwrap();
+    let answer = followup_text(&calls, "9301").await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
+    // A post from before buttons carried the weight counts as showing none
+    events
+        .send(press("9302", APPROVER, "approve", id))
+        .await
+        .unwrap();
+    let answer = followup_text(&calls, "9302").await;
+    assert!(answer.contains("the request changed"), "{answer}");
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
+
+    // The post now shows the marker first, and its button the new weight
+    let edited = calls
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|(m, _, b)| m == "PATCH" && b["content"].is_string())
+        .map(|(_, _, b)| b.clone())
+        .unwrap();
+    assert_eq!(
+        edited["content"].as_str().unwrap().lines().next().unwrap(),
+        "**⚠️ Heavy request: secrets not masked**"
+    );
+    let new_id = edited["components"][0]["components"][0]["custom_id"].clone();
+    assert_eq!(new_id, json!(format!("wg:approve:{id}:2")));
+
+    let mut pressed = press("9303", APPROVER, "approve", id);
+    pressed["d"]["data"]["custom_id"] = new_id;
+    events.send(pressed).await.unwrap();
+    assert_eq!(
+        followup_text(&calls, "9303").await,
+        format!("Approved request {id}.")
+    );
+    assert_eq!(status(db.clone()).await, TicketRequestStatus::Approved);
 }

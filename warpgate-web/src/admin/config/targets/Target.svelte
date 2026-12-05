@@ -635,7 +635,6 @@
                                 until then.
                             </small>
                         </Section>
-
                     </SectionedForm>
                 </fieldset>
 

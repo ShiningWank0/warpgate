@@ -1052,6 +1052,30 @@
             "required": true,
             "deprecated": false,
             "explode": true
+          },
+          {
+            "name": "any_command",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "in": "query",
+            "description": "The approver was shown that the role allows any command",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "secrets_unmasked",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "in": "query",
+            "description": "The approver was shown that the role shows secrets unmasked",
+            "required": false,
+            "deprecated": false,
+            "explode": true
           }
         ],
         "responses": {
@@ -1067,6 +1091,16 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "The role allows more now than the approver was shown (`any_command`,\n`secrets_unmasked`); nothing was decided. Load the request again",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [

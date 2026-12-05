@@ -43,7 +43,10 @@ class TestTicketRequests:
         max_duration_seconds=None,
         requestable_by_role_id=None,
     ):
-        role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+        # A light role (no "any command"), so a plain approval goes through
+        role = api.create_role(
+            sdk.RoleDataRequest(name=f"role-{uuid4()}"), any_command=False
+        )
         api.update_role_request_settings(
             role.id,
             sdk.RoleRequestSettings(
@@ -197,6 +200,48 @@ class TestTicketRequests:
                 json={"role_name": role.name, "duration_seconds": 600},
             )
             assert resp.status_code == 409
+        finally:
+            _disable_self_service(url)
+
+    def test_approval_refuses_a_role_heavier_than_shown(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """The approver says what weight they were shown; a role that allows
+        more now is refused with 409 and the request stays pending."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+
+        try:
+            session = self._login(url, user.username)
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"role_name": role.name, "duration_seconds": 600},
+            )
+            assert resp.status_code == 201
+            request_id = resp.json()["request"]["id"]
+
+            with admin_client(url) as api:
+                # Made heavier after the approver looked
+                api.update_role_commands(
+                    role.id,
+                    sdk.RoleCommandsView(
+                        any_command=True, secrets_unmasked=False, command_ids=[]
+                    ),
+                )
+                with pytest.raises(sdk.ApiException) as e:
+                    api.approve_ticket_request(request_id)
+                assert e.value.status == 409
+                with pytest.raises(sdk.ApiException) as e:
+                    api.approve_ticket_request(request_id, secrets_unmasked=True)
+                assert e.value.status == 409
+                assert str(role.id) not in self._held_role_ids(api, user)
+
+                result = api.approve_ticket_request(request_id, any_command=True)
+                assert result.status == "Approved"
+                assert str(role.id) in self._held_role_ids(api, user)
         finally:
             _disable_self_service(url)
 

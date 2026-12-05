@@ -334,11 +334,16 @@ pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
 }
 
 /// Approves a pending request for a role and grants the role until the
-/// grant ends. `Ok(None)` when the request is not pending (any more)
+/// grant ends. `Ok(None)` when the request is not pending (any more).
+///
+/// `shown` is the weight the approver was shown (the marker on the list row
+/// or the chat post). When the role allows more now, nothing is decided and
+/// the answer is [`WarpgateError::RequestHeavierThanShown`]
 pub async fn approve_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
     admin_user_id: Option<UserId>,
+    shown: RequestWeight,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let txn = begin_write(db).await?;
 
@@ -358,11 +363,20 @@ pub async fn approve_ticket_request(
     let Some(user) = User::Entity::find_by_id(request.user_id).one(&txn).await? else {
         return Err(WarpgateError::UserNotFound(request.user_id.to_string()));
     };
-    let Some(role) = Role::Entity::find_by_id(role_id).one(&txn).await? else {
+    // Locked so that the role cannot become heavier between this check and
+    // the commit
+    let Some(role) = Role::Entity::find_by_id(role_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+    else {
         return Err(WarpgateError::InvalidRequest(
             "The requested role no longer exists".into(),
         ));
     };
+    if request_weight(&RequestSubject::Role(role.clone())).exceeds(shown) {
+        return Err(WarpgateError::RequestHeavierThanShown);
+    }
 
     // The settings in force now, read in the write transaction
     let policy = Parameters::Entity::find()

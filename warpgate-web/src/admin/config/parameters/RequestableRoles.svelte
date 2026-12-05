@@ -95,7 +95,9 @@
                     bind:value={row.requestableByRoleId}
                 >
                     <option value="">Anyone</option>
-                    {#each rows.filter(r => r.role.id !== row.role.id) as other (other.role.id)}
+                    {#each rows.filter(
+                        r => r.role.id !== row.role.id,
+                    ) as other (other.role.id)}
                         <option value={other.role.id}>
                             Holders of {other.role.name}
                         </option>
