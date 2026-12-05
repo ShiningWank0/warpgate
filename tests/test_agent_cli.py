@@ -16,6 +16,7 @@ import requests
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, cargo_root
+from .test_ssh_channel_policy import exec_only
 from .util import wait_port
 
 ADMIN_HEADERS = {"X-Warpgate-Token": "token-value"}
@@ -33,7 +34,9 @@ def _agent_binary() -> Path:
 
 
 class _Gateway:
-    def __init__(self, processes: ProcessManager, tmp: Path, ssh_port: int):
+    def __init__(
+        self, processes: ProcessManager, tmp: Path, ssh_port: int, channel_policy=None
+    ):
         self.wg = processes.start_wg()
         wait_port(self.wg.http_port, for_process=self.wg.process, recv=False)
         wait_port(self.wg.ssh_port, for_process=self.wg.process)
@@ -67,6 +70,7 @@ class _Gateway:
                             auth=sdk.SSHTargetAuth(
                                 sdk.SSHTargetAuthSshTargetPublicKeyAuth(kind="PublicKey")
                             ),
+                            channel_policy=channel_policy,
                         )
                     ),
                 )
@@ -283,32 +287,25 @@ class TestAgentCli:
         loose = _cli(env, "--json", "ssh", gw.target.name, "--", "true")
         assert loose.returncode == 3, loose.stderr
 
-    def test_requests_and_denial(
+    def test_role_requests(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
         gw = _Gateway(processes, tmp_path, 1)
         agent, token = gw.create_agent()
         env = gw.cli_env(token)
 
-        # A denial is final and has its own exit code
-        filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
-        assert filed.returncode == 0, filed.stderr
-        request = _json(filed.stdout)["data"]
-        assert request["status"] == "pending"
-        resp = gw.admin("POST", f"/ticket-requests/{request['id']}/deny", json={"reason": "not now"})
-        assert resp.status_code == 200, resp.text
-        waited = _cli(env, "--json", "wait", request["id"], "--timeout", "10s")
-        assert waited.returncode == 6, waited.stderr
-        error = _json(waited.stdout)["error"]
-        assert error["kind"] == "denied"
-        assert "not now" in error["message"]
+        # No role is requestable until an administrator makes one so
+        roles = _cli(env, "--json", "roles")
+        assert roles.returncode == 0, roles.stderr
+        assert _json(roles.stdout)["data"] == []
+        filed = _cli(env, "--json", "request", "no-such-role", "--reason", "e2e")
+        assert filed.returncode == 5, filed.stderr
+        error = _json(filed.stdout)["error"]
+        assert error["kind"] == "not_allowed"
+        assert "warpgate-agent roles" in error["hint"]
 
-        # Still pending at the deadline
-        filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
-        request = _json(filed.stdout)["data"]
-        waited = _cli(env, "--json", "wait", request["id"], "--timeout", "3s")
-        assert waited.returncode == 8
-        assert "a human must approve" in _json(waited.stdout)["error"]["hint"]
+        # The ticket activation is gone from the CLI
+        assert _cli(env, "activate", "x").returncode == 2
 
     def test_agent_credential_is_confined_to_the_agent_api(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, tmp_path

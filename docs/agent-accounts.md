@@ -14,7 +14,7 @@ A separate API credential lets it file requests and reports. The
 | Log in on the SSH listener with a registered SSH public key | Log in with a password, OTP, certificate, SSO, ticket-less web approval or user API token |
 | Reach the SSH targets of its access roles | Reach targets outside its roles |
 | Run many commands over one SSH connection | Sign in to the web interface or hold a cookie session |
-| With its API credential: identify itself (`whoami`), list its targets, file and follow requests, file and read its own reports | Use the API credential to log in over SSH, or reach any API outside the agent API |
+| With its API credential: identify itself (`whoami`), list its targets, request a role for a limited time and follow the request, file and read its own reports | Use the API credential to log in over SSH, or reach any API outside the agent API |
 | | Hold an admin role or any admin permission |
 | | Read other agents' reports |
 
@@ -44,11 +44,10 @@ These properties are enforced by the gateway, not by the client:
   client certificate, LDAP link or admin role. It accepts SSH public keys. An
   agent's admin permission set is always empty, and a user API token never
   acts for an agent.
-* An agent's request is approved automatically only if the same request from
-  a human would be **and** the operator set `agents.auto_approve: true`. A
-  target with `ticket_require_approval` always waits for a human
-  (`warpgate_common::ticket_request_policy`, proved never wider for agents
-  than for people in `security/kani/ticket_requests.rs`).
+* **Requests ask for a role.** With its API credential an agent can ask for
+  one of the roles it may request, for a limited time and with a reason. A
+  human approves or denies it. Approval gives the role to the agent's own
+  login until the grant ends; there is no ticket or secret to hand over.
 
 Human accounts and their API tokens are unchanged. Note that a user API token
 is not subject to the MFA gate, which applies to cookie sessions, and acts with
@@ -231,12 +230,12 @@ Every command accepts `--json`.
 | `session check <target>` | Tells whether it is open |
 | `session close <target>` | Closes it, which ends the Warpgate session |
 | `whoami` | Shows the agent and API credential |
-| `targets` | Lists the agent's targets |
+| `targets` | Lists the targets the agent's roles give it now |
+| `roles` | Lists the roles the agent may request, with their longest duration |
 | `requests` | Lists the agent's recent requests |
-| `request <target> --duration <d> --reason <text>` | Files a request |
-| `status <id>` | Shows a request's status |
+| `request <role> [--duration <d>] --reason <text>` | Asks for a role for a limited time (the gateway's default duration when none is given) |
+| `status <id>` | Shows a request's status (`pending`, `approved` with the end of the grant, `denied`; `activated` only for old ticket requests); for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`) |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
-| `activate <id> --secret-file <path>` | Activates an approved ticket request and writes the ticket secret to a new mode-0600 file |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
 
@@ -293,8 +292,9 @@ What follows from that by inference, not from the manuals:
 ### Output and exit codes
 
 With `--json`, a command prints one JSON object: `{"ok": true, "data": …}` or
-`{"ok": false, "error": {"kind", "message", "hint", "request_id",
-"exit_code"}}`. For `ssh` the object goes to standard error, because standard
+`{"ok": false, "error": {"kind", "reason", "message", "hint", "request_id",
+"exit_code"}}`. `reason`, when present, is a stable code finer than `kind`
+(see below); `hint` says what the agent can do next. For `ssh` the object goes to standard error, because standard
 output belongs to the remote command; its `data` has `target`, `connection`
 (`opened` or `reused`) and `remote_exit_status`.
 
@@ -304,17 +304,76 @@ output belongs to the remote command; its `data` has `target`, `connection`
 | 2 | | Invalid command line |
 | 3 | `config` | Missing or unsafe configuration (e.g. a key or credential file readable by others, a shared state directory) |
 | 4 | `auth` | API credential unknown, expired, revoked or used from a disallowed address: ask for a new one |
-| 5 | `not_allowed` | Target not granted or unknown, not this agent's request, or outside the agent API |
-| 6 | `denied` | A human denied the request |
-| 7 | `expired` | Request already activated, or its target is gone: file a new request |
+| 5 | `not_allowed` | Role or target unknown or not this agent's, not this agent's request, or outside the agent API; or the gateway refused the SSH command (`reason` says why, see below) |
+| 6 | `denied` | A human denied the request; `reason` says where (see below) |
+| 7 | `expired` | An old ticket request, already used: request a role instead |
 | 8 | `timeout` | Still pending: a human must approve it; `wait` again |
 | 9 | `network` | Gateway unreachable or TLS failed |
 | 10 | `server` | Unexpected answer from the gateway |
-| 11 | `rejected` | The gateway refused the parameters (duration, reason, …) |
+| 11 | `rejected` | The gateway refused the parameters (duration, reason, …); `reason` `already_held` when the agent already holds the role (no request needed) |
 | 12 | `ssh` | `ssh` could not connect or log in (unregistered key, no role for the target, MFA required, disallowed address), or the shared connection went away (exit 255) |
 
 `ssh` otherwise exits with the remote command's status. A remote status can
 coincide with the codes above; use `--json` when the difference matters.
+
+`warpgate-agent --help` and the `--help` of each command summarise the
+codes and reasons for the agent.
+
+#### Where a request was denied
+
+A denial (exit 6) has one of these `reason`s. The agent API's request
+objects carry the same as `denied_via`.
+
+| `reason` | `denied_via` | Denied |
+| --- | --- | --- |
+| `denied_by_admin` | `admin` | In the Warpgate admin interface, or with the admin API |
+| `denied_in_slack` | `slack` | With the Deny button in Slack |
+| `denied_in_discord` | `discord` | With the Deny button in Discord |
+| `denied` | absent | Before the gateway recorded where (older requests) |
+
+`deny_reason` is the free text an administrator may enter in the admin
+interface. The chat buttons set only a fixed text (`Denied from Slack`,
+`Denied from Discord`); no text typed in chat reaches the agent.
+
+#### Why the gateway refused a command
+
+When the gateway refuses the command of `ssh` (exec), it writes one line to
+the channel's standard error and ends the channel with exit status 255,
+without passing the command on to the target. OpenSSH prints the line like
+any remote error output and exits with 255:
+
+```text
+warpgate: refused: operation_not_available: No such operation is available to you on this target.
+```
+
+The gateway does not answer with an SSH request failure here: OpenSSH drops
+standard error that arrives with a failed request, so the reason would never
+be shown. A shell or subsystem request (SFTP) the channel policy refuses ends
+the same way.
+
+`warpgate-agent ssh` passes ssh's standard error on unchanged. When ssh exits
+with 255 and its standard error has such a line, it reports `not_allowed`
+(exit 5) with the line's code as `reason`, instead of `ssh` (exit 12). The
+line is a fixed text per code: it contains nothing from the request, the
+target or the gateway's configuration.
+
+| `reason` | Refused because | What to do |
+| --- | --- | --- |
+| `channel_not_allowed` | The target's channel policy does not allow this kind of request | Do not retry; ask an administrator or use another target |
+| `operations_unavailable` | The target has named operations but cannot run them as set up (channel policy not exec-only, or a catalog that does not load) | Tell an administrator |
+| `malformed_request` | The target only runs named operations, and the command is not `operation key=value …` | Send an operation name and arguments, single spaces |
+| `request_too_long` | Longer than the gateway accepts (2048 bytes) | Shorten it |
+| `operation_not_available` | No such operation for this agent: not in the catalog, or a change operation that is not allowed | Use only the operations the operator listed |
+| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the operation's declaration | Give each argument once, with a value of its type |
+
+See
+[named operations](named-operations.md) for which codes are merged and why.
+A refusal line alone is not trusted: the remote command's own output could
+contain one, so it counts only when ssh exits with 255. A command on the
+target that prints such a line and exits with 255 looks the same to the
+client. Exit 255 without such a line stays `ssh` (exit 12): ssh could not
+log in (the gateway gives no reason at the SSH listener), or the shared
+connection went away.
 
 ### Example
 

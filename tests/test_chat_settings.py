@@ -124,6 +124,41 @@ class TestChatSettings:
         assert _eventually(lambda: "ChatSettingsChanged1" in _log(wg))
         assert "channels.approvals" in _log(wg)
 
+    def test_kinds_are_switched_per_key(self, processes: ProcessManager):
+        wg = _start(processes, DISCORD_FILE, SLACK_FILE)
+        call = _caller(wg)
+
+        view = call("GET", "/slack/settings").json()
+        # Unset: on exactly when the channel is set
+        assert _setting(view, "posts.alerts") == {
+            "key": "posts.alerts",
+            "value": None,
+            "source": "file",
+        }
+        resp = call(
+            "PUT",
+            "/slack/settings",
+            json={
+                "values": {
+                    "channels.alerts": "C0ALERTS",
+                    "posts.vulnerabilities": False,
+                    "alert_events": ["AgentRequestRefused1"],
+                }
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        view = resp.json()
+        assert _setting(view, "channels.alerts")["value"] == "C0ALERTS"
+        assert _setting(view, "posts.vulnerabilities")["value"] is False
+        assert _setting(view, "posts.vulnerabilities")["source"] == "web"
+        assert _eventually(lambda: "posts.vulnerabilities" in _log(wg))
+
+        resp = call(
+            "PUT", "/discord/settings", json={"values": {"posts.alerts": False}}
+        )
+        assert resp.status_code == 200, resp.text
+        assert _setting(resp.json(), "posts.alerts")["value"] is False
+
     def test_tokens_are_write_only(self, processes: ProcessManager):
         wg = _start(processes, DISCORD_FILE, SLACK_FILE)
         call = _caller(wg)
@@ -172,6 +207,18 @@ class TestChatSettings:
             ("/slack/settings", {"values": {"enabled": True, "proxy": "socks5://127.0.0.1:1080"}}),
             ("/slack/settings", {"tokens": {"bot_token": "xoxb- spaces"}}),
             ("/slack/settings", {"reset": ["database_url"]}),
+            # A kind switched on needs its channel
+            ("/slack/settings", {"values": {"enabled": True, "posts.alerts": True}}),
+            (
+                "/discord/settings",
+                {"values": {"enabled": True, "posts.work_logs": True}},
+            ),
+            ("/slack/settings", {"values": {"channels.alerts": "#alerts"}}),
+            # Enabled without an approvals channel
+            (
+                "/discord/settings",
+                {"values": {"enabled": True, "channels.approvals": None}},
+            ),
             # Saved and reset in one go
             (
                 "/discord/settings",

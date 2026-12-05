@@ -36,7 +36,7 @@ use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::{
-    ChatLanguage, DiscordConfig, Secret, SecretRef, StoredSecret, WarpgateConfig,
+    ChatLanguage, ChatPosts, DiscordConfig, Secret, SecretRef, StoredSecret, WarpgateConfig,
 };
 use warpgate_core::Services;
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
@@ -52,7 +52,8 @@ pub(crate) fn at<'a>(value: &'a serde_json::Value, pointer: &str) -> &'a serde_j
 
 pub const TOKEN_ENV: &str = "WARPGATE_DISCORD_BOT_TOKEN";
 
-/// The configuration, checked and with defaults applied.
+/// The configuration, checked and with defaults applied. A kind's channel
+/// is `None` when the kind is switched off.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub approvals_channel: Option<String>,
@@ -60,8 +61,6 @@ pub(crate) struct Settings {
     pub periodic_checks_channel: Option<String>,
     pub vulnerabilities_channel: Option<String>,
     pub work_logs_channel: Option<String>,
-    pub chat_targets: HashSet<String>,
-    pub chat_max_duration_seconds: u32,
     pub alert_events: HashSet<String>,
     pub record_thread_comments: bool,
     /// Base of links into the admin interface, without a trailing slash.
@@ -74,10 +73,12 @@ pub(crate) struct Settings {
 pub(crate) enum SettingsError {
     #[error("discord.channels.{0} must be a numeric Discord channel ID")]
     Channel(&'static str),
+    #[error("discord.channels.approvals is required while the integration is enabled")]
+    NoApprovalsChannel,
+    #[error("discord.posts.{0} is switched on, so discord.channels.{0} is required")]
+    NoChannel(&'static str),
     #[error("discord.admin_url must be an https:// URL")]
     AdminUrl,
-    #[error("discord.chat_approval.max_duration must be between 1 second and 7 days")]
-    MaxDuration,
 }
 
 impl Settings {
@@ -90,6 +91,23 @@ impl Settings {
             Some(id) if is_snowflake(id.trim()) => Ok(Some(id.trim().to_string())),
             Some(_) => Err(SettingsError::Channel(name)),
         };
+        // A kind switched on needs its channel; one switched off has none here
+        let kind = |value: &Option<String>, switch: Option<bool>, name: &'static str| {
+            let id = channel(value, name)?;
+            match (ChatPosts::on(switch, value.as_ref()), id) {
+                (false, _) => Ok(None),
+                (true, Some(id)) => Ok(Some(id)),
+                // While switched off, the channel may still be missing
+                (true, None) if config.enabled => Err(SettingsError::NoChannel(name)),
+                (true, None) => Ok(None),
+            }
+        };
+        let approvals_channel = channel(&config.channels.approvals, "approvals")?;
+        if config.enabled && approvals_channel.is_none() {
+            return Err(SettingsError::NoApprovalsChannel);
+        }
+        let c = &config.channels;
+        let p = &config.posts;
         let admin_url = match (&config.admin_url, external_host) {
             (Some(url), _) => {
                 let parsed = Url::parse(url).map_err(|_| SettingsError::AdminUrl)?;
@@ -106,41 +124,25 @@ impl Settings {
             }
             (None, _) => None,
         };
-        let max = config.chat_approval.max_duration.as_secs();
-        if max == 0 || max > 7 * 24 * 60 * 60 {
-            return Err(SettingsError::MaxDuration);
-        }
         Ok(Self {
-            approvals_channel: channel(&config.channels.approvals, "approvals")?,
-            alerts_channel: channel(&config.channels.alerts, "alerts")?,
-            periodic_checks_channel: channel(&config.channels.periodic_checks, "periodic_checks")?,
-            vulnerabilities_channel: channel(&config.channels.vulnerabilities, "vulnerabilities")?,
-            work_logs_channel: channel(&config.channels.work_logs, "work_logs")?,
-            chat_targets: config.chat_approval.targets.iter().cloned().collect(),
-            chat_max_duration_seconds: u32::try_from(max)
-                .map_err(|_| SettingsError::MaxDuration)?,
+            approvals_channel,
+            alerts_channel: kind(&c.alerts, p.alerts, "alerts")?,
+            periodic_checks_channel: kind(
+                &c.periodic_checks,
+                p.periodic_checks,
+                "periodic_checks",
+            )?,
+            vulnerabilities_channel: kind(
+                &c.vulnerabilities,
+                p.vulnerabilities,
+                "vulnerabilities",
+            )?,
+            work_logs_channel: kind(&c.work_logs, p.work_logs, "work_logs")?,
             alert_events: config.alert_events.iter().cloned().collect(),
             record_thread_comments: config.record_thread_comments,
             admin_url,
             language: config.language,
         })
-    }
-
-    /// Nothing configured: no channels, no chat approval.
-    pub fn disabled() -> Self {
-        Self {
-            approvals_channel: None,
-            alerts_channel: None,
-            periodic_checks_channel: None,
-            vulnerabilities_channel: None,
-            work_logs_channel: None,
-            chat_targets: HashSet::new(),
-            chat_max_duration_seconds: 0,
-            alert_events: HashSet::new(),
-            record_thread_comments: false,
-            admin_url: None,
-            language: ChatLanguage::En,
-        }
     }
 
     pub fn intents(&self) -> u64 {
@@ -194,7 +196,8 @@ pub(crate) async fn effective(
 }
 
 /// Whether a `discord` section (as it would be in force) is usable: the
-/// same checks as at start, also while it is switched off.
+/// same checks as at start. While it is switched off the approvals channel
+/// may be missing, but every value that is there is checked.
 pub fn check(config: &DiscordConfig, external_host: Option<&str>) -> Result<(), String> {
     Settings::from_config(config, external_host)
         .map(|_| ())
@@ -560,6 +563,10 @@ pub(crate) async fn supervise(ctx: &Ctx) {
                 }
                 reported = None;
                 set_status(Status::Off);
+                // Switching it on later posts what happens from then on
+                if let Err(e) = notify::integration_off(&ctx.db).await {
+                    warn!(error = %e, "Could not move the Discord scan positions on");
+                }
             }
             Err(e) => {
                 if running.take().is_some() || reported.as_ref() != Some(&e) {

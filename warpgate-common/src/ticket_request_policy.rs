@@ -1,92 +1,91 @@
-//! Self-service ticket request decisions.
+//! Ticket request decisions. A ticket request asks for a role the requester
+//! does not hold, for a limited time. Approving it grants the role until the
+//! time is up; nothing is handed out and nothing has to be activated. The
+//! same rules apply to people and agents.
 //!
 //! Dependency-free so the Kani harness in `security/kani` can load this file
 //! as is. The database work around these decisions lives in
 //! `warpgate-core/src/ticket_requests.rs`.
 
-/// Lifetime in seconds of a ticket from a permanent request that a reviewer
-/// approved as temporary. Activation still applies the configured maxima.
-pub const PERMANENT_AS_TEMPORARY_SECONDS: i64 = 300;
-
-/// The shortest lifetime a requester may ask for
+/// The shortest grant a requester may ask for
 pub const MIN_REQUESTED_SECONDS: i64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestStatus {
-    Pending,
-    Approved,
-    Denied,
+pub enum RoleRequestRefusal {
+    /// Ticket requests are switched off (`ticket_self_service_enabled`)
+    Disabled,
+    /// No administrator made the role requestable (or it does not exist);
+    /// the two are not told apart
+    NotRequestable,
+    /// The role may be requested only by holders of another role, which
+    /// the requester does not hold
+    NotEligible,
+    /// The requester already holds the role; nobody needs a request inside
+    /// their roles
+    AlreadyHeld,
 }
 
-/// Whether a user may see a target among the requestable targets and request
-/// a ticket for it. Role holders always may. Everyone else only when the
-/// global setting shows all targets and the target is not limited to role
-/// holders. `ticket_requests_disabled` is checked separately.
-pub const fn may_request_ticket_for(
-    show_all_targets: bool,
-    role_holders_only: bool,
+/// Whether a request for a role may be filed. `holds_required_role` is true
+/// when the role names no role its requesters must hold
+pub const fn may_request_role(
+    self_service_enabled: bool,
+    requestable: bool,
+    holds_required_role: bool,
     holds_role: bool,
-) -> bool {
-    holds_role || (show_all_targets && !role_holders_only)
+) -> Result<(), RoleRequestRefusal> {
+    if !self_service_enabled {
+        return Err(RoleRequestRefusal::Disabled);
+    }
+    if !requestable {
+        return Err(RoleRequestRefusal::NotRequestable);
+    }
+    if !holds_required_role {
+        return Err(RoleRequestRefusal::NotEligible);
+    }
+    if holds_role {
+        return Err(RoleRequestRefusal::AlreadyHeld);
+    }
+    Ok(())
 }
 
-/// Whether a new request is approved at once instead of waiting for an
-/// administrator
-pub const fn auto_approves(
-    permanent: bool,
-    holds_role: bool,
-    auto_approve_existing_access: bool,
-    target_requires_approval: bool,
-) -> bool {
-    !permanent && holds_role && auto_approve_existing_access && !target_requires_approval
+/// Whether a pending request may still be approved: the same settings as
+/// when it was filed, read again at approval. Whether the requester has
+/// gained the role in the meantime does not matter (see [`granted_expiry`]).
+pub const fn may_approve_role(
+    self_service_enabled: bool,
+    requestable: bool,
+    holds_required_role: bool,
+) -> Result<(), RoleRequestRefusal> {
+    may_request_role(
+        self_service_enabled,
+        requestable,
+        holds_required_role,
+        false,
+    )
 }
 
-/// Whether this requester may request a ticket for the target: the rule
-/// above, and for an agent account additionally only within its own roles,
-/// whatever the visibility setting. Never wider for an agent than for a
-/// person.
-pub const fn may_request_target(
-    show_all_targets: bool,
-    role_holders_only: bool,
-    holds_role: bool,
-    requester_is_agent: bool,
-) -> bool {
-    may_request_ticket_for(show_all_targets, role_holders_only, holds_role)
-        && (!requester_is_agent || holds_role)
-}
-
-/// Whether this requester may ask for permanent access. Agents may not.
-pub const fn may_request_permanent(requester_is_agent: bool) -> bool {
-    !requester_is_agent
-}
-
-/// Whether this requester's new request is approved at once: the rule above,
-/// and for an agent additionally only with the operator's `agents.auto_approve`
-/// opt-in. Never wider for an agent than for a person.
-pub const fn auto_approves_request(
-    permanent: bool,
-    holds_role: bool,
-    auto_approve_existing_access: bool,
-    target_requires_approval: bool,
-    requester_is_agent: bool,
-    agents_auto_approve: bool,
-) -> bool {
-    auto_approves(
-        permanent,
-        holds_role,
-        auto_approve_existing_access,
-        target_requires_approval,
-    ) && (!requester_is_agent || agents_auto_approve)
+/// The longest grant for a role: the smaller of the role's own maximum and
+/// the global one, whichever are set
+pub const fn max_duration(role_max: Option<i64>, global_max: Option<i64>) -> Option<i64> {
+    match (role_max, global_max) {
+        (Some(role), Some(global)) => Some(if role < global { role } else { global }),
+        (Some(role), None) => Some(role),
+        (None, global) => global,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurationError {
     NotPositive,
     BelowMinimum,
-    AboveMaximum { max: i64 },
+    AboveMaximum {
+        max: i64,
+    },
+    /// No duration was asked for and none is configured: a grant always ends
+    Missing,
 }
 
-/// The lifetime given to a request that names none: the configured default,
+/// The duration given to a request that names none: the configured default,
 /// raised to the minimum and capped by `max`. `None` when no default is set.
 pub const fn default_duration(default: Option<i64>, max: Option<i64>) -> Option<i64> {
     match default {
@@ -105,21 +104,15 @@ pub const fn default_duration(default: Option<i64>, max: Option<i64>) -> Option<
     }
 }
 
-/// The lifetime stored with a new request, and minted at once when it is
-/// auto-approved. `max` is the target's maximum, or else the global one. A
-/// request that names no lifetime gets [`default_duration`], or the maximum
-/// when no default is set. A permanent request stores none; its requested
-/// lifetime is ignored
+/// The duration stored with a new request. A request that names none gets
+/// [`default_duration`], or the maximum when no default is set; with neither
+/// it is refused, since a grant from a request always ends
 pub const fn requested_duration(
     requested: Option<i64>,
-    permanent: bool,
     default: Option<i64>,
     max: Option<i64>,
-) -> Result<Option<i64>, DurationError> {
-    if permanent {
-        return Ok(None);
-    }
-    match requested {
+) -> Result<i64, DurationError> {
+    let duration = match requested {
         Some(duration) => {
             if duration <= 0 {
                 return Err(DurationError::NotPositive);
@@ -129,77 +122,70 @@ pub const fn requested_duration(
             }
             // No let chain: Kani compiles this file as Rust 2021
             match max {
-                Some(max) if duration > max => Err(DurationError::AboveMaximum { max }),
-                _ => Ok(Some(duration)),
+                Some(max) if duration > max => return Err(DurationError::AboveMaximum { max }),
+                _ => duration,
             }
         }
         None => match default_duration(default, max) {
-            Some(duration) => Ok(Some(duration)),
-            None => Ok(max),
+            Some(duration) => duration,
+            None => match max {
+                Some(max) => max,
+                None => return Err(DurationError::Missing),
+            },
         },
+    };
+    if duration < 1 {
+        // Only a maximum configured at zero or below gets here
+        return Err(DurationError::NotPositive);
     }
+    Ok(duration)
 }
 
-/// The lifetime stored with a request when a reviewer decides it.
-/// `approve_permanent` is the type the reviewer chose, `requested_permanent`
-/// the type the request had until then
-pub const fn resolved_duration(
-    approve_permanent: bool,
-    requested_permanent: bool,
-    requested: Option<i64>,
-) -> Option<i64> {
-    if approve_permanent {
-        None
-    } else if requested_permanent {
-        Some(PERMANENT_AS_TEMPORARY_SECONDS)
-    } else {
-        requested
-    }
+/// How long the grant lasts when the request is approved: the stored
+/// duration, capped again by the maximum in force at approval. `None` when
+/// nothing positive is left, which refuses the approval
+pub const fn grant_duration(stored: Option<i64>, max: Option<i64>) -> Option<i64> {
+    let duration = match (stored, max) {
+        (Some(duration), Some(max)) => {
+            if duration < max {
+                duration
+            } else {
+                max
+            }
+        }
+        (Some(duration), None) => duration,
+        (None, _) => return None,
+    };
+    if duration > 0 { Some(duration) } else { None }
 }
 
-/// The lifetime of the ticket minted on activation: the stored lifetime,
-/// capped again by the maximum in force at activation time
-pub const fn activation_duration(stored: Option<i64>, max: Option<i64>) -> Option<i64> {
-    match (stored, max) {
-        (Some(duration), Some(max)) => Some(if duration < max { duration } else { max }),
-        (Some(duration), None) => Some(duration),
-        (None, max) => max,
-    }
-}
-
+/// The requester's assignment of the role when a request is approved
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Activation {
-    Allowed,
-    /// Also the answer for someone else's request, so its existence is not
-    /// revealed
-    NotFound,
-    AlreadyActivated,
-    /// The requester may no longer request this target (a role was removed,
-    /// the target was limited to role holders, ...): an approval is not a
-    /// standing grant, and is used only while it could still be asked for.
-    NoLongerEligible,
+pub enum Assignment {
+    /// None, or one that is revoked or expired
+    Inactive,
+    /// Active with no expiry: granted by settings
+    Standing,
+    /// Active until this time (seconds)
+    Until(i64),
 }
 
-/// Whether the caller may turn a request into a ticket. `still_eligible` is
-/// [`may_request_target`] evaluated again at activation, from the target's
-/// current settings and the requester's current roles.
-pub const fn activation(
-    caller_is_requester: bool,
-    status: RequestStatus,
-    permanent: bool,
-    already_activated: bool,
-    still_eligible: bool,
-) -> Activation {
-    if !caller_is_requester || permanent || !matches!(status, RequestStatus::Approved) {
-        return Activation::NotFound;
+/// The expiry to write on the requester's assignment when a request is
+/// approved with a grant ending at `grant_ends`, or `None` to leave the
+/// assignment as it is. An approval never shortens a grant and never turns
+/// a time-limited one into a standing one
+pub const fn granted_expiry(existing: Assignment, grant_ends: i64) -> Option<i64> {
+    match existing {
+        Assignment::Inactive => Some(grant_ends),
+        Assignment::Standing => None,
+        Assignment::Until(until) => {
+            if until < grant_ends {
+                Some(grant_ends)
+            } else {
+                None
+            }
+        }
     }
-    if already_activated {
-        return Activation::AlreadyActivated;
-    }
-    if !still_eligible {
-        return Activation::NoLongerEligible;
-    }
-    Activation::Allowed
 }
 
 #[cfg(test)]
@@ -207,168 +193,88 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requestable_targets() {
-        assert!(may_request_ticket_for(false, false, true));
-        assert!(may_request_ticket_for(true, true, true));
-        assert!(may_request_ticket_for(true, false, false));
-        assert!(!may_request_ticket_for(true, true, false));
-        assert!(!may_request_ticket_for(false, false, false));
+    fn filing_a_request() {
+        assert_eq!(may_request_role(true, true, true, false), Ok(()));
+        assert_eq!(
+            may_request_role(false, true, true, false),
+            Err(RoleRequestRefusal::Disabled)
+        );
+        assert_eq!(
+            may_request_role(true, false, true, false),
+            Err(RoleRequestRefusal::NotRequestable)
+        );
+        assert_eq!(
+            may_request_role(true, true, false, false),
+            Err(RoleRequestRefusal::NotEligible)
+        );
+        assert_eq!(
+            may_request_role(true, true, true, true),
+            Err(RoleRequestRefusal::AlreadyHeld)
+        );
+        assert_eq!(may_approve_role(true, true, true), Ok(()));
+        assert!(may_approve_role(true, false, true).is_err());
     }
 
     #[test]
-    fn auto_approval() {
-        assert!(auto_approves(false, true, true, false));
-        assert!(!auto_approves(true, true, true, false));
-        assert!(!auto_approves(false, false, true, false));
-        assert!(!auto_approves(false, true, false, false));
-        assert!(!auto_approves(false, true, true, true));
-    }
-
-    #[test]
-    fn agents_are_never_wider_than_people() {
-        for bits in 0u8..64 {
-            let bit = |n: u8| bits & (1 << n) != 0;
-            let (permanent, holds_role, enabled, requires, show_all, holders_only) =
-                (bit(0), bit(1), bit(2), bit(3), bit(4), bit(5));
-            for opt_in in [false, true] {
-                let as_agent =
-                    auto_approves_request(permanent, holds_role, enabled, requires, true, opt_in);
-                let as_person =
-                    auto_approves_request(permanent, holds_role, enabled, requires, false, opt_in);
-                assert_eq!(
-                    as_person,
-                    auto_approves(permanent, holds_role, enabled, requires)
-                );
-                assert!(!as_agent || as_person);
-                assert!(opt_in || !as_agent);
-            }
-            let agent = may_request_target(show_all, holders_only, holds_role, true);
-            let person = may_request_target(show_all, holders_only, holds_role, false);
-            assert_eq!(
-                person,
-                may_request_ticket_for(show_all, holders_only, holds_role)
-            );
-            assert_eq!(agent, holds_role);
-        }
-        assert!(may_request_permanent(false));
-        assert!(!may_request_permanent(true));
+    fn maximum() {
+        assert_eq!(max_duration(None, None), None);
+        assert_eq!(max_duration(Some(600), None), Some(600));
+        assert_eq!(max_duration(None, Some(600)), Some(600));
+        assert_eq!(max_duration(Some(600), Some(300)), Some(300));
+        assert_eq!(max_duration(Some(300), Some(600)), Some(300));
     }
 
     #[test]
     fn requested_durations() {
+        assert_eq!(requested_duration(Some(600), None, None), Ok(600));
+        assert_eq!(requested_duration(Some(600), None, Some(600)), Ok(600));
         assert_eq!(
-            requested_duration(Some(300), false, None, Some(600)),
-            Ok(Some(300))
+            requested_duration(Some(601), None, Some(600)),
+            Err(DurationError::AboveMaximum { max: 600 })
         );
         assert_eq!(
-            requested_duration(None, false, None, Some(600)),
-            Ok(Some(600))
-        );
-        assert_eq!(requested_duration(None, false, None, None), Ok(None));
-        assert_eq!(
-            requested_duration(Some(9000), true, None, Some(600)),
-            Ok(None)
-        );
-        assert_eq!(
-            requested_duration(Some(0), false, None, None),
-            Err(DurationError::NotPositive)
-        );
-        assert_eq!(
-            requested_duration(Some(59), false, None, None),
+            requested_duration(Some(59), None, None),
             Err(DurationError::BelowMinimum)
         );
         assert_eq!(
-            requested_duration(Some(601), false, None, Some(600)),
-            Err(DurationError::AboveMaximum { max: 600 })
+            requested_duration(Some(0), None, None),
+            Err(DurationError::NotPositive)
+        );
+        assert_eq!(requested_duration(None, Some(900), Some(600)), Ok(600));
+        assert_eq!(requested_duration(None, Some(10), None), Ok(60));
+        assert_eq!(requested_duration(None, None, Some(3600)), Ok(3600));
+        assert_eq!(
+            requested_duration(None, None, None),
+            Err(DurationError::Missing)
+        );
+        assert_eq!(
+            requested_duration(None, None, Some(0)),
+            Err(DurationError::NotPositive)
         );
     }
 
     #[test]
     fn default_durations() {
         assert_eq!(default_duration(None, Some(600)), None);
-        assert_eq!(default_duration(Some(300), None), Some(300));
-        assert_eq!(default_duration(Some(300), Some(600)), Some(300));
+        assert_eq!(default_duration(Some(30), None), Some(60));
         assert_eq!(default_duration(Some(900), Some(600)), Some(600));
-        assert_eq!(default_duration(Some(10), None), Some(60));
-        // A maximum below the minimum still caps
-        assert_eq!(default_duration(Some(10), Some(30)), Some(30));
-
-        // Applied only when the request names no lifetime
-        assert_eq!(
-            requested_duration(None, false, Some(300), Some(600)),
-            Ok(Some(300))
-        );
-        assert_eq!(
-            requested_duration(None, false, Some(28800), Some(3600)),
-            Ok(Some(3600))
-        );
-        assert_eq!(
-            requested_duration(None, false, Some(300), None),
-            Ok(Some(300))
-        );
-        assert_eq!(
-            requested_duration(Some(120), false, Some(300), Some(600)),
-            Ok(Some(120))
-        );
-        assert_eq!(
-            requested_duration(Some(601), false, Some(300), Some(600)),
-            Err(DurationError::AboveMaximum { max: 600 })
-        );
-        assert_eq!(requested_duration(None, true, Some(300), None), Ok(None));
     }
 
     #[test]
-    fn resolved_and_activated_durations() {
-        assert_eq!(resolved_duration(true, false, Some(600)), None);
-        assert_eq!(resolved_duration(false, true, None), Some(300));
-        assert_eq!(resolved_duration(false, false, Some(600)), Some(600));
-        assert_eq!(activation_duration(Some(600), Some(300)), Some(300));
-        assert_eq!(activation_duration(Some(200), Some(300)), Some(200));
-        assert_eq!(activation_duration(Some(200), None), Some(200));
-        assert_eq!(activation_duration(None, Some(300)), Some(300));
-        assert_eq!(activation_duration(None, None), None);
+    fn grant_durations() {
+        assert_eq!(grant_duration(Some(600), None), Some(600));
+        assert_eq!(grant_duration(Some(600), Some(300)), Some(300));
+        assert_eq!(grant_duration(Some(300), Some(600)), Some(300));
+        assert_eq!(grant_duration(None, Some(600)), None);
+        assert_eq!(grant_duration(Some(600), Some(0)), None);
     }
 
     #[test]
-    fn activations() {
-        use RequestStatus::*;
-        assert_eq!(
-            activation(true, Approved, false, false, true),
-            Activation::Allowed
-        );
-        assert_eq!(
-            activation(true, Approved, false, true, true),
-            Activation::AlreadyActivated
-        );
-        assert_eq!(
-            activation(false, Approved, false, false, true),
-            Activation::NotFound
-        );
-        assert_eq!(
-            activation(true, Approved, true, false, true),
-            Activation::NotFound
-        );
-        assert_eq!(
-            activation(true, Pending, false, false, true),
-            Activation::NotFound
-        );
-        assert_eq!(
-            activation(true, Denied, false, false, true),
-            Activation::NotFound
-        );
-        assert_eq!(
-            activation(true, Approved, false, false, false),
-            Activation::NoLongerEligible
-        );
-        // Not revealed for someone else's request
-        assert_eq!(
-            activation(false, Approved, false, false, false),
-            Activation::NotFound
-        );
-        // Someone else's activated request is still not found
-        assert_eq!(
-            activation(false, Approved, false, true, true),
-            Activation::NotFound
-        );
+    fn granted_expiries() {
+        assert_eq!(granted_expiry(Assignment::Inactive, 100), Some(100));
+        assert_eq!(granted_expiry(Assignment::Standing, 100), None);
+        assert_eq!(granted_expiry(Assignment::Until(50), 100), Some(100));
+        assert_eq!(granted_expiry(Assignment::Until(100), 100), None);
+        assert_eq!(granted_expiry(Assignment::Until(150), 100), None);
     }
 }

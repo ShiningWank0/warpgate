@@ -15,7 +15,6 @@ use warpgate_common::agent_policy::{
     MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_BODY_JSON_BYTES, MAX_REPORT_TITLE_CHARS,
     ReportRejection,
 };
-use warpgate_common::ticket_request_policy::{auto_approves_request, may_request_target};
 use warpgate_common::{UserId, WarpgateError};
 use warpgate_common_http::{AuthenticatedRequestContext, RequestAuthorization};
 use warpgate_core::ConfigProvider;
@@ -23,11 +22,11 @@ use warpgate_core::agent_reports::{
     NewAgentReport, ReportingAgent, SubmitReportError, submit_report,
 };
 use warpgate_core::ticket_requests::{
-    ActivateTicketRequestError, CreateTicketRequestError, CreateTicketRequestParams,
-    activate_ticket_request, create_ticket_request,
+    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, create_ticket_request,
+    grant_ends_at, request_subject, requestable_roles,
 };
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{AgentCredential, AgentReport, Target, Ticket, TicketRequest};
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
+use warpgate_db_entities::{AgentCredential, AgentReport, Target, TicketRequest};
 
 const LIST_LIMIT: u64 = 100;
 
@@ -100,10 +99,15 @@ struct AgentIdentity {
 struct AgentTarget {
     name: String,
     kind: Target::TargetKind,
-    /// Longest duration a request for this target may ask for, if limited.
+}
+
+/// A role this agent may request.
+#[derive(Object)]
+struct AgentRequestableRole {
+    name: String,
+    description: String,
+    /// Longest grant a request may ask for, if limited.
     max_duration_seconds: Option<i64>,
-    /// Whether a human has to approve requests for this target.
-    requires_approval: bool,
 }
 
 #[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,43 +115,58 @@ struct AgentTarget {
 enum AgentRequestStatus {
     /// Waiting for a human.
     Pending,
-    /// Approved; activate it to receive the ticket.
+    /// Approved: the role is granted until `grant_expires_at`.
     Approved,
-    /// Approved and activated; the ticket was handed out.
+    /// A request for a target, approved and activated before requests asked
+    /// for a role.
     Activated,
     Denied,
+}
+
+/// Where a human denied a request.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
+#[oai(rename_all = "lowercase")]
+enum AgentDeniedVia {
+    /// The Warpgate admin interface or admin API.
+    Admin,
+    /// A button in Slack.
+    Slack,
+    /// A button in Discord.
+    Discord,
 }
 
 #[derive(Object)]
 struct AgentTicketRequest {
     id: Uuid,
-    target: String,
+    /// The role asked for.
+    role: Option<String>,
+    /// Set instead of `role` on requests for a target, filed before requests
+    /// asked for a role.
+    target: Option<String>,
     status: AgentRequestStatus,
     duration_seconds: Option<i64>,
     reason: String,
     created: OffsetDateTime,
     resolved_at: Option<OffsetDateTime>,
     deny_reason: Option<String>,
+    // Set when a human denied the request: where they did it. Unset for
+    // other statuses and for requests denied before this was recorded. A
+    // plain comment: a doc comment would wrap the enum in `allOf`
+    denied_via: Option<AgentDeniedVia>,
+    /// When the grant from an approved request ends. The role works with
+    /// the agent's own credentials until then.
+    grant_expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Object)]
 struct CreateAgentTicketRequest {
-    /// Target name.
-    target: String,
-    /// Requested ticket lifetime, capped by the target's and the global maximum.
-    duration_seconds: i64,
+    /// Name of a requestable role (see `/agent/requestable-roles`).
+    role: String,
+    /// How long the role is wanted, capped by the role's and the global
+    /// maximum. The configured default, or else the maximum, when unset.
+    duration_seconds: Option<i64>,
     /// Why access is needed; shown to the approver.
     reason: String,
-}
-
-#[derive(Object)]
-struct AgentTicket {
-    request: AgentTicketRequest,
-    target_kind: Target::TargetKind,
-    /// The ticket secret. Shown once; keep it out of logs and process arguments.
-    secret: String,
-    expires_at: Option<OffsetDateTime>,
-    uses_left: Option<i16>,
 }
 
 #[derive(ApiResponse)]
@@ -162,6 +181,12 @@ enum WhoAmIResponse {
 enum TargetsResponse {
     #[oai(status = 200)]
     Ok(Json<Vec<AgentTarget>>),
+}
+
+#[derive(ApiResponse)]
+enum RequestableRolesResponse {
+    #[oai(status = 200)]
+    Ok(Json<Vec<AgentRequestableRole>>),
     #[oai(status = 403)]
     Forbidden(Json<String>),
 }
@@ -178,8 +203,12 @@ enum CreateResponse {
     Created(Json<AgentTicketRequest>),
     #[oai(status = 400)]
     BadRequest(Json<String>),
+    /// No such requestable role for this agent.
     #[oai(status = 404)]
-    TargetNotFound(Json<String>),
+    RoleNotFound(Json<String>),
+    /// The agent already holds the role.
+    #[oai(status = 409)]
+    AlreadyHeld(Json<String>),
 }
 
 #[derive(ApiResponse)]
@@ -188,22 +217,6 @@ enum GetResponse {
     Ok(Json<AgentTicketRequest>),
     #[oai(status = 404)]
     NotFound(Json<String>),
-}
-
-#[derive(ApiResponse)]
-enum ActivateResponse {
-    #[oai(status = 200)]
-    Ok(Json<AgentTicket>),
-    #[oai(status = 404)]
-    NotFound(Json<String>),
-    #[oai(status = 409)]
-    AlreadyActivated(Json<String>),
-    #[oai(status = 410)]
-    TargetGone(Json<String>),
-    /// The requester may no longer request the target (a role was removed
-    /// after approval, ...); the approval cannot be used.
-    #[oai(status = 403)]
-    NoLongerEligible(Json<String>),
 }
 
 #[derive(Object)]
@@ -311,28 +324,28 @@ const fn status_of(request: &TicketRequest::Model) -> AgentRequestStatus {
     }
 }
 
-fn view(request: TicketRequest::Model, target: String) -> AgentTicketRequest {
+fn view(request: TicketRequest::Model, subject: &RequestSubject) -> AgentTicketRequest {
+    let (role, target) = match (request.role_id, subject) {
+        (Some(_), subject) => (Some(subject.name().to_string()), None),
+        (None, subject) => (None, Some(subject.name().to_string())),
+    };
     AgentTicketRequest {
         id: request.id,
+        role,
         target,
         status: status_of(&request),
         duration_seconds: request.requested_duration_seconds,
+        grant_expires_at: grant_ends_at(&request),
         reason: request.description,
         created: request.created,
         resolved_at: request.resolved_at,
         deny_reason: request.deny_reason,
+        denied_via: request.denied_via.map(|via| match via {
+            TicketRequestDeniedVia::Admin => AgentDeniedVia::Admin,
+            TicketRequestDeniedVia::Slack => AgentDeniedVia::Slack,
+            TicketRequestDeniedVia::Discord => AgentDeniedVia::Discord,
+        }),
     }
-}
-
-async fn target_name(
-    db: &sea_orm::DatabaseConnection,
-    request: &TicketRequest::Model,
-) -> Result<String, WarpgateError> {
-    Ok(Target::Entity::find_by_id(request.target_id)
-        .one(db)
-        .await?
-        .map(|t| t.name)
-        .unwrap_or_default())
 }
 
 #[OpenApi]
@@ -366,8 +379,8 @@ impl Api {
         })))
     }
 
-    /// Targets this agent may request: those its roles grant, except targets
-    /// closed to ticket requests.
+    /// Targets this agent's roles grant now, including roles granted for a
+    /// limited time by an approved request.
     #[oai(
         path = "/agent/targets",
         method = "get",
@@ -375,46 +388,49 @@ impl Api {
     )]
     async fn targets(&self, agent: AgentAuth) -> Result<TargetsResponse, WarpgateError> {
         let services = agent.ctx.services();
-        let policy = agent.ctx.parameters().await?;
-        if !policy.ticket_self_service_enabled {
-            return Ok(TargetsResponse::Forbidden(Json(
-                "Self-service tickets are not enabled on this gateway".into(),
-            )));
-        }
-        let agents_auto_approve = services.config.lock().await.store.agents.auto_approve;
         let authorized = services
             .config_provider
             .authorized_target_ids(agent.user_id)
             .await?;
         let mut targets = services.config_provider.list_targets().await?;
-        // The same rule the request itself is checked with
-        targets.retain(|t| {
-            !t.ticket_requests_disabled
-                && may_request_target(
-                    policy.ticket_request_show_all_targets,
-                    t.ticket_requests_role_holders_only,
-                    authorized.contains(&t.id),
-                    true,
-                )
-        });
+        targets.retain(|t| authorized.contains(&t.id));
         targets.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(TargetsResponse::Ok(Json(
             targets
                 .into_iter()
                 .map(|t| AgentTarget {
-                    requires_approval: !auto_approves_request(
-                        false,
-                        true,
-                        policy.ticket_auto_approve_existing_access,
-                        t.ticket_require_approval,
-                        true,
-                        agents_auto_approve,
-                    ),
-                    max_duration_seconds: t
-                        .ticket_max_duration_seconds
-                        .or(policy.ticket_max_duration_seconds),
                     kind: (&t.options).into(),
                     name: t.name,
+                })
+                .collect(),
+        )))
+    }
+
+    /// Roles this agent may request: those an administrator made
+    /// requestable, whose requirement it meets and that it does not hold.
+    #[oai(
+        path = "/agent/requestable-roles",
+        method = "get",
+        operation_id = "agent_list_requestable_roles"
+    )]
+    async fn requestable_roles(
+        &self,
+        agent: AgentAuth,
+    ) -> Result<RequestableRolesResponse, WarpgateError> {
+        let policy = agent.ctx.parameters().await?;
+        if !policy.ticket_self_service_enabled {
+            return Ok(RequestableRolesResponse::Forbidden(Json(
+                "Ticket requests are not enabled on this gateway".into(),
+            )));
+        }
+        let roles = requestable_roles(&agent.ctx.services().db, agent.user_id).await?;
+        Ok(RequestableRolesResponse::Ok(Json(
+            roles
+                .into_iter()
+                .map(|r| AgentRequestableRole {
+                    name: r.role.name,
+                    description: r.role.description,
+                    max_duration_seconds: r.max_duration_seconds,
                 })
                 .collect(),
         )))
@@ -436,13 +452,14 @@ impl Api {
             .await?;
         let mut views = Vec::with_capacity(requests.len());
         for request in requests {
-            let name = target_name(db, &request).await?;
-            views.push(view(request, name));
+            let subject = request_subject(db, &request).await?;
+            views.push(view(request, &subject));
         }
         Ok(ListResponse::Ok(Json(views)))
     }
 
-    /// Ask for a time-boxed ticket to one target.
+    /// Ask for a role for a limited time. Once a human approves, the role
+    /// works with this agent's own credentials until the grant ends.
     #[oai(
         path = "/agent/ticket-requests",
         method = "post",
@@ -453,11 +470,9 @@ impl Api {
         agent: AgentAuth,
         body: Json<CreateAgentTicketRequest>,
     ) -> Result<CreateResponse, WarpgateError> {
-        let target = body.target.trim().to_string();
-        if target.is_empty() {
-            return Ok(CreateResponse::BadRequest(Json(
-                "target is required".into(),
-            )));
+        let role = body.role.trim().to_string();
+        if role.is_empty() {
+            return Ok(CreateResponse::BadRequest(Json("role is required".into())));
         }
         let reason = body.reason.trim().to_string();
         if reason.is_empty() {
@@ -471,31 +486,28 @@ impl Api {
             ))));
         }
         let services = agent.ctx.services();
-        let agents_auto_approve = services.config.lock().await.store.agents.auto_approve;
         match create_ticket_request(
             &services.db,
-            &services.config_provider,
             CreateTicketRequestParams {
                 user_id: agent.user_id,
                 username: agent.username.clone(),
-                target_name: target.clone(),
-                duration_seconds: Some(body.duration_seconds),
-                permanent: false,
+                role_name: role.clone(),
+                duration_seconds: body.duration_seconds,
                 description: reason,
-                agents_auto_approve,
             },
         )
         .await
         {
             Ok(result) => Ok(CreateResponse::Created(Json(view(
                 result.request,
-                result.target.name,
+                &RequestSubject::Role(result.role),
             )))),
-            Err(CreateTicketRequestError::TargetNotFound) => {
-                Ok(CreateResponse::TargetNotFound(Json(format!(
-                    "target {target:?} not found or not granted to this agent"
-                ))))
-            }
+            Err(CreateTicketRequestError::RoleNotFound) => Ok(CreateResponse::RoleNotFound(Json(
+                format!("role {role:?} not found or not requestable by this agent"),
+            ))),
+            Err(CreateTicketRequestError::AlreadyHeld) => Ok(CreateResponse::AlreadyHeld(Json(
+                format!("this agent already holds role {role:?}; no request is needed"),
+            ))),
             Err(CreateTicketRequestError::InvalidInput(msg)) => {
                 Ok(CreateResponse::BadRequest(Json(msg)))
             }
@@ -518,58 +530,8 @@ impl Api {
         else {
             return Ok(GetResponse::NotFound(Json("no such request".into())));
         };
-        let name = target_name(db, &request).await?;
-        Ok(GetResponse::Ok(Json(view(request, name))))
-    }
-
-    /// Turn an approved request into a ticket. The ticket secret is returned
-    /// once and the ticket's lifetime starts now.
-    #[oai(
-        path = "/agent/ticket-requests/:id/activate",
-        method = "post",
-        operation_id = "agent_activate_ticket_request"
-    )]
-    async fn activate(
-        &self,
-        agent: AgentAuth,
-        id: Path<Uuid>,
-    ) -> Result<ActivateResponse, WarpgateError> {
-        let db = &agent.ctx.services().db;
-        match activate_ticket_request(db, id.0, agent.user_id).await {
-            Ok(activated) => {
-                let ticket = match activated.request.ticket_id {
-                    Some(ticket_id) => Ticket::Entity::find_by_id(ticket_id).one(db).await?,
-                    None => None,
-                };
-                Ok(ActivateResponse::Ok(Json(AgentTicket {
-                    target_kind: (&warpgate_common::Target::try_from(activated.target.clone())?
-                        .options)
-                        .into(),
-                    request: view(activated.request, activated.target.name),
-                    secret: activated.secret.expose_secret().clone(),
-                    expires_at: ticket.as_ref().and_then(|t| t.expiry),
-                    uses_left: ticket.and_then(|t| t.uses_left),
-                })))
-            }
-            Err(ActivateTicketRequestError::NotFound) => Ok(ActivateResponse::NotFound(Json(
-                "no approved request with this id; check its status".into(),
-            ))),
-            Err(ActivateTicketRequestError::AlreadyActivated) => {
-                Ok(ActivateResponse::AlreadyActivated(Json(
-                    "this request was already activated; file a new request".into(),
-                )))
-            }
-            Err(ActivateTicketRequestError::TargetGone) => Ok(ActivateResponse::TargetGone(Json(
-                "the target no longer exists".into(),
-            ))),
-            Err(ActivateTicketRequestError::NoLongerEligible) => {
-                Ok(ActivateResponse::NoLongerEligible(Json(
-                    "this agent no longer holds a role for the target; the approval cannot be used"
-                        .into(),
-                )))
-            }
-            Err(ActivateTicketRequestError::Internal(e)) => Err(e),
-        }
+        let subject = request_subject(db, &request).await?;
+        Ok(GetResponse::Ok(Json(view(request, &subject))))
     }
 
     /// File a report: a periodic check, a vulnerability investigation or a

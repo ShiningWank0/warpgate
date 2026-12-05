@@ -11,7 +11,6 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::error::{AgentError, ErrorKind, Result};
-use crate::secret::Secret;
 
 const TOKEN_HEADER: &str = "x-warpgate-token";
 const MAX_MESSAGE_CHARS: usize = 500;
@@ -33,34 +32,45 @@ pub struct Identity {
     pub server_time: String,
 }
 
+/// A target this agent's roles give it now.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Target {
     pub name: String,
     pub kind: String,
+}
+
+/// A role this agent may request.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RequestableRole {
+    pub name: String,
+    pub description: String,
     pub max_duration_seconds: Option<i64>,
-    pub requires_approval: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct TicketRequest {
     pub id: String,
-    pub target: String,
-    /// pending | approved | activated | denied
+    /// The role asked for
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Instead of `role` on requests for a target from before requests
+    /// asked for a role
+    #[serde(default)]
+    pub target: Option<String>,
+    /// pending | approved | denied (and activated, for old target requests)
     pub status: String,
     pub duration_seconds: Option<i64>,
     pub reason: String,
     pub created: String,
     pub resolved_at: Option<String>,
     pub deny_reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Ticket {
-    pub request: TicketRequest,
-    pub target_kind: String,
-    pub secret: Secret,
-    pub expires_at: Option<String>,
-    pub uses_left: Option<i16>,
+    /// admin | slack | discord, when a human denied it (absent from older
+    /// gateways)
+    #[serde(default)]
+    pub denied_via: Option<String>,
+    /// When the role from an approved request ends
+    #[serde(default)]
+    pub grant_expires_at: Option<String>,
 }
 
 /// A filed report. The body is never read back or printed.
@@ -101,7 +111,7 @@ pub fn error_for_status(status: StatusCode, message: String) -> AgentError {
         .hint("ask an administrator for a new credential, or check where you connect from"),
         403 => AgentError::new(ErrorKind::NotAllowed, message),
         404 => AgentError::new(ErrorKind::NotAllowed, message)
-            .hint("run `warpgate-agent targets` to see what this agent may request"),
+            .hint("run `warpgate-agent targets` and `warpgate-agent roles` to see what this agent may use and request"),
         409 | 410 => AgentError::new(ErrorKind::Expired, message)
             .hint("file a new request with `warpgate-agent request`"),
         400 | 422 => AgentError::new(ErrorKind::Rejected, message),
@@ -225,22 +235,36 @@ impl Client {
         self.call(Method::GET, "ticket-requests", None).await
     }
 
+    pub async fn requestable_roles(&self) -> Result<Vec<RequestableRole>> {
+        self.call(Method::GET, "requestable-roles", None).await
+    }
+
     pub async fn create_request(
         &self,
-        target: &str,
-        duration: Duration,
+        role: &str,
+        duration: Option<Duration>,
         reason: &str,
     ) -> Result<TicketRequest> {
         self.call(
             Method::POST,
             "ticket-requests",
             Some(json!({
-                "target": target,
-                "duration_seconds": duration.as_secs(),
+                "role": role,
+                "duration_seconds": duration.map(|d| d.as_secs()),
                 "reason": reason,
             })),
         )
         .await
+        .map_err(|e| match e.kind {
+            // 409 here: the agent already holds the role
+            ErrorKind::Expired => AgentError::new(ErrorKind::Rejected, e.message)
+                .reason("already_held")
+                .hint("no request is needed: run `warpgate-agent targets`"),
+            // 404 here: no such role, or not one this agent may request
+            ErrorKind::NotAllowed => AgentError::new(ErrorKind::NotAllowed, e.message)
+                .hint("run `warpgate-agent roles` to see what this agent may request"),
+            _ => e,
+        })
     }
 
     pub async fn request(&self, id: &str) -> Result<TicketRequest> {
@@ -284,17 +308,6 @@ impl Client {
 
     pub async fn reports(&self) -> Result<Vec<Report>> {
         self.call(Method::GET, "reports", None).await
-    }
-
-    pub async fn activate(&self, id: &str) -> Result<Ticket> {
-        check_request_id(id)?;
-        self.call(
-            Method::POST,
-            &format!("ticket-requests/{id}/activate"),
-            None,
-        )
-        .await
-        .map_err(|e| e.request(id))
     }
 }
 
@@ -371,20 +384,5 @@ mod tests {
         ] {
             assert!(check_request_id(bad).is_err());
         }
-    }
-
-    #[test]
-    fn ticket_secret_is_redacted() {
-        let ticket: Ticket = serde_json::from_value(json!({
-            "request": {"id": "i", "target": "t", "status": "activated",
-                        "duration_seconds": 60, "reason": "r", "created": "c",
-                        "resolved_at": null, "deny_reason": null},
-            "target_kind": "Ssh",
-            "secret": "deadbeef",
-            "expires_at": null,
-            "uses_left": 1
-        }))
-        .unwrap();
-        assert!(!format!("{ticket:?}").contains("deadbeef"));
     }
 }

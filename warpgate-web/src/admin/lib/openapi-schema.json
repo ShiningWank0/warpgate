@@ -1052,16 +1052,6 @@
             "required": true,
             "deprecated": false,
             "explode": true
-          },
-          {
-            "name": "permanent",
-            "schema": {
-              "type": "boolean"
-            },
-            "in": "query",
-            "required": false,
-            "deprecated": false,
-            "explode": true
           }
         ],
         "responses": {
@@ -12256,11 +12246,12 @@
       "TicketRequest": {
         "type": "object",
         "title": "TicketRequest",
-        "description": "ticket request with resolved username and target name",
+        "description": "ticket request with resolved username and role (or target) name",
         "required": [
           "id",
           "user_id",
-          "target_id",
+          "any_command",
+          "secrets_unmasked",
           "permanent",
           "description",
           "status",
@@ -12279,13 +12270,36 @@
             "type": "string",
             "description": "Empty if the user has been deleted"
           },
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The role asked for"
+          },
+          "role_name": {
+            "type": "string",
+            "description": "Empty if the role has been deleted"
+          },
           "target_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Set instead of the role on requests for a target, filed before\nrequests asked for a role"
           },
           "target_name": {
             "type": "string",
             "description": "Empty if the target has been deleted"
+          },
+          "any_command": {
+            "type": "boolean",
+            "description": "The role allows any command: a heavy request"
+          },
+          "secrets_unmasked": {
+            "type": "boolean",
+            "description": "The role shows secrets unmasked: a heavy request"
+          },
+          "grant_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the grant from an approved request ends"
           },
           "requested_duration_seconds": {
             "type": "integer",

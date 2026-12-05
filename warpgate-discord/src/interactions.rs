@@ -15,12 +15,12 @@ use warpgate_common::chat_approval_policy::{
     ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
 };
 use warpgate_common::chat_text::fill;
-use warpgate_common::{AdminPermission, ChatLanguage};
+use warpgate_common::{AdminPermission, ChatLanguage, WarpgateError};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{DiscordUserLink, Target, TicketRequest};
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
+use warpgate_db_entities::{DiscordUserLink, TicketRequest};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
@@ -57,11 +57,8 @@ pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid)> {
 const fn refusal_code(refusal: ChatRefusal) -> &'static str {
     match refusal {
         ChatRefusal::Disabled => "disabled",
-        ChatRefusal::TargetNotListed => "target_not_listed",
         ChatRefusal::Permanent => "permanent",
-        ChatRefusal::RoleHoldersOnly => "role_holders_only",
         ChatRefusal::NoDuration => "no_duration",
-        ChatRefusal::TooLong => "too_long",
         ChatRefusal::NotPending => "not_pending",
         ChatRefusal::UnlinkedDecider => "unlinked",
         ChatRefusal::NoPermission => "no_permission",
@@ -71,32 +68,16 @@ const fn refusal_code(refusal: ChatRefusal) -> &'static str {
 
 /// The request side of the chat policy for a stored request, under the
 /// settings in force now (`None`: integration off or invalid, so disabled).
-pub async fn chat_request(
-    bot: &Bot,
-    settings: Option<&Settings>,
-    request: &TicketRequest::Model,
-) -> Result<ChatRequest, sea_orm::DbErr> {
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
-    let empty = Settings::disabled();
-    let s = settings.unwrap_or(&empty);
-    Ok(ChatRequest {
-        chat_approval_enabled: settings.is_some() && !s.chat_targets.is_empty(),
-        target_listed: target
-            .as_ref()
-            .is_some_and(|t| s.chat_targets.contains(&t.name)),
+pub fn chat_request(settings: Option<&Settings>, request: &TicketRequest::Model) -> ChatRequest {
+    ChatRequest {
+        chat_approval_enabled: settings.is_some_and(|s| s.approvals_channel.is_some()),
         permanent: request.permanent,
-        // A missing target counts as limited, which refuses
-        role_holders_only: target
-            .as_ref()
-            .is_none_or(|t| t.ticket_requests_role_holders_only),
-        duration_seconds: request
-            .requested_duration_seconds
-            .and_then(duration_for_policy),
-        max_duration_seconds: s.chat_max_duration_seconds,
-        pending: request.status == TicketRequestStatus::Pending,
-    })
+        duration_seconds: match request.requested_duration_seconds {
+            Some(seconds) => duration_for_policy(seconds),
+            None => None,
+        },
+        pending: matches!(request.status, TicketRequestStatus::Pending),
+    }
 }
 
 fn clicker_id(data: &Value) -> Option<String> {
@@ -225,8 +206,7 @@ async fn decide(
     };
     let user_id = link.as_ref().map(|l| l.user_id);
     // The configuration in force at the moment of the press, not at start
-    if let Err(refusal) = check_chat_decision(chat_request(bot, settings, &request).await?, decider)
-    {
+    if let Err(refusal) = check_chat_decision(chat_request(settings, &request), decider) {
         return refuse(refusal, user_id);
     }
     let Some(user_id) = user_id else {
@@ -234,15 +214,32 @@ async fn decide(
     };
 
     let decided = match action {
-        Action::Approve => {
-            approve_ticket_request(&bot.db, request_id, Some(user_id), Some(false)).await?
-        }
+        Action::Approve => match approve_ticket_request(&bot.db, request_id, Some(user_id)).await {
+            Ok(decided) => decided,
+            Err(WarpgateError::InvalidRequest(_)) => {
+                // The role is no longer requestable, the requester no longer
+                // qualifies, or the request is for a target
+                AuditEvent::ChatTicketDecisionRefused {
+                    request_id,
+                    discord_user_id: discord_user_id.clone(),
+                    user_id: Some(user_id),
+                    reason: "cannot_approve".into(),
+                }
+                .emit();
+                return Ok(fill(
+                    Msg::NotDone.text(l),
+                    &[("reason", Msg::RefusedCannotApprove.text(l))],
+                ));
+            }
+            Err(e) => return Err(e),
+        },
         Action::Deny => {
             deny_ticket_request(
                 &bot.db,
                 request_id,
                 Some(user_id),
                 Some("Denied from Discord".into()),
+                TicketRequestDeniedVia::Discord,
             )
             .await?
         }

@@ -383,12 +383,20 @@ pub enum AuditEvent {
     /// A valid agent credential called an endpoint outside the agent allow-list
     /// An approved request was not activated because its requester could no
     /// longer request the target (a role removed after approval, ...).
-    TicketActivationRefused {
+    /// An approved ticket request granted its role for a limited time
+    TicketRoleGranted {
         request_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
-        requester_is_agent: bool,
+        role_id: RoleId,
+        role_name: String,
+        /// When the grant ends
+        expires_at: OffsetDateTime,
+        /// False when the requester already held the role for at least as
+        /// long, which the approval left as it was
+        assignment_changed: bool,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
     },
     /// A way in through an entry point the user's credential policy disables
     EntryPointRefused {
@@ -1316,23 +1324,32 @@ impl AuditEvent {
                     "Agent credential presented from a disallowed address"
                 );
             }
-            Self::TicketActivationRefused {
+            Self::TicketRoleGranted {
                 request_id,
                 user_id,
                 username,
-                target,
-                requester_is_agent,
+                role_id,
+                role_name,
+                expires_at,
+                assignment_changed,
+                actor_user_id,
             } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
                 info!(
                     target: "audit",
-                    _type = "TicketActivationRefused1",
+                    _type = "TicketRoleGranted1",
                     request_id = %request_id,
                     user_id = %user_id,
                     username = %username,
-                    target_name = %target,
-                    principal_kind = if *requester_is_agent { "agent" } else { "user" },
-                    related_users = %format_related_ids(&[*user_id]),
-                    "Approved ticket request not activated: the requester may no longer request the target"
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    expires_at = %rfc3339(*expires_at),
+                    assignment_changed,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Granted a role through an approved ticket request"
                 );
             }
             Self::EntryPointRefused {

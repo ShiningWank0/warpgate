@@ -30,7 +30,7 @@ pub enum AgentEndpoint {
     ListRequests,
     CreateRequest,
     GetRequest,
-    ActivateRequest,
+    ListRequestableRoles,
     SubmitReport,
     ListReports,
     GetReport,
@@ -43,7 +43,7 @@ impl AgentEndpoint {
         Self::ListRequests,
         Self::CreateRequest,
         Self::GetRequest,
-        Self::ActivateRequest,
+        Self::ListRequestableRoles,
         Self::SubmitReport,
         Self::ListReports,
         Self::GetReport,
@@ -58,7 +58,7 @@ impl AgentEndpoint {
             Self::ListRequests => ("GET", "/agent/ticket-requests"),
             Self::CreateRequest => ("POST", "/agent/ticket-requests"),
             Self::GetRequest => ("GET", "/agent/ticket-requests/{id}"),
-            Self::ActivateRequest => ("POST", "/agent/ticket-requests/{id}/activate"),
+            Self::ListRequestableRoles => ("GET", "/agent/requestable-roles"),
             Self::SubmitReport => ("POST", "/agent/reports"),
             Self::ListReports => ("GET", "/agent/reports"),
             Self::GetReport => ("GET", "/agent/reports/{id}"),
@@ -91,9 +91,7 @@ pub fn agent_endpoint(method: &str, path: &str) -> Option<AgentEndpoint> {
         ("GET", "ticket-requests", Some(id), None) if is_canonical_uuid(id) => {
             Some(AgentEndpoint::GetRequest)
         }
-        ("POST", "ticket-requests", Some(id), Some("activate")) if is_canonical_uuid(id) => {
-            Some(AgentEndpoint::ActivateRequest)
-        }
+        ("GET", "requestable-roles", None, None) => Some(AgentEndpoint::ListRequestableRoles),
         ("POST", "reports", None, None) => Some(AgentEndpoint::SubmitReport),
         ("GET", "reports", None, None) => Some(AgentEndpoint::ListReports),
         ("GET", "reports", Some(id), None) if is_canonical_uuid(id) => {
@@ -320,10 +318,9 @@ pub const fn check_credential_expiry(
     Ok(())
 }
 
-// Which targets an agent may request, that it never asks for permanent
-// access, and when its requests are approved without a human are decided
-// with everyone else's in `crate::ticket_request_policy`
-// (`may_request_target`, `may_request_permanent`, `auto_approves_request`).
+// Which roles an agent may request, and for how long, is decided with
+// everyone else's in `crate::ticket_request_policy`: the same rules apply to
+// people and agents.
 
 /// `agent-` followed by 1-58 lowercase letters, digits or hyphens, starting
 /// with a letter or digit. The narrow alphabet keeps agent names inert in
@@ -389,6 +386,12 @@ mod tests {
                 "GET",
                 format!("/@warpgate/api/agent/ticket-requests/{ID}/activate"),
             ),
+            // Approval grants a role; there is nothing to activate
+            (
+                "POST",
+                format!("/@warpgate/api/agent/ticket-requests/{ID}/activate"),
+            ),
+            ("POST", "/@warpgate/api/agent/requestable-roles".to_string()),
             (
                 "POST",
                 format!("/@warpgate/api/agent/ticket-requests/{ID}/activate/"),
