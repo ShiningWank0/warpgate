@@ -78,7 +78,7 @@ Under **Config → Parameters → Authentication → Tickets**:
 
 | Setting | API / GitOps | Effect |
 | --- | --- | --- |
-| Allow users and agents to request roles | `ticket_self_service_enabled` | Master switch. Off: listing and filing requests answer 403 |
+| Allow users and agents to request roles | `ticket_self_service_enabled` | Master switch. Off: listing requestable roles answers 403 and filing a request 400 |
 | Require description on ticket requests | `ticket_require_description` | A request without a reason is refused |
 | Max request duration | `ticket_max_duration_seconds` | Cap for every role. With a role's own maximum, the smaller applies |
 | Default ticket duration | `ticket_default_duration_seconds` | Used when a request names no duration, capped by the maximum (at least 60 s) |
