@@ -44,6 +44,7 @@
     } from 'common/protocols'
     import Fa from 'svelte-fa'
     import CertificateCredentialModal from '../../CertificateCredentialModal.svelte'
+    import ChangePasswordModal from '../../ChangePasswordModal.svelte'
     import CreateOtpModal from '../../CreateOtpModal.svelte'
     import CreatePasswordModal from '../../CreatePasswordModal.svelte'
     import PublicKeyCredentialModal from '../../PublicKeyCredentialModal.svelte'
@@ -67,6 +68,11 @@
     let globalParameters: ParameterValues | undefined = $state()
 
     let creatingPassword = $state(false)
+    let changingPassword = $state(false)
+    let changingPasswordInstance: ExistingPasswordCredential | null =
+        $state(null)
+    // A password that a change has replaced but that could not be removed.
+    let supersededPasswordId: string | null = $state(null)
     let creatingOtp = $state(false)
     let editingSsoCredential = $state(false)
     let editingSsoCredentialInstance: ExistingSsoCredential | null =
@@ -194,6 +200,41 @@
             kind: CredentialKind.Password,
             ...credential,
         })
+    }
+
+    // Replaces one password: the new one is stored first and the old one is
+    // removed after that, so the user has a working password at every moment.
+    async function changePassword(password: string) {
+        const old = changingPasswordInstance
+        if (!old) {
+            return
+        }
+        const isOld = (c: ExistingCredential) =>
+            c.kind === CredentialKind.Password && c.id === old.id
+        const replacement: ExistingCredential = {
+            kind: CredentialKind.Password,
+            ...(await api.createPasswordCredential({
+                userId,
+                newPasswordCredential: {
+                    password,
+                },
+            })),
+        }
+        try {
+            await api.deletePasswordCredential({
+                id: old.id,
+                userId,
+            })
+        } catch {
+            // Both passwords work now. Show both and mark the old one, so
+            // that it can be deleted from the list.
+            credentials = credentials.flatMap(c =>
+                isOld(c) ? [c, replacement] : [c],
+            )
+            supersededPasswordId = old.id
+            return
+        }
+        credentials = credentials.map(c => (isOld(c) ? replacement : c))
     }
 
     async function createOtp(secretKey: number[]) {
@@ -382,6 +423,12 @@
                 {#if credential.kind === CredentialKind.Password}
                     <Fa fw icon={faKeyboard} />
                     <span class="label me-auto">Password</span>
+                    {#if credential.id === supersededPasswordId}
+                        <small class="text-danger">
+                            The old password could not be removed. Delete it to
+                            finish the change.
+                        </small>
+                    {/if}
                 {/if}
                 {#if credential.kind === 'PublicKey'}
                     <Fa fw icon={faKey} />
@@ -425,6 +472,20 @@
                     </span>
                 {/if}
 
+                {#if credential.kind === CredentialKind.Password &&
+                    $adminPermissions.usersEdit}
+                    <Button
+                        class="px-0"
+                        color="link"
+                        onclick={e => {
+                            changingPasswordInstance = credential
+                            changingPassword = true
+                            e.preventDefault()
+                        }}
+                    >
+                        Change
+                    </Button>
+                {/if}
                 {#if credential.kind === CredentialKind.PublicKey ||
                     credential.kind === CredentialKind.Sso}
                     <Button
@@ -483,6 +544,13 @@
     <CreatePasswordModal
         bind:isOpen={creatingPassword}
         create={createPassword}
+    />
+{/if}
+
+{#if changingPassword}
+    <ChangePasswordModal
+        bind:isOpen={changingPassword}
+        change={changePassword}
     />
 {/if}
 

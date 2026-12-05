@@ -70,6 +70,11 @@ const ja: Record<string, string> = {
     'Please provide a label': 'ラベルを入力してください。',
     'Failed to generate certificate. Please try again.':
         '証明書の生成に失敗しました。もう一度お試しください。',
+    // admin/ChangePasswordModal.svelte
+    'Enter the new password again': '新しいパスワードをもう一度入力',
+    'The two passwords do not match.': '2 つのパスワードが一致しません。',
+    'The old password stops working as soon as the new one is saved.':
+        '新しいパスワードを保存すると、古いパスワードはすぐに使えなくなります。',
     // admin/CreateOtpModal.svelte
     'OTP QR code': 'OTP の QR コード',
     Copy: 'コピー',
@@ -922,6 +927,8 @@ const ja: Record<string, string> = {
     "This is how this user will authenticate themselves against Warpgate's native protocol endpoints.":
         'このユーザーが Warpgate のネイティブプロトコルのエンドポイントに対して認証する方法です。',
     'No credentials added': '認証情報が追加されていません',
+    'The old password could not be removed. Delete it to finish the change.':
+        '古いパスワードを削除できませんでした。変更を終えるには、このパスワードを削除してください。',
     'Users need credentials to authenticate with Warpgate':
         'Warpgate で認証するには、ユーザーに認証情報が必要です',
     'Single sign-on': 'シングルサインオン',
