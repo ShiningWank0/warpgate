@@ -137,10 +137,6 @@ pub fn _default_postgres_idle_timeout_str() -> Option<String> {
 
 /// 30 days
 #[inline]
-pub const fn _default_agent_credential_max_lifetime() -> Duration {
-    Duration::from_secs(30 * 24 * 60 * 60)
-}
-
 pub const fn _default_agent_report_retention() -> Duration {
     Duration::from_secs(365 * 24 * 60 * 60)
 }
@@ -155,6 +151,11 @@ pub const fn _default_chat_approval_max_duration() -> Duration {
 
 /// Audit events posted to Discord's alerts channel by default: refusals that
 /// point at a misbehaving agent or a policy being probed.
+/// The same refused attempts as for Discord
+pub fn _default_slack_alert_events() -> Vec<String> {
+    _default_discord_alert_events()
+}
+
 pub fn _default_discord_alert_events() -> Vec<String> {
     [
         "SshChannelDenied1",

@@ -10,32 +10,59 @@ use agent_policy::{
 // Which targets an agent may request and when it is auto-approved are proved
 // with everyone else's rules in `ticket_requests.rs`.
 
+/// docs/agent-accounts.md: a credential with an expiry is unusable from that
+/// instant on; one without stays usable until it is revoked.
 #[kani::proof]
 fn a_credential_is_unusable_from_its_expiry_instant() {
-    let expiry: i128 = kani::any();
+    let expiry: Option<i128> = kani::any();
     let now: i128 = kani::any();
-    assert_eq!(credential_is_current(expiry, now), now < expiry);
-    kani::cover!(credential_is_current(expiry, now), "a credential in use");
+    match expiry {
+        Some(expiry) => assert_eq!(credential_is_current(Some(expiry), now), now < expiry),
+        None => assert!(credential_is_current(None, now)),
+    }
+    kani::cover!(credential_is_current(expiry, now) && expiry.is_some(), "a credential in use");
+    kani::cover!(!credential_is_current(expiry, now), "an expired credential");
 }
 
+/// docs/agent-accounts.md: an expiry, when given, is in the future. With
+/// `agents.credential_max_lifetime` set, an expiry is required and within it;
+/// unset, a credential may be issued without one.
 #[kani::proof]
 fn an_accepted_credential_expiry_is_in_the_future_and_within_the_maximum() {
     let now: i64 = kani::any();
-    let expiry: i64 = kani::any();
-    let max_lifetime: u64 = kani::any();
+    let expiry: Option<i64> = kani::any();
+    let max_lifetime: Option<u64> = kani::any();
     match check_credential_expiry(now, expiry, max_lifetime) {
         Ok(()) => {
-            assert!(now < expiry);
-            assert!(i128::from(expiry) - i128::from(now) <= i128::from(max_lifetime));
+            if let Some(expiry) = expiry {
+                assert!(now < expiry);
+                if let Some(max_lifetime) = max_lifetime {
+                    assert!(i128::from(expiry) - i128::from(now) <= i128::from(max_lifetime));
+                }
+            } else {
+                assert!(max_lifetime.is_none());
+            }
         }
-        Err(ExpiryRejection::NotInFuture) => assert!(expiry <= now),
+        Err(ExpiryRejection::Required) => assert!(expiry.is_none() && max_lifetime.is_some()),
+        Err(ExpiryRejection::NotInFuture) => assert!(matches!(expiry, Some(e) if e <= now)),
         Err(ExpiryRejection::BeyondMaximum) => {
+            let (Some(expiry), Some(max_lifetime)) = (expiry, max_lifetime) else {
+                panic!("only a given expiry is beyond a set maximum")
+            };
             assert!(i128::from(expiry) - i128::from(now) > i128::from(max_lifetime));
         }
     }
     kani::cover!(
-        check_credential_expiry(now, expiry, max_lifetime).is_ok(),
+        check_credential_expiry(now, expiry, max_lifetime).is_ok() && expiry.is_some(),
         "an expiry is accepted"
+    );
+    kani::cover!(
+        check_credential_expiry(now, expiry, max_lifetime).is_ok() && expiry.is_none(),
+        "a credential without an expiry is accepted when no maximum is set"
+    );
+    kani::cover!(
+        check_credential_expiry(now, expiry, max_lifetime) == Err(ExpiryRejection::Required),
+        "a missing expiry is refused when a maximum is set"
     );
     kani::cover!(
         check_credential_expiry(now, expiry, max_lifetime) == Err(ExpiryRejection::BeyondMaximum),

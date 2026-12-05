@@ -7503,7 +7503,6 @@
           "id",
           "label",
           "created",
-          "expiry",
           "expired"
         ],
         "properties": {
@@ -7520,7 +7519,8 @@
           },
           "expiry": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "Null: the credential does not expire; it is usable until revoked."
           },
           "expired": {
             "type": "boolean"
@@ -7596,7 +7596,7 @@
           "live_credentials": {
             "type": "integer",
             "format": "uint32",
-            "description": "Unexpired credentials."
+            "description": "Usable credentials: those without an expiry and those not yet expired."
           },
           "last_used_at": {
             "type": "string",
@@ -9425,8 +9425,7 @@
         "type": "object",
         "title": "NewAgentCredentialRequest",
         "required": [
-          "label",
-          "expiry"
+          "label"
         ],
         "properties": {
           "label": {
@@ -9435,7 +9434,7 @@
           "expiry": {
             "type": "string",
             "format": "date-time",
-            "description": "Mandatory, at most `agents.credential_max_lifetime` from now."
+            "description": "Optional: omit it for a credential that does not expire (usable until\nrevoked). Required, and at most `agents.credential_max_lifetime` from\nnow, when the operator set that maximum."
           },
           "allowed_source_ranges": {
             "type": "array",

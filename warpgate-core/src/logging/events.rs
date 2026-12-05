@@ -354,7 +354,8 @@ pub enum AuditEvent {
         label: String,
         user_id: UserId,
         username: String,
-        expires_at: OffsetDateTime,
+        /// `None`: the credential does not expire.
+        expires_at: Option<OffsetDateTime>,
         source_restricted: bool,
         actor_user_id: UserId,
     },
@@ -1276,7 +1277,7 @@ impl AuditEvent {
                     credential_name = %label,
                     user_id = %user_id,
                     username = %username,
-                    expires_at = rfc3339(*expires_at),
+                    expires_at = expires_at.map(rfc3339),
                     source_restricted = *source_restricted,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created agent credential"

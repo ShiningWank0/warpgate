@@ -392,8 +392,8 @@ const ja: Record<string, string> = {
     any: 'すべて',
     Revoke: '失効',
     'New credential': '新しい認証情報',
-    'At most two unexpired credentials at a time, so you can rotate: create the new one, switch the agent, revoke the old one.':
-        '有効な認証情報は同時に 2 つまで持てるため、ローテーションできます。新しい認証情報を作成し、エージェントを切り替えてから、古い認証情報を失効させてください。',
+    'At most two usable credentials at a time, so you can rotate: create the new one, switch the agent, revoke the old one.':
+        '使用できる認証情報は同時に 2 つまで持てるため、ローテーションできます。新しい認証情報を作成し、エージェントを切り替えてから、古い認証情報を失効させてください。',
     'Expires after': '有効期間',
     'Source networks for this credential': 'この認証情報の送信元ネットワーク',
     'Create credential': '認証情報を作成',
@@ -461,6 +461,10 @@ const ja: Record<string, string> = {
     'Periodic checks channel ID': '定期チェック用チャンネル ID',
     'Vulnerabilities channel ID': '脆弱性用チャンネル ID',
     'Work logs channel ID': '作業ログ用チャンネル ID',
+    'Post alerts': 'アラートを投稿',
+    'Post periodic checks': '定期チェックを投稿',
+    'Post vulnerabilities': '脆弱性を投稿',
+    'Post work logs': '作業ログを投稿',
     'Targets decided in Discord': 'Discord で承認・却下できるターゲット',
     'Longest duration decided in Discord':
         'Discord で承認・却下できる最長の期間',

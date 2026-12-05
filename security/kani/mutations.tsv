@@ -66,6 +66,7 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(s
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
+agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	(Some(position), Some(slot)) => *slot = position,	(Some(_), Some(slot)) => *slot = 0,
