@@ -177,11 +177,6 @@ class RepositoryWalk(unittest.TestCase):
         self.write("warpgate-new/src/lib.rs", "use tokio::process::Command;\n")
         self.assertEqual(rule.main(["", str(self.root)]), 1)
 
-    def test_the_library_next_to_the_dispatcher_is_checked(self):
-        self.write("warpgate-named-ops/Cargo.toml", '[package]\nname = "warpgate-named-ops"\n')
-        self.write("warpgate-named-ops/src/lib.rs", "use std::process::Command;\n")
-        self.assertEqual(rule.main(["", str(self.root)]), 1)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,2 +1,0 @@
-Defaults!/usr/local/libexec/warpgate-dispatcher env_reset, !requiretty
-warpgate-agent ALL=(warpgate-observe) NOPASSWD: /usr/local/libexec/warpgate-dispatcher --stage2 -- *

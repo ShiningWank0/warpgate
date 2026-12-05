@@ -130,8 +130,9 @@ pub fn quoted_words(line: &[u8]) -> Option<Vec<Vec<u8>>> {
             return None;
         }
         let close = after.iter().position(|&b| b == b'\'')?;
-        words.push(after[..close].to_vec());
-        rest = &after[close + 1..];
+        let (word, closing) = after.split_at_checked(close)?;
+        words.push(word.to_vec());
+        rest = closing.get(1..)?;
         match rest.split_first() {
             None => return Some(words),
             Some((b' ', next)) => rest = next,
