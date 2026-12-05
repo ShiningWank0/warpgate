@@ -21,6 +21,23 @@ jobs:
         run: |
           cargo install --locked just@1.4.0
 
+      - name: Restore the openapi-generator jar
+        id: openapi-jar
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: warpgate-web/.openapi-generator-cli
+          key: openapi-generator-cli-${{ hashFiles('.github/scripts/openapi-generator-jar.sh') }}
+
+      - name: Check or fetch the openapi-generator jar
+        run: .github/scripts/openapi-generator-jar.sh
+
+      - name: Cache the openapi-generator jar
+        if: steps.openapi-jar.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: warpgate-web/.openapi-generator-cli
+          key: ${{ steps.openapi-jar.outputs.cache-primary-key }}
+
       - name: Install npm dependencies
         run: |
           cd warpgate-web && npm ci
