@@ -148,6 +148,8 @@ const ja: Record<string, string> = {
     'This admin role has no users assigned to it':
         'この管理者ロールに割り当てられたユーザーはいません',
     'Delete admin role {0}?': '管理者ロール {0} を削除しますか？',
+    'You hold this admin role, so you cannot delete it or take permissions away from it. Another administrator can.':
+        'この管理者ロールはあなた自身に割り当てられているため、削除することも権限を減らすこともできません。ほかの管理者なら行えます。',
     // admin/config/AdminRolePermissionsBadge.svelte
     permission: '権限',
     permissions: '権限',
@@ -956,6 +958,8 @@ const ja: Record<string, string> = {
     Never: 'なし',
     'Custom...': 'カスタム…',
     'Delete user {0}?': 'ユーザー {0} を削除しますか？',
+    'You cannot delete your own user or remove your own admin roles. Another administrator can.':
+        '自分自身のユーザーを削除することや、自分の管理者ロールを外すことはできません。ほかの管理者なら行えます。',
     Permanent: '無期限',
     // admin/config/users/Users.svelte
     users: 'ユーザー',

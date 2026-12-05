@@ -1,6 +1,7 @@
 use poem_openapi::OpenApi;
 
 mod admin_roles;
+mod admin_self_guard;
 mod agent_reports;
 mod agents;
 mod appearance_marks;
