@@ -296,7 +296,8 @@
             <h4 class="mt-5">SSH keys</h4>
             <p class="text-muted">
                 Make the key pair on the agent's machine with
-                <code>ssh-keygen</code> and paste only the public key here.
+                <code>ssh-keygen</code>
+                and paste only the public key here.
             </p>
             <table class="table">
                 <thead>
@@ -312,7 +313,9 @@
                         <tr>
                             <td>{key.label}</td>
                             <td class="text-break">
-                                <code>{key.opensshPublicKey.slice(0, 48)}…</code>
+                                <code
+                                    >{key.opensshPublicKey.slice(0, 48)}…</code
+                                >
                             </td>
                             <td>
                                 {#if key.lastUsed}
@@ -339,7 +342,10 @@
                     <Input bind:value={newKeyLabel} />
                 </FormGroup>
                 <FormGroup floating label="Public key">
-                    <Input bind:value={newKey} placeholder="ssh-ed25519 AAAA…" />
+                    <Input
+                        bind:value={newKey}
+                        placeholder="ssh-ed25519 AAAA…"
+                    />
                 </FormGroup>
                 <AsyncButton
                     color="primary"

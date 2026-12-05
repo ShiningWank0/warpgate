@@ -380,8 +380,7 @@ const ja: Record<string, string> = {
     'Delete agent': 'エージェントを削除',
     'The agent logs in to the targets of these roles with its SSH key.':
         'エージェントは SSH 鍵で、これらのロールのターゲットにログインします。',
-    "Make the key pair on the agent's machine with":
-        'エージェントのマシンで',
+    "Make the key pair on the agent's machine with": 'エージェントのマシンで',
     'and paste only the public key here.':
         'を使って鍵ペアを作り、ここには公開鍵だけを貼り付けてください。',
     'Key label': '鍵のラベル',

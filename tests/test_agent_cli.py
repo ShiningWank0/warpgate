@@ -336,7 +336,8 @@ class TestAgentCli:
 
         # Every command has its record, all in that one session
         requested = gw.logged(agent, "SshCommandRequested1")
-        assert [e.get("command_line") for e in requested] == [
+        # (the log lists the newest first)
+        assert sorted(e.get("command_line") for e in requested) == [
             "'/bin/echo' 'alpha'",
             "'/bin/echo' 'beta'",
         ], requested

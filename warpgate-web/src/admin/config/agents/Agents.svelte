@@ -39,8 +39,8 @@
     </div>
 
     <OnboardingHint>
-        Agents are non-human identities. They log in over SSH with their own
-        key to the targets of their access roles. They cannot sign in to this
+        Agents are non-human identities. They log in over SSH with their own key
+        to the targets of their access roles. They cannot sign in to this
         interface or hold admin roles.
     </OnboardingHint>
 
