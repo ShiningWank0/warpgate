@@ -6395,6 +6395,62 @@
         ],
         "operationId": "create_target_ssh_own_key"
       }
+    },
+    "/targets-with-ssh-own-key": {
+      "post": {
+        "summary": "Creates an SSH target together with a new Ed25519 key of its own,\nnamed after the target. If either cannot be stored, neither is. The\nkey selected in the request, if any, is replaced by the new one.",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetDataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetSSHKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_target_with_ssh_own_key"
+      }
     }
   },
   "components": {
