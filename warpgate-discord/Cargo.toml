@@ -24,6 +24,7 @@ warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
 
 [dev-dependencies]
+async-trait.workspace = true
 poem.workspace = true
 rustls.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-sqlite"] }

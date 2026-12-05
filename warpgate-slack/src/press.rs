@@ -22,11 +22,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{Value, json};
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::AdminPermission;
 use warpgate_common::chat_approval_policy::{
     ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
 };
+use warpgate_common::chat_text::fill;
 use warpgate_common::slack_ids::{is_app_id, is_channel_id, is_team_id, is_user_id};
+use warpgate_common::{AdminPermission, ChatLanguage};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
@@ -34,6 +35,7 @@ use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{SlackPost, SlackUserLink, Target, TicketRequest};
 
 use crate::api::is_message_ts;
+use crate::lang::{self, Msg};
 use crate::{Bot, Settings};
 
 pub const APPROVE_ACTION: &str = "wg_approve";
@@ -118,33 +120,6 @@ impl Refusal {
                 ChatRefusal::OwnRequest => "own_request",
             },
         }
-    }
-
-    pub const fn text(self) -> &'static str {
-        match self {
-            Self::NotOurs => "this button is not one Warpgate handles",
-            Self::WrongApp => "this button belongs to another app",
-            Self::WrongWorkspace => "requests are decided in another workspace",
-            Self::WrongChannel => "requests are decided in another channel",
-            Self::WrongMessage => "this is not the message posted for the request",
-            Self::NoSuchRequest => "the request no longer exists",
-            Self::Policy(r) => refusal_text(r),
-        }
-    }
-}
-
-pub const fn refusal_text(refusal: ChatRefusal) -> &'static str {
-    match refusal {
-        ChatRefusal::Disabled => "chat approval is off",
-        ChatRefusal::TargetNotListed => "this target is not enabled for chat approval",
-        ChatRefusal::Permanent => "permanent access is decided in Warpgate only",
-        ChatRefusal::RoleHoldersOnly => "this target is limited to role holders",
-        ChatRefusal::NoDuration => "the request has no time limit",
-        ChatRefusal::TooLong => "the requested duration is over the chat approval limit",
-        ChatRefusal::NotPending => "the request was already decided",
-        ChatRefusal::UnlinkedDecider => "your Slack account is not linked to a Warpgate user",
-        ChatRefusal::NoPermission => "your Warpgate user may not decide requests",
-        ChatRefusal::OwnRequest => "you cannot decide your own request",
     }
 }
 
@@ -294,7 +269,9 @@ pub async fn handle(bot: &Bot, payload: &Value) {
         Ok(answer) => answer,
         Err(e) => {
             warn!(error = %e, "Slack button press failed");
-            "Warpgate could not process this; decide in the admin interface.".to_string()
+            Msg::CouldNotProcess
+                .text(settings.as_ref().map_or(ChatLanguage::En, |s| s.language))
+                .to_string()
         }
     };
     // Answer only within the configured workspace (the bot token's), to the
@@ -329,6 +306,8 @@ async fn decide(
     press: &Press,
     settings: Option<&Settings>,
 ) -> Result<String, warpgate_common::WarpgateError> {
+    // The language in force at the moment of the press
+    let l = settings.map_or(ChatLanguage::En, |s| s.language);
     let refuse = |refusal: Refusal, request_id: Option<Uuid>, user_id| {
         AuditEvent::SlackTicketDecisionRefused {
             request_id,
@@ -338,7 +317,10 @@ async fn decide(
             reason: refusal.code().into(),
         }
         .emit();
-        Ok(format!("Not done: {}.", refusal.text()))
+        Ok(fill(
+            Msg::NotDone.text(l),
+            &[("reason", lang::refusal(refusal).text(l))],
+        ))
     };
     let our_app = bot.app_id.read().await.clone();
     let (action, request_id) = match check_origin(press, our_app.as_deref(), settings) {
@@ -432,11 +414,8 @@ async fn decide(
     .emit();
     // Show the decision on the message now rather than at the next scan
     bot.wake.notify_one();
-    Ok(if approved {
-        format!("Approved request {request_id}.")
-    } else {
-        format!("Denied request {request_id}.")
-    })
+    let answer = if approved { Msg::Approved } else { Msg::Denied };
+    Ok(fill(answer.text(l), &[("id", &request_id.to_string())]))
 }
 
 #[cfg(test)]
@@ -492,6 +471,7 @@ mod tests {
             chat_max_duration_seconds: 3600,
             admin_url: None,
             proxy: None,
+            language: ChatLanguage::En,
         }
     }
 

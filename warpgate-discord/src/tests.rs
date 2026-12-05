@@ -17,14 +17,14 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
 use warpgate_common::{
-    DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, DiscordConfig, Secret, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, DiscordComment, DiscordOutbox, DiscordPost, DiscordUserLink, LogEntry, Target,
-    TicketRequest, User, UserAdminRoleAssignment,
+    AdminRole, AgentReport, ChatIntegrationSettings, DiscordComment, DiscordOutbox, DiscordPost,
+    DiscordUserLink, LogEntry, Target, TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::{Bot, Settings, http, notify};
@@ -139,40 +139,45 @@ async fn mock_gateway() -> (String, Arc<Mutex<Option<Value>>>, mpsc::Sender<Valu
     let seen = identify.clone();
     let resume_url = url.clone();
     tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        ws.send(Message::text(
-            json!({"op": 10, "d": {"heartbeat_interval": 45000}}).to_string(),
-        ))
-        .await
-        .unwrap();
-        let mut seq = 0;
+        // One connection at a time; when it closes, the next is accepted
         loop {
-            tokio::select! {
-                message = ws.next() => {
-                    let Some(Ok(Message::Text(text))) = message else { return };
-                    let value: Value = serde_json::from_str(&text).unwrap();
-                    match value["op"].as_u64() {
-                        Some(2) => {
-                            *seen.lock().await = Some(value["d"].clone());
-                            seq += 1;
-                            ws.send(Message::text(json!({
-                                "op": 0, "s": seq, "t": "READY",
-                                "d": {"session_id": "s1", "resume_gateway_url": resume_url, "user": {"id": "999"}}
-                            }).to_string())).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::text(
+                json!({"op": 10, "d": {"heartbeat_interval": 45000}}).to_string(),
+            ))
+            .await
+            .unwrap();
+            let mut seq = 0;
+            loop {
+                tokio::select! {
+                    message = ws.next() => {
+                        let Some(Ok(Message::Text(text))) = message else { break };
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        match value["op"].as_u64() {
+                            Some(2) => {
+                                *seen.lock().await = Some(value["d"].clone());
+                                seq += 1;
+                                ws.send(Message::text(json!({
+                                    "op": 0, "s": seq, "t": "READY",
+                                    "d": {"session_id": "s1", "resume_gateway_url": resume_url, "user": {"id": "999"}}
+                                }).to_string())).await.unwrap();
+                            }
+                            Some(1) => {
+                                ws.send(Message::text(json!({"op": 11}).to_string())).await.unwrap();
+                            }
+                            _ => {}
                         }
-                        Some(1) => {
-                            ws.send(Message::text(json!({"op": 11}).to_string())).await.unwrap();
-                        }
-                        _ => {}
                     }
-                }
-                event = rx.recv() => {
-                    let Some(event) = event else { return };
-                    seq += 1;
-                    let mut event = event;
-                    event["s"] = json!(seq);
-                    ws.send(Message::text(event.to_string())).await.unwrap();
+                    event = rx.recv() => {
+                        let Some(event) = event else { return };
+                        seq += 1;
+                        let mut event = event;
+                        event["s"] = json!(seq);
+                        if ws.send(Message::text(event.to_string())).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -341,6 +346,8 @@ fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<B
         started,
         bot_user_id: RwLock::new(None),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
+        problem: std::sync::Mutex::new(None),
     })
 }
 
@@ -450,7 +457,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 5);
 
     let (gateway_url, identify, events) = mock_gateway().await;
-    crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
             break;
@@ -689,6 +696,556 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         followup_text(&calls_for_reload, "9105")
             .await
             .starts_with("Approved")
+    );
+}
+
+/// With `discord.language: ja` everything people see is Japanese: request,
+/// decision, expiry, alert and report messages, buttons, thread names, the
+/// refusals and answers to presses. After a reload to `en`, the next message
+/// is English.
+#[tokio::test]
+async fn japanese_posts_and_refusals() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.language = ChatLanguage::Ja;
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, rest, discord);
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let unlisted = target(&db, "prod-db").await;
+
+    notify::scan(&bot).await.unwrap();
+    let eligible = request(&db, agent, listed, 600, false).await;
+    let elsewhere = request(&db, agent, unlisted, 90, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    let posts = |calls: &[(String, String, Value)]| -> Vec<Value> {
+        calls
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    };
+    let posted = posts(&calls.lock().await);
+    assert_eq!(posted.len(), 2);
+    let content_for = |id: Uuid| {
+        posted
+            .iter()
+            .find(|b| b["content"].as_str().unwrap().contains(&id.to_string()))
+            .unwrap()
+            .clone()
+    };
+    let body = content_for(eligible);
+    let lines: Vec<&str> = body["content"].as_str().unwrap().lines().collect();
+    assert_eq!(
+        lines[0],
+        "**アクセス申請**（申請者：agent\\-ci（エージェント））"
+    );
+    assert_eq!(lines[1], "ターゲット：db\\-replica");
+    assert_eq!(lines[2], "期間：10 分");
+    assert!(lines[3].starts_with("理由：check disk"), "{lines:?}");
+    assert_eq!(lines[4], format!("申請 ID：`{eligible}`"));
+    let buttons = &body["components"][0]["components"];
+    assert_eq!(buttons[0]["label"], "承認");
+    assert_eq!(buttons[1]["label"], "却下");
+    // Custom IDs stay as they are
+    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}"));
+    let other = content_for(elsewhere);
+    let other = other["content"].as_str().unwrap();
+    assert!(other.contains("期間：90 秒"), "{other}");
+    assert!(
+        other.contains(
+            "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
+        ),
+        "{other}"
+    );
+    let thread_names: Vec<Value> = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/threads"))
+        .map(|(_, _, b)| b["name"].clone())
+        .collect();
+    assert!(thread_names.contains(&json!(format!("申請 {eligible}"))));
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    events
+        .send(press("9201", OUTSIDER, "approve", eligible))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9201").await,
+        "実行しませんでした：Discord アカウントが Warpgate ユーザーに紐付けられていません。"
+    );
+    events
+        .send(press("9202", APPROVER, "approve", elsewhere))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9202").await,
+        "実行しませんでした：このターゲットはチャットでの承認の対象外です。"
+    );
+    events
+        .send(press("9203", APPROVER, "approve", Uuid::new_v4()))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9203").await,
+        "この申請はもう存在しません。"
+    );
+    // Not one of Warpgate's buttons: answered at once
+    let mut foreign = press("9204", APPROVER, "approve", eligible);
+    foreign["d"]["data"]["custom_id"] = json!("other:button");
+    events.send(foreign).await.unwrap();
+    let mut reply = None;
+    for _ in 0..100 {
+        reply = calls
+            .lock()
+            .await
+            .iter()
+            .find(|(_, p, _)| p == "interactions/9204/tok9204/callback")
+            .map(|(_, _, b)| b.clone());
+        if reply.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        reply.unwrap()["data"]["content"],
+        "Warpgate が扱う操作ではありません。"
+    );
+    events
+        .send(press("9205", APPROVER, "approve", eligible))
+        .await
+        .unwrap();
+    assert_eq!(
+        followup_text(&calls, "9205").await,
+        format!("申請 {eligible} を承認しました。")
+    );
+
+    // The decision, in Japanese
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let decision = posts(&calls.lock().await)
+        .into_iter()
+        .find(|b| b["content"].as_str().unwrap().contains("承認されました"))
+        .unwrap();
+    let decision = decision["content"].as_str().unwrap();
+    assert!(
+        decision.starts_with(
+            "**申請が承認されました**：agent\\-ci（エージェント） → db\\-replica（10 分）\n決定した人：alice"
+        ),
+        "{decision}"
+    );
+
+    // Expiry, an alert and a report, as composed now
+    let s = bot.settings().await.unwrap();
+    let expired = notify::compose(&bot, &s, notify::KIND_EXPIRED, &eligible.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        expired.body["content"].as_str().unwrap().lines().next(),
+        Some("**チケットの期限切れ**：agent\\-ci（エージェント） → db\\-replica")
+    );
+    let entry = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(entry),
+        text: Set("Agent credential refused outside the agent API".into()),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1", "username": "agent-ci", "target_name": "db-replica"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let alert = notify::compose(&bot, &s, notify::KIND_ALERT, &entry.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let alert: Vec<String> = alert.body["content"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(alert[0], "**セキュリティアラート**：AgentRequestRefused1");
+    // The audit text and event name stay as recorded
+    assert_eq!(alert[1], "Agent credential refused outside the agent API");
+    assert_eq!(alert[2], "ユーザー：agent\\-ci");
+    assert_eq!(alert[3], "ターゲット：db\\-replica");
+    assert_eq!(alert[4], format!("ログ ID：`{entry}`"));
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(Some(agent)),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set("disk usage".into()),
+        target_id: Set(None),
+        target_name: Set(Some("db-replica".into())),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let report_post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let lines: Vec<String> = report_post.body["content"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(lines[0], "**エージェントレポート** [info] disk usage");
+    assert_eq!(lines[1], "エージェント：agent\\-ci");
+    assert_eq!(lines[2], "ターゲット：db\\-replica");
+    assert_eq!(lines[3], format!("レポート ID：`{report}`"));
+    assert_eq!(report_post.thread_name, Some(format!("レポート {report}")));
+
+    // Switched to English by a reload: the next message is English
+    bot.config.lock().await.store.discord.language = ChatLanguage::En;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        elsewhere,
+        Some(approver),
+        Some("not now".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let denial = posts(&calls.lock().await)
+        .into_iter()
+        .find(|b| b["content"].as_str().unwrap().contains("Request denied"))
+        .unwrap();
+    let denial = denial["content"].as_str().unwrap();
+    assert!(
+        denial.starts_with("**Request denied**: agent\\-ci (agent) → prod\\-db (90 s)\nDecided by alice\nReason: not now"),
+        "{denial}"
+    );
+}
+
+/// A secret backend that holds `second-token` (field `bot`), and can be
+/// made to fail.
+#[derive(Default)]
+struct FakeSecrets {
+    fail: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeSecrets {
+    fn fail(&self, fail: bool) {
+        self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl warpgate_common::secrets::SecretResolver for FakeSecrets {
+    async fn resolve(
+        &self,
+        reference: &warpgate_common::SecretRef,
+    ) -> Result<Secret<String>, warpgate_common::secrets::SecretError> {
+        use std::sync::atomic::Ordering;
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) || reference.field != "bot" {
+            return Err(warpgate_common::secrets::SecretError::NotFound {
+                path: reference.path.clone(),
+            });
+        }
+        Ok(Secret::new("second-token".into()))
+    }
+}
+
+async fn save(db: &DatabaseConnection, values: Value, token: &str) {
+    save_token(db, values, Some(token)).await;
+}
+
+async fn save_token(db: &DatabaseConnection, values: Value, token: Option<&str>) {
+    let row = ChatIntegrationSettings::ActiveModel {
+        integration: Set("discord".into()),
+        values: Set(values),
+        bot_token: Set(token.map(Into::into)),
+        app_token: Set(None),
+        updated: Set(OffsetDateTime::now_utc()),
+    };
+    ChatIntegrationSettings::Entity::delete_many()
+        .exec(db)
+        .await
+        .unwrap();
+    ChatIntegrationSettings::Entity::insert(row)
+        .exec_without_returning(db)
+        .await
+        .unwrap();
+    warpgate_core::chat_settings::changed().notify_waiters();
+}
+
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..300 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// Settings saved in the admin interface win over the file and apply while
+/// running: a new channel, a new token and new intents (a new Gateway
+/// connection), switched off, and a broken setting (nothing runs, the
+/// reason is shown).
+#[tokio::test]
+async fn settings_saved_in_the_admin_interface_apply_while_running() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let (gateway_url, identify, _events) = mock_gateway().await;
+    let mut file = discord_config();
+    file.record_thread_comments = false;
+    let store = WarpgateConfigStore {
+        discord: file,
+        ..Default::default()
+    };
+    let config = Arc::new(Mutex::new(WarpgateConfig { store }));
+    let secrets = Arc::new(FakeSecrets::default());
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: config.clone(),
+        secrets: secrets.clone(),
+        test: Some((rest, gateway_url)),
+    };
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let posts_to = |channel: &'static str| {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, _)| m == "POST" && p == &format!("channels/{channel}/messages"))
+                .count()
+        }
+    };
+    let identified = || {
+        let identify = identify.clone();
+        async move { identify.lock().await.clone() }
+    };
+
+    // A token saved in the admin interface; the channel from the file
+    save(&db, json!({}), "first-token").await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    eventually("identify", || async { identified().await.is_some() }).await;
+    let first = identified().await.unwrap();
+    assert_eq!(first["token"], "first-token");
+    assert_eq!(first["intents"].as_u64(), Some(1));
+    request(&db, agent, listed, 600, false).await;
+    eventually("a post to the file's channel", || async {
+        posts_to("100").await == 1
+    })
+    .await;
+
+    // A channel saved in the admin interface wins over the file's
+    save(
+        &db,
+        json!({"channels": {"approvals": "101"}}),
+        "first-token",
+    )
+    .await;
+    request(&db, agent, listed, 600, false).await;
+    eventually("a post to the saved channel", || async {
+        posts_to("101").await == 1
+    })
+    .await;
+
+    // A new token and thread recording: a new connection with both
+    save(
+        &db,
+        json!({"channels": {"approvals": "101"}, "record_thread_comments": true}),
+        "second-token",
+    )
+    .await;
+    eventually("a new identify", || async {
+        identified()
+            .await
+            .is_some_and(|i| i["token"] == "second-token")
+    })
+    .await;
+    assert_eq!(
+        identified().await.unwrap()["intents"].as_u64(),
+        Some((1 << 0) | (1 << 9) | (1 << 15))
+    );
+
+    // The same token from the file's secret:// reference instead: read from
+    // the backend, no new connection
+    config.lock().await.store.discord.bot_token = Some("secret://vault/kv/discord#bot".into());
+    *identify.lock().await = None;
+    let values = json!({"channels": {"approvals": "101"}, "record_thread_comments": true});
+    save_token(&db, values.clone(), None).await;
+    eventually("the token read from the backend", || async {
+        secrets.asked() >= 1
+    })
+    .await;
+
+    // The backend fails: the connection goes on with the token read
+    // earlier, and the problem is shown
+    secrets.fail(true);
+    warpgate_core::chat_settings::changed().notify_waiters();
+    eventually("running with the problem shown", || async {
+        matches!(crate::status(), crate::Status::Running { problem: Some(p) } if p.contains("could not be read"))
+    })
+    .await;
+    let posts = posts_to("101").await;
+    request(&db, agent, listed, 600, false).await;
+    eventually("still posting", || async { posts_to("101").await > posts }).await;
+    // Not asked again at every check, only after a change or a minute
+    let asked = secrets.asked();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(secrets.asked(), asked);
+    assert!(identified().await.is_none());
+
+    // A change that needs a new connection (other intents): none is made
+    // with the token read earlier
+    save_token(
+        &db,
+        json!({"channels": {"approvals": "101"}, "record_thread_comments": false}),
+        None,
+    )
+    .await;
+    eventually("stopped", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be read"))
+    })
+    .await;
+    assert!(identified().await.is_none());
+
+    // The backend answers again: connected with the secret
+    secrets.fail(false);
+    save_token(&db, values, None).await;
+    eventually("an identify with the secret", || async {
+        identified()
+            .await
+            .is_some_and(|i| i["token"] == "second-token")
+    })
+    .await;
+
+    // Switched off: nothing more is posted
+    save(&db, json!({"enabled": false}), "second-token").await;
+    eventually("off", || async { crate::status() == crate::Status::Off }).await;
+    let before = posts_to("100").await + posts_to("101").await;
+    request(&db, agent, listed, 600, false).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(posts_to("100").await + posts_to("101").await, before);
+
+    // A broken setting: nothing runs, and the reason is shown
+    save(
+        &db,
+        json!({"channels": {"alerts": "general"}}),
+        "second-token",
+    )
+    .await;
+    eventually("failed", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("discord.channels.alerts"))
+    })
+    .await;
+
+    // A saved token that cannot be decrypted (encrypted with a key this
+    // node does not have): nothing runs, and the reason is shown
+    *identify.lock().await = None;
+    save(
+        &db,
+        json!({}),
+        "wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    )
+    .await;
+    eventually("failed", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be decrypted"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(identified().await.is_none());
+    supervisor.abort();
+}
+
+/// A press handled by a connection that was replaced or stopped decides
+/// nothing: the request stays pending.
+#[tokio::test]
+async fn a_retired_connection_decides_nothing() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let pending = request(&db, agent, listed, 600, false).await;
+    assert!(bot.settings().await.is_some());
+
+    drop(crate::Running {
+        wanted: crate::Wanted {
+            token: crate::Token {
+                value: Secret::new("first-token".into()),
+                from: crate::TokenFrom::Environment,
+                problem: None,
+            },
+            settings: crate::Settings::from_config(&discord_config(), None).unwrap(),
+        },
+        bot: bot.clone(),
+        tasks: vec![],
+    });
+    assert!(bot.settings().await.is_none());
+    let pressed = press("9201", APPROVER, "approve", pending);
+    crate::interactions::handle(&bot, &pressed["d"]).await;
+    assert!(
+        followup_text(&calls, "9201")
+            .await
+            .contains("chat approval is off")
+    );
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(pending)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
     );
 }
 

@@ -6336,6 +6336,142 @@
         "operationId": "delete_slack_user_link"
       }
     },
+    "/discord/settings": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_discord_settings"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_discord_settings"
+      }
+    },
+    "/slack/settings": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_slack_settings"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_slack_settings"
+      }
+    },
     "/appearance-marks": {
       "get": {
         "responses": {
@@ -7632,6 +7768,134 @@
           "Light",
           "Dark"
         ]
+      },
+      "ChatIntegrationState": {
+        "type": "string",
+        "enum": [
+          "off",
+          "running",
+          "failed"
+        ]
+      },
+      "ChatSettingSource": {
+        "type": "string",
+        "description": "Where the value in force comes from.",
+        "enum": [
+          "web",
+          "file",
+          "environment",
+          "none"
+        ]
+      },
+      "ChatSettingView": {
+        "type": "object",
+        "title": "ChatSettingView",
+        "required": [
+          "key",
+          "value",
+          "source"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Dotted path into the integration's configuration section, such as\n`channels.approvals`"
+          },
+          "value": {
+            "description": "The value in force"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ChatSettingSource"
+          }
+        }
+      },
+      "ChatSettingsUpdate": {
+        "type": "object",
+        "title": "ChatSettingsUpdate",
+        "properties": {
+          "values": {
+            "type": "object",
+            "description": "Settings to save, by key. A saved value wins over the file.",
+            "default": {},
+            "additionalProperties": {}
+          },
+          "reset": {
+            "type": "array",
+            "description": "Keys whose saved value is removed, so that the file applies again.",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          },
+          "tokens": {
+            "type": "object",
+            "description": "Tokens to save, by key (`bot_token`, `app_token`). Write-only.",
+            "default": {},
+            "additionalProperties": {
+              "type": "string"
+            },
+            "writeOnly": true
+          },
+          "reset_tokens": {
+            "type": "array",
+            "description": "Tokens whose saved value is removed, so that the file or the\nenvironment applies again.",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ChatSettingsView": {
+        "type": "object",
+        "title": "ChatSettingsView",
+        "required": [
+          "settings",
+          "tokens",
+          "state"
+        ],
+        "properties": {
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatSettingView"
+            }
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatTokenView"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/ChatIntegrationState"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it is off or not working, if known"
+          }
+        }
+      },
+      "ChatTokenView": {
+        "type": "object",
+        "title": "ChatTokenView",
+        "required": [
+          "key",
+          "set",
+          "source"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "`bot_token` or `app_token`"
+          },
+          "set": {
+            "type": "boolean",
+            "description": "Whether a token is in force. The token itself is never returned."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ChatSettingSource"
+          }
+        }
       },
       "CheckHealthResponse": {
         "type": "object",

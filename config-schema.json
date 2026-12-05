@@ -43,6 +43,7 @@
           "targets": []
         },
         "enabled": false,
+        "language": "en",
         "record_thread_comments": false
       }
     },
@@ -152,6 +153,7 @@
           "targets": []
         },
         "enabled": false,
+        "language": "en",
         "proxy": null,
         "team_id": null
       }
@@ -256,6 +258,21 @@
       },
       "additionalProperties": false
     },
+    "ChatLanguage": {
+      "description": "The language of a chat integration's messages.",
+      "oneOf": [
+        {
+          "description": "English (the default)",
+          "type": "string",
+          "const": "en"
+        },
+        {
+          "description": "Japanese",
+          "type": "string",
+          "const": "ja"
+        }
+      ]
+    },
     "DiscordChannels": {
       "type": "object",
       "properties": {
@@ -357,6 +374,11 @@
         "enabled": {
           "type": "boolean",
           "default": false
+        },
+        "language": {
+          "description": "Language of what the bot shows in Discord: messages, button labels\nand replies to button presses. Records and logs stay in English.",
+          "$ref": "#/$defs/ChatLanguage",
+          "default": "en"
         },
         "record_thread_comments": {
           "description": "Open a thread under each request and report message and keep what\npeople write there in Warpgate. Needs the privileged Message Content\nintent enabled for the bot in the Discord developer portal.",
@@ -735,6 +757,11 @@
         "enabled": {
           "type": "boolean",
           "default": false
+        },
+        "language": {
+          "description": "Language of what the app shows in Slack: messages, button labels\nand replies to button presses. Records and logs stay in English.",
+          "$ref": "#/$defs/ChatLanguage",
+          "default": "en"
         },
         "proxy": {
           "description": "An HTTP proxy, such as `http://127.0.0.1:3128`, through which every\nconnection to Slack (Web API and Socket Mode) is opened with CONNECT.\nWhen set there is no direct connection, also not when the proxy fails.\nWhen unset Warpgate connects directly; proxy environment variables are\nnever used. Read at start only.",

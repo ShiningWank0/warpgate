@@ -1,0 +1,65 @@
+<script lang="ts">
+    import PermissionGate from '../../lib/PermissionGate.svelte'
+    import ChatSettings, {
+        type Field,
+        type Token,
+    } from '../chat/ChatSettings.svelte'
+
+    const fields: Field[] = [
+        { key: 'enabled', label: 'Enabled', kind: 'bool' },
+        { key: 'language', label: 'Language', kind: 'language' },
+        {
+            key: 'channels.approvals',
+            label: 'Approvals channel ID',
+            kind: 'text',
+        },
+        { key: 'channels.alerts', label: 'Alerts channel ID', kind: 'text' },
+        {
+            key: 'channels.periodic_checks',
+            label: 'Periodic checks channel ID',
+            kind: 'text',
+        },
+        {
+            key: 'channels.vulnerabilities',
+            label: 'Vulnerabilities channel ID',
+            kind: 'text',
+        },
+        {
+            key: 'channels.work_logs',
+            label: 'Work logs channel ID',
+            kind: 'text',
+        },
+        {
+            key: 'chat_approval.targets',
+            label: 'Targets decided in Discord',
+            kind: 'list',
+        },
+        {
+            key: 'chat_approval.max_duration',
+            label: 'Longest duration decided in Discord',
+            kind: 'text',
+        },
+        { key: 'alert_events', label: 'Alert events', kind: 'list' },
+        {
+            key: 'record_thread_comments',
+            label: 'Record thread comments',
+            kind: 'bool',
+        },
+        { key: 'admin_url', label: 'Admin interface URL', kind: 'text' },
+    ]
+
+    const tokens: Token[] = [{ key: 'bot_token', label: 'Bot token' }]
+</script>
+
+<div class="container-max-md">
+    <div class="page-summary-bar">
+        <h1>discord settings</h1>
+    </div>
+
+    <PermissionGate
+        perm="configEdit"
+        message="You have no permission to change Discord settings."
+    >
+        <ChatSettings integration="discord" {fields} {tokens} />
+    </PermissionGate>
+</div>

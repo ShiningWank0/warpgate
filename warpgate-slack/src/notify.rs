@@ -11,11 +11,14 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::warn;
 use uuid::Uuid;
+use warpgate_common::ChatLanguage;
 use warpgate_common::chat_approval_policy::check_chat_request;
+use warpgate_common::chat_text::fill;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{SlackCursor, SlackPost, Target, TicketRequest, User};
 
-use crate::press::{Action, button_value, chat_request, refusal_text};
+use crate::lang::{self, Msg};
+use crate::press::{Action, button_value, chat_request};
 use crate::text::{admin_link, fields, inline, plain};
 use crate::{Bot, Settings};
 
@@ -131,14 +134,14 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     advance(bot, now).await
 }
 
-fn duration_text(request: &TicketRequest::Model) -> String {
+fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
     if request.permanent {
-        return "permanent".into();
+        return Msg::Permanent.text(l).into();
     }
     match request.requested_duration_seconds {
-        Some(s) if s % 60 == 0 => format!("{} min", s / 60),
-        Some(s) => format!("{s} s"),
-        None => "not limited".into(),
+        Some(s) if s % 60 == 0 => fill(Msg::Minutes.text(l), &[("n", &(s / 60).to_string())]),
+        Some(s) => fill(Msg::Seconds.text(l), &[("n", &s.to_string())]),
+        None => Msg::NotLimited.text(l).into(),
     }
 }
 
@@ -162,42 +165,62 @@ pub async fn compose(
     let target = Target::Entity::find_by_id(request.target_id)
         .one(&bot.db)
         .await?;
-    let mut who = user
-        .as_ref()
-        .map_or_else(|| "deleted user".into(), |u| inline(&u.username, 100));
+    // The language in force now: a message updated after a reload is
+    // written in the new language
+    let l = s.language;
+    let mut who = user.as_ref().map_or_else(
+        || Msg::DeletedUser.text(l).into(),
+        |u| inline(&u.username, 100),
+    );
     if user.as_ref().is_some_and(|u| u.is_agent) {
-        who.push_str(" (agent)");
+        who = fill(Msg::Agent.text(l), &[("user", &who)]);
     }
-    let target = target.map_or_else(|| "deleted target".into(), |t| inline(&t.name, 100));
+    let target = target.map_or_else(
+        || Msg::DeletedTarget.text(l).into(),
+        |t| inline(&t.name, 100),
+    );
+    let id = request.id.to_string();
 
     let decided = request.status != TicketRequestStatus::Pending;
-    let title = match request.status {
-        TicketRequestStatus::Pending => "Access request",
-        TicketRequestStatus::Approved => "Request approved",
-        TicketRequestStatus::Denied => "Request denied",
+    let (title, notice) = match request.status {
+        TicketRequestStatus::Pending => (Msg::PendingTitle, Msg::PendingNotice),
+        TicketRequestStatus::Approved => (Msg::ApprovedTitle, Msg::ApprovedNotice),
+        TicketRequestStatus::Denied => (Msg::DeniedTitle, Msg::DeniedNotice),
     };
     let mut lines = vec![
-        format!("Requester: {who}"),
-        format!("Target: {target}"),
-        format!("Duration: {}", duration_text(&request)),
-        format!("Reason: {}", inline(&request.description, 300)),
-        format!("Request: {}", request.id),
+        fill(Msg::RequesterLine.text(l), &[("who", &who)]),
+        fill(Msg::TargetLine.text(l), &[("target", &target)]),
+        fill(
+            Msg::DurationLine.text(l),
+            &[("duration", &duration_text(l, &request))],
+        ),
+        fill(
+            Msg::ReasonLine.text(l),
+            &[("reason", &inline(&request.description, 300))],
+        ),
+        fill(Msg::RequestLine.text(l), &[("id", &id)]),
     ];
     if decided {
         let by = match request.resolved_by_user_id {
             Some(uid) => User::Entity::find_by_id(uid)
                 .one(&bot.db)
                 .await?
-                .map_or_else(|| "a deleted user".into(), |u| inline(&u.username, 100)),
-            None => "automatic approval".into(),
+                .map_or_else(
+                    || Msg::DeletedDecider.text(l).into(),
+                    |u| inline(&u.username, 100),
+                ),
+            None => Msg::AutomaticApproval.text(l).into(),
         };
-        lines.push(format!("Decided by: {by}"));
+        lines.push(fill(Msg::DecidedByLine.text(l), &[("by", &by)]));
         if let Some(reason) = &request.deny_reason {
-            lines.push(format!("Deny reason: {}", inline(reason, 300)));
+            lines.push(fill(
+                Msg::DenyReasonLine.text(l),
+                &[("reason", &inline(reason, 300))],
+            ));
         }
     }
     let mut blocks = vec![
-        json!({"type": "header", "text": plain(title)}),
+        json!({"type": "header", "text": plain(title.text(l))}),
         fields(&lines),
     ];
     if !decided {
@@ -205,26 +228,29 @@ pub async fn compose(
             Ok(()) => blocks.push(json!({
                 "type": "actions",
                 "elements": [
-                    {"type": "button", "style": "primary", "text": plain("Approve"),
+                    {"type": "button", "style": "primary", "text": plain(Msg::ApproveButton.text(l)),
                      "action_id": Action::Approve.action_id(), "value": button_value(Action::Approve, request.id)},
-                    {"type": "button", "style": "danger", "text": plain("Deny"),
+                    {"type": "button", "style": "danger", "text": plain(Msg::DenyButton.text(l)),
                      "action_id": Action::Deny.action_id(), "value": button_value(Action::Deny, request.id)},
                 ],
             })),
             Err(refusal) => blocks.push(json!({
                 "type": "context",
-                "elements": [plain(&format!(
-                    "Decide in the Warpgate admin interface ({}).",
-                    refusal_text(refusal)
+                "elements": [plain(&fill(
+                    Msg::DecideInAdmin.text(l),
+                    &[("refusal", lang::policy_refusal(refusal).text(l))],
                 ))],
             })),
         }
     }
     if let Some(base) = &s.admin_url {
-        blocks.push(admin_link(&format!("{base}#/status/requests")));
+        blocks.push(admin_link(
+            &format!("{base}#/status/requests"),
+            Msg::OpenInWarpgate.text(l),
+        ));
     }
     // The fallback text (notifications) carries nothing untrusted
-    let text = format!("Warpgate: {} {}", title.to_lowercase(), request.id);
+    let text = fill(notice.text(l), &[("id", &id)]);
     Ok(Some((
         json!({
             "text": text,

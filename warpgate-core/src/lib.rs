@@ -7,6 +7,7 @@ pub mod appearance_marks;
 pub mod approvals;
 pub mod auth;
 mod auth_state_store;
+pub mod chat_settings;
 pub mod cluster;
 mod config_providers;
 pub mod consts;

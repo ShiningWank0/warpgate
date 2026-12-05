@@ -26,12 +26,15 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
-use warpgate_common::{Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore};
+use warpgate_common::{
+    ChatLanguage, Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, SlackPost, SlackUserLink, Target, TicketRequest, User, UserAdminRoleAssignment,
+    AdminRole, ChatIntegrationSettings, SlackPost, SlackUserLink, Target, TicketRequest, User,
+    UserAdminRoleAssignment,
 };
 
 use crate::net::{Net, ProxyAddr, TestNet};
@@ -121,9 +124,15 @@ impl FakeApi {
             auth: auth.into(),
             body: body.clone(),
         });
-        let bot = format!("Bearer {BOT_TOKEN}");
+        // The tokens the fake workspace knows
+        let bot = [BOT_TOKEN, "xoxb-second-bot-token"]
+            .iter()
+            .any(|t| auth == format!("Bearer {t}"));
+        let app = [APP_TOKEN, "xapp-second-app-token"]
+            .iter()
+            .any(|t| auth == format!("Bearer {t}"));
         match method {
-            "apps.connections.open" if auth == format!("Bearer {APP_TOKEN}") => {
+            "apps.connections.open" if app => {
                 let mut urls = self.urls.lock().await;
                 let url = if urls.is_empty() {
                     format!(
@@ -135,14 +144,14 @@ impl FakeApi {
                 };
                 json!({"ok": true, "url": url})
             }
-            "chat.postMessage" if auth == bot => {
+            "chat.postMessage" if bot => {
                 let n = self.ts.fetch_add(1, Ordering::SeqCst);
                 json!({"ok": true, "channel": body["channel"], "ts": format!("1700000000.{n:06}")})
             }
-            "chat.update" if auth == bot => {
+            "chat.update" if bot => {
                 json!({"ok": true, "channel": body["channel"], "ts": body["ts"]})
             }
-            "chat.postEphemeral" if auth == bot => json!({"ok": true, "message_ts": "1.2"}),
+            "chat.postEphemeral" if bot => json!({"ok": true, "message_ts": "1.2"}),
             _ => json!({"ok": false, "error": "invalid_auth"}),
         }
     }
@@ -530,6 +539,8 @@ fn bot_with(db: &DatabaseConnection, net: &Net, slack: SlackConfig) -> Arc<Bot> 
         app_id: RwLock::new(None),
         wake: Notify::new(),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
+        problem: std::sync::Mutex::new(None),
     })
 }
 
@@ -702,7 +713,7 @@ async fn requests_and_buttons_through_the_proxy() {
     notify::run_once(&bot).await.unwrap();
     assert_eq!(fake.calls("chat.postMessage").await.len(), 3);
 
-    crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -965,7 +976,7 @@ async fn a_refusing_proxy_leads_to_no_direct_connection() {
     notify::run_once(&bot).await.unwrap();
     let id = request(&db, agent, listed).await;
     notify::run_once(&bot).await.unwrap();
-    crate::start_socket(bot.clone(), net);
+    let _socket = crate::start_socket(bot.clone(), net);
     eventually("two refused CONNECTs", || {
         let proxied = proxied.clone();
         async move { proxied.connects.lock().await.len() >= 2 }
@@ -1007,7 +1018,7 @@ async fn direct_connection_and_a_refused_socket_url() {
         "wss://evil.test/link/".to_string(),
     ]);
     let bot = bot_with(&db, &net, slack_config(None));
-    crate::start_socket(bot.clone(), net);
+    let _socket = crate::start_socket(bot.clone(), net);
     let _conn = tokio::time::timeout(Duration::from_secs(15), conns.recv())
         .await
         .unwrap()
@@ -1019,6 +1030,559 @@ async fn direct_connection_and_a_refused_socket_url() {
         async move { bot.app_id.read().await.is_some() }
     })
     .await;
+}
+
+/// With `slack.language: ja` everything people see is Japanese: the post,
+/// its buttons, the refusals and answers to presses, and the update. After
+/// a reload to `en`, the next update of a message is English.
+#[tokio::test]
+async fn japanese_posts_updates_and_refusals() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.language = ChatLanguage::Ja;
+    let bot = bot_with(&db, &net, config);
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let unlisted = target(&db, "prod-db").await;
+    notify::run_once(&bot).await.unwrap();
+    let eligible = request(&db, agent, listed).await;
+    let elsewhere = request(&db, agent, unlisted).await;
+    notify::run_once(&bot).await.unwrap();
+
+    let posted = fake.calls("chat.postMessage").await;
+    assert_eq!(posted.len(), 2);
+    let body_for = |id: Uuid| {
+        posted
+            .iter()
+            .find(|c| c.body.to_string().contains(&id.to_string()))
+            .unwrap()
+            .body
+            .clone()
+    };
+    let post = body_for(eligible);
+    assert_eq!(
+        post["text"].as_str().unwrap(),
+        format!("Warpgate：アクセス申請 {eligible}")
+    );
+    assert_eq!(post["blocks"][0]["text"]["text"], "アクセス申請");
+    let fields: Vec<_> = post["blocks"][1]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(fields[0], "申請者：agent-ci（エージェント）");
+    assert_eq!(fields[1], "ターゲット：db-replica");
+    assert_eq!(fields[2], "期間：10 分");
+    assert!(fields[3].starts_with("理由：check disk"), "{fields:?}");
+    assert_eq!(fields[4], format!("申請 ID：{eligible}"));
+    let buttons = &post["blocks"][2]["elements"];
+    assert_eq!(buttons[0]["text"]["text"], "承認");
+    assert_eq!(buttons[1]["text"]["text"], "却下");
+    // IDs and values stay as they are
+    assert_eq!(buttons[0]["action_id"], APPROVE_ACTION);
+    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}"));
+    let all = post.to_string();
+    assert!(all.contains("|Warpgate で開く>"), "{all}");
+    for english in ["Requester", "Target:", "Approve\"", "Open in Warpgate"] {
+        assert!(!all.contains(english), "{english} in {all}");
+    }
+    assert!(body_for(elsewhere).to_string().contains(
+        "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
+    ));
+
+    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+    let ts = message_ts(&db, eligible).await;
+    let ok = PressArgs {
+        envelope: "j-0",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: &ts,
+        action: APPROVE_ACTION,
+        request_id: eligible,
+    };
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "j-1",
+            channel: "C0OTHER",
+            ..ok
+        },
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "実行しませんでした：申請の承認・却下は別のチャンネルで行います。"
+    );
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "j-2",
+            user: OUTSIDER,
+            ..ok
+        },
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "実行しませんでした：Slack アカウントが Warpgate ユーザーに紐付けられていません。"
+    );
+    let answer = press_and_answer(&fake, &conn, &ok).await;
+    assert_eq!(answer, format!("申請 {eligible} を承認しました。"));
+    assert_eq!(status(&db, eligible).await, TicketRequestStatus::Approved);
+
+    notify::run_once(&bot).await.unwrap();
+    let updates = fake.calls("chat.update").await;
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    let update = &updates[0].body;
+    assert_eq!(
+        update["text"].as_str().unwrap(),
+        format!("Warpgate：申請 {eligible} が承認されました")
+    );
+    assert_eq!(update["blocks"][0]["text"]["text"], "申請が承認されました");
+    assert!(update.to_string().contains("決定した人：alice"), "{update}");
+
+    // Switched to English by a reload: the next update is in English
+    bot.config.lock().await.store.slack.language = ChatLanguage::En;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        elsewhere,
+        Some(approver),
+        Some("not now".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let updates = fake.calls("chat.update").await;
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    let update = updates[1].body.to_string();
+    assert!(update.contains("Request denied"), "{update}");
+    assert!(update.contains("Deny reason: not now"), "{update}");
+    assert!(update.contains("Requester: agent-ci (agent)"), "{update}");
+}
+
+/// A secret backend that holds the second token pair (fields `bot` and
+/// `app`), and can be made to fail.
+#[derive(Default)]
+struct FakeSecrets {
+    fail: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeSecrets {
+    fn fail(&self, fail: bool) {
+        self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl warpgate_common::secrets::SecretResolver for FakeSecrets {
+    async fn resolve(
+        &self,
+        reference: &warpgate_common::SecretRef,
+    ) -> Result<Secret<String>, warpgate_common::secrets::SecretError> {
+        use std::sync::atomic::Ordering;
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        match reference.field.as_str() {
+            _ if self.fail.load(Ordering::SeqCst) => {
+                Err(warpgate_common::secrets::SecretError::NotFound {
+                    path: reference.path.clone(),
+                })
+            }
+            "bot" => Ok(Secret::new("xoxb-second-bot-token".into())),
+            "app" => Ok(Secret::new("xapp-second-app-token".into())),
+            _ => Err(warpgate_common::secrets::SecretError::NotFound {
+                path: reference.path.clone(),
+            }),
+        }
+    }
+}
+
+async fn save(db: &DatabaseConnection, values: Value, bot: &str, app: &str) {
+    save_tokens(db, values, Some(bot), Some(app)).await;
+}
+
+async fn save_tokens(db: &DatabaseConnection, values: Value, bot: Option<&str>, app: Option<&str>) {
+    use sea_orm::EntityTrait;
+    let row = ChatIntegrationSettings::ActiveModel {
+        integration: Set("slack".into()),
+        values: Set(values),
+        bot_token: Set(bot.map(Into::into)),
+        app_token: Set(app.map(Into::into)),
+        updated: Set(OffsetDateTime::now_utc()),
+    };
+    ChatIntegrationSettings::Entity::delete_many()
+        .exec(db)
+        .await
+        .unwrap();
+    ChatIntegrationSettings::Entity::insert(row)
+        .exec_without_returning(db)
+        .await
+        .unwrap();
+    warpgate_core::chat_settings::changed().notify_waiters();
+}
+
+/// Settings saved in the admin interface win over the file and apply while
+/// running: a new channel, new tokens (a new connection), switched off, and
+/// a broken setting (nothing runs, the reason is shown).
+#[tokio::test]
+async fn settings_saved_in_the_admin_interface_apply_while_running() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let test = TestNet {
+        tls: tls.client.clone(),
+        api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+        direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+    };
+    // The file: switched on, channel C0APPROVE, no tokens anywhere
+    let store = WarpgateConfigStore {
+        slack: slack_config(None),
+        ..Default::default()
+    };
+    let config = Arc::new(Mutex::new(WarpgateConfig { store }));
+    let secrets = Arc::new(FakeSecrets::default());
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: config.clone(),
+        secrets: secrets.clone(),
+        test: Some(test),
+    };
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let posted_to = |channel: &'static str| {
+        let fake = fake.clone();
+        async move {
+            fake.calls("chat.postMessage")
+                .await
+                .iter()
+                .filter(|c| c.body["channel"] == channel)
+                .count()
+        }
+    };
+
+    // Tokens saved in the admin interface; the channel from the file
+    save(&db, json!({}), BOT_TOKEN, APP_TOKEN).await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    let _conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("running", || async {
+        crate::status() == crate::Status::Running { problem: None }
+    })
+    .await;
+    request(&db, agent, listed).await;
+    eventually("a post to the file's channel", || async {
+        posted_to(CHANNEL).await == 1
+    })
+    .await;
+
+    // A channel saved in the admin interface wins over the file's
+    save(
+        &db,
+        json!({"channels": {"approvals": "C0WEBCHAN"}}),
+        BOT_TOKEN,
+        APP_TOKEN,
+    )
+    .await;
+    request(&db, agent, listed).await;
+    eventually("a post to the saved channel", || async {
+        posted_to("C0WEBCHAN").await == 1
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 1);
+
+    // New tokens: a new connection, made with the new app-level token, and
+    // posts with the new bot token
+    save(
+        &db,
+        json!({"channels": {"approvals": "C0WEBCHAN"}}),
+        "xoxb-second-bot-token",
+        "xapp-second-app-token",
+    )
+    .await;
+    let _conn2 = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let opens = fake.calls("apps.connections.open").await;
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[1].auth, "Bearer xapp-second-app-token");
+    request(&db, agent, listed).await;
+    eventually("a post with the new bot token", || async {
+        fake.calls("chat.postMessage")
+            .await
+            .iter()
+            .any(|c| c.auth == "Bearer xoxb-second-bot-token")
+    })
+    .await;
+
+    // The same tokens from the file's secret:// references instead: read
+    // from the backend, no new connection
+    {
+        let mut config = config.lock().await;
+        config.store.slack.bot_token = Some("secret://vault/kv/slack#bot".into());
+        config.store.slack.app_token = Some("secret://vault/kv/slack#app".into());
+    }
+    let web_channel = json!({"channels": {"approvals": "C0WEBCHAN"}});
+    save_tokens(&db, web_channel.clone(), None, None).await;
+    eventually("tokens read from the backend", || async {
+        secrets.asked() >= 2
+    })
+    .await;
+
+    // The backend fails: the connection goes on with the tokens read
+    // earlier, and the problem is shown
+    secrets.fail(true);
+    warpgate_core::chat_settings::changed().notify_waiters();
+    eventually("running with the problem shown", || async {
+        matches!(crate::status(), crate::Status::Running { problem: Some(p) } if p.contains("could not be read"))
+    })
+    .await;
+    let posts = fake.calls("chat.postMessage").await.len();
+    request(&db, agent, listed).await;
+    eventually("still posting", || async {
+        fake.calls("chat.postMessage").await.len() > posts
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 2);
+    // Not asked again at every check, only after a change or a minute
+    let asked = secrets.asked();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(secrets.asked(), asked);
+
+    // A change that needs a new connection: none is made with a token read
+    // earlier
+    save_tokens(&db, web_channel.clone(), Some(BOT_TOKEN), None).await;
+    eventually("stopped", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be read"))
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 2);
+
+    // The backend answers again: started with the secrets
+    secrets.fail(false);
+    save_tokens(&db, web_channel, None, None).await;
+    let _conn3 = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("running", || async {
+        crate::status() == crate::Status::Running { problem: None }
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 3);
+
+    // Switched off in the admin interface: nothing more is posted
+    save(
+        &db,
+        json!({"enabled": false, "channels": {"approvals": "C0WEBCHAN"}}),
+        "xoxb-second-bot-token",
+        "xapp-second-app-token",
+    )
+    .await;
+    eventually("off", || async { crate::status() == crate::Status::Off }).await;
+    let before = fake.calls("chat.postMessage").await.len();
+    request(&db, agent, listed).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(fake.calls("chat.postMessage").await.len(), before);
+
+    // A broken setting: nothing runs, and the reason is shown
+    save(
+        &db,
+        json!({"team_id": "not-a-team"}),
+        "xoxb-second-bot-token",
+        "xapp-second-app-token",
+    )
+    .await;
+    eventually("failed", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("team_id"))
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 3);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fake.calls("chat.postMessage").await.len(), before);
+
+    // A saved token that cannot be decrypted (encrypted with a key this
+    // node does not have): nothing runs, and the reason is shown
+    save(
+        &db,
+        json!({}),
+        "wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "xapp-second-app-token",
+    )
+    .await;
+    eventually("failed", || async {
+        matches!(crate::status(), crate::Status::Failed { reason } if reason.contains("could not be decrypted"))
+    })
+    .await;
+    request(&db, agent, listed).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 3);
+    assert_eq!(fake.calls("chat.postMessage").await.len(), before);
+    supervisor.abort();
+}
+
+/// A press from the channel used before the admin interface moved the
+/// approvals elsewhere is refused; a press handled by a connection that was
+/// replaced or stopped decides nothing. Both leave the request pending.
+#[tokio::test]
+async fn old_channels_and_retired_connections_decide_nothing() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::run_once(&bot).await.unwrap();
+    let first = request(&db, agent, listed).await;
+    let second = request(&db, agent, listed).await;
+    notify::run_once(&bot).await.unwrap();
+
+    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+
+    // The approvals channel moved in the admin interface: a press on the
+    // message in the old channel is refused
+    save_tokens(
+        &db,
+        json!({"channels": {"approvals": "C0MOVED"}}),
+        None,
+        None,
+    )
+    .await;
+    let ts = message_ts(&db, first).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "o-1",
+            team: TEAM,
+            user: APPROVER,
+            channel: CHANNEL,
+            ts: &ts,
+            action: APPROVE_ACTION,
+            request_id: first,
+        },
+    )
+    .await;
+    assert_eq!(answer, "Not done: requests are decided in another channel.");
+    assert_eq!(status(&db, first).await, TicketRequestStatus::Pending);
+
+    // Back to the file's channel; then this connection is replaced: what
+    // it still handles decides nothing
+    save_tokens(&db, json!({}), None, None).await;
+    assert!(bot.settings().await.is_some());
+    drop(crate::Running {
+        wanted: crate::Wanted {
+            bot: crate::Token {
+                value: Secret::new(BOT_TOKEN.into()),
+                from: crate::TokenFrom::Environment,
+                problem: None,
+            },
+            app: crate::Token {
+                value: Secret::new(APP_TOKEN.into()),
+                from: crate::TokenFrom::Environment,
+                problem: None,
+            },
+            proxy: None,
+        },
+        bot: bot.clone(),
+        tasks: vec![],
+    });
+    assert!(bot.settings().await.is_none());
+    let ts = message_ts(&db, second).await;
+    conn.send
+        .send(press(&PressArgs {
+            envelope: "o-2",
+            team: TEAM,
+            user: APPROVER,
+            channel: CHANNEL,
+            ts: &ts,
+            action: APPROVE_ACTION,
+            request_id: second,
+        }))
+        .await
+        .unwrap();
+    eventually("the press acknowledged", || async {
+        conn.acks.lock().await.contains(&"o-2".to_string())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(status(&db, second).await, TicketRequestStatus::Pending);
+    assert!(fake.calls("chat.update").await.is_empty());
+}
+
+/// What the admin interface checks before saving: every value present,
+/// also while the integration is off (when the workspace and channel may
+/// still be missing).
+#[test]
+fn values_are_checked_before_saving() {
+    let mut off = SlackConfig::default();
+    assert_eq!(crate::check(&off, None), Ok(()));
+    off.proxy = Some("socks5://127.0.0.1:1080".into());
+    assert!(crate::check(&off, None).is_err());
+    off.proxy = None;
+    off.team_id = Some("acme".into());
+    assert!(crate::check(&off, None).is_err());
+    let mut on = slack_config(None);
+    assert_eq!(crate::check(&on, None), Ok(()));
+    on.team_id = None;
+    assert!(crate::check(&on, None).is_err());
 }
 
 #[test]
