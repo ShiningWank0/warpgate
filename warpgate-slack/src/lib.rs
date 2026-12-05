@@ -37,12 +37,15 @@ use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
 use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::slack_ids::{is_channel_id, is_team_id};
-use warpgate_common::{ChatLanguage, Secret, SecretRef, SlackConfig, WarpgateConfig};
+use warpgate_common::{ChatLanguage, Secret, SecretRef, SlackConfig, StoredSecret, WarpgateConfig};
 use warpgate_core::Services;
+use warpgate_core::chat_settings::{self, Integration, TokenSlot};
+use warpgate_db_entities::ChatIntegrationSettings;
 
 pub use crate::net::{ProxyAddr, check_socket_url};
 
@@ -146,7 +149,8 @@ pub(crate) struct Bot {
     pub api: api::SlackApi,
     /// Warpgate's configuration as it is now: it is reloaded while running,
     /// and every scan and every button press reads its `slack` section
-    /// afresh through [`Bot::settings`].
+    /// afresh (with the settings saved in the admin interface laid over it)
+    /// through [`Bot::settings`].
     pub config: Arc<Mutex<WarpgateConfig>>,
     /// The app ID Slack named in the current connection's `hello`. Until it
     /// is known, every button press is refused.
@@ -155,19 +159,89 @@ pub(crate) struct Bot {
     pub wake: Notify,
     /// Whether a configuration that does not validate was already reported.
     pub reported_invalid: std::sync::atomic::AtomicBool,
+    /// Set when this connection was replaced or stopped: from then on it
+    /// decides nothing (a press already being handled is refused).
+    pub retired: std::sync::atomic::AtomicBool,
+    /// Why the connection to Slack does not work right now, for the admin
+    /// interface. Cleared when Slack says hello.
+    pub problem: std::sync::Mutex<Option<String>>,
+}
+
+/// The `slack` section in force: the file's, with the settings saved in the
+/// admin interface laid over it (see `warpgate_core::chat_settings`).
+pub(crate) async fn effective(
+    db: &DatabaseConnection,
+    file: &SlackConfig,
+) -> Result<(SlackConfig, Option<ChatIntegrationSettings::Model>), String> {
+    let row = chat_settings::load(db, Integration::Slack)
+        .await
+        .map_err(|_| "the settings saved in the admin interface could not be read".to_string())?;
+    let merged = chat_settings::overlay(
+        Integration::Slack,
+        file,
+        &chat_settings::saved_values(row.as_ref()),
+    )?;
+    Ok((merged, row))
+}
+
+/// Whether a `slack` section (as it would be in force) is usable: the same
+/// checks as at start. While it is switched off, the workspace and channel
+/// may still be missing, but every value that is there is checked.
+pub fn check(config: &SlackConfig, external_host: Option<&str>) -> Result<(), String> {
+    let mut probe = config.clone();
+    if !config.enabled {
+        probe.team_id.get_or_insert_with(|| "T000".into());
+        probe
+            .channels
+            .approvals
+            .get_or_insert_with(|| "C000".into());
+    }
+    Settings::from_config(&probe, external_host)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Whether a token typed into the admin interface has the right form.
+pub fn check_token(slot: TokenSlot, token: &str) -> Result<(), String> {
+    let kind = match slot {
+        TokenSlot::Bot => TokenKind::Bot,
+        TokenSlot::App => TokenKind::App,
+    };
+    if token_is_well_formed(kind, token) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the {} must start with {} and hold no spaces",
+            kind.name(),
+            kind.prefix()
+        ))
+    }
 }
 
 impl Bot {
     /// The settings in force now. `None` when the integration was switched
-    /// off or the reloaded `slack` section no longer validates: then nothing
-    /// is posted and no button decides anything until it is fixed.
+    /// off or the settings no longer validate: then nothing is posted and no
+    /// button decides anything until it is fixed.
     pub async fn settings(&self) -> Option<Settings> {
         use std::sync::atomic::Ordering;
-        let config = self.config.lock().await;
-        if !config.store.slack.enabled {
+        if self.retired.load(Ordering::SeqCst) {
             return None;
         }
-        match Settings::from_config(&config.store.slack, config.store.external_host.as_deref()) {
+        let (file, external_host) = {
+            let config = self.config.lock().await;
+            (
+                config.store.slack.clone(),
+                config.store.external_host.clone(),
+            )
+        };
+        let checked = match effective(&self.db, &file).await {
+            Ok((merged, _)) if !merged.enabled => return None,
+            Ok((merged, _)) => {
+                Settings::from_config(&merged, external_host.as_deref()).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        };
+        match checked {
             Ok(settings) => {
                 self.reported_invalid.store(false, Ordering::Relaxed);
                 Some(settings)
@@ -178,6 +252,12 @@ impl Bot {
                 }
                 None
             }
+        }
+    }
+
+    pub fn set_problem(&self, problem: Option<String>) {
+        if let Ok(mut slot) = self.problem.lock() {
+            *slot = problem;
         }
     }
 }
@@ -203,6 +283,13 @@ impl TokenKind {
         }
     }
 
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Bot => "bot token",
+            Self::App => "app-level token",
+        }
+    }
+
     const fn prefix(self) -> &'static str {
         match self {
             Self::Bot => "xoxb-",
@@ -220,110 +307,382 @@ pub(crate) fn token_is_well_formed(kind: TokenKind, token: &str) -> bool {
         && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Where a token in force came from.
+#[derive(Clone, PartialEq, Eq)]
+enum TokenFrom {
+    Saved,
+    Reference(String),
+    Environment,
+}
+
+/// A token in force. `problem` is set when its `secret://` reference could
+/// not be read again and the token read earlier is still used.
+#[derive(Clone)]
+struct Token {
+    value: Secret<String>,
+    from: TokenFrom,
+    problem: Option<String>,
+}
+
+/// The token in force: one saved in the admin interface, else the file's
+/// `secret://` reference, else the environment variable.
+///
+/// `earlier` is the token of the running connection. A reference it was read
+/// from is asked again only when `fresh`; if asking fails, the earlier token
+/// is kept with the problem noted, so that a secret backend that is briefly
+/// unreachable does not cut a working connection.
 async fn load_token(
     kind: TokenKind,
+    saved: Option<StoredSecret>,
     reference: Option<&String>,
     secrets: &dyn SecretResolver,
-) -> Result<Secret<String>, String> {
-    let token = match reference {
-        Some(reference) => {
+    earlier: Option<&Token>,
+    fresh: bool,
+) -> Result<Token, String> {
+    let from = match (&saved, reference) {
+        (Some(_), _) => TokenFrom::Saved,
+        (None, Some(reference)) => TokenFrom::Reference(reference.clone()),
+        (None, None) => TokenFrom::Environment,
+    };
+    let earlier = earlier.filter(|t| t.from == from && matches!(from, TokenFrom::Reference(_)));
+    let token = match (saved, reference) {
+        (Some(saved), _) => saved
+            .reveal()
+            .map_err(|e| format!("the saved {} could not be decrypted: {e}", kind.name()))?
+            .expose_secret()
+            .clone(),
+        (None, Some(reference)) => {
             let reference = SecretRef::from_str(reference).map_err(|_| {
                 format!(
-                    "{} must be a secret:// reference; put the token itself in {}",
+                    "{} must be a secret:// reference; put the token itself in {} or save it in the admin interface",
                     kind.key(),
                     kind.env()
                 )
             })?;
-            secrets
-                .resolve(&reference)
-                .await
-                .map_err(|_| format!("the {} secret could not be read", kind.key()))?
-                .expose_secret()
-                .clone()
+            if let (Some(earlier), false) = (earlier, fresh) {
+                return Ok(earlier.clone());
+            }
+            if let Ok(value) = secrets.resolve(&reference).await {
+                value.expose_secret().clone()
+            } else {
+                let problem = format!("the {} secret could not be read", kind.key());
+                return match earlier {
+                    Some(earlier) => Ok(Token {
+                        problem: Some(problem),
+                        ..earlier.clone()
+                    }),
+                    None => Err(problem),
+                };
+            }
         }
-        None => std::env::var(kind.env())
-            .map_err(|_| format!("no token: set {} or {}", kind.env(), kind.key()))?,
+        (None, None) => std::env::var(kind.env()).map_err(|_| {
+            format!(
+                "no {}: save it in the admin interface, or set {} or {}",
+                kind.name(),
+                kind.env(),
+                kind.key()
+            )
+        })?,
     };
     let token = token.trim().to_string();
     if !token_is_well_formed(kind, &token) {
         return Err(format!(
-            "the Slack token from {} is malformed (expected {}…)",
-            kind.env(),
+            "the Slack {} is malformed (expected {}…)",
+            kind.name(),
             kind.prefix()
         ));
     }
-    Ok(Secret::new(token))
+    Ok(Token {
+        value: Secret::new(token),
+        from,
+        problem: None,
+    })
 }
 
-/// Starts the integration if `slack.enabled` is set. Problems are logged
-/// and leave the integration off; they never stop Warpgate.
-pub async fn spawn(services: &Services) {
-    let (config, external_host) = {
-        let config = services.config.lock().await;
+/// What a connection to Slack is made with. A change of any of it means a
+/// new connection.
+struct Wanted {
+    bot: Token,
+    app: Token,
+    proxy: Option<ProxyAddr>,
+}
+
+impl Wanted {
+    fn same(&self, other: &Self) -> bool {
+        self.bot.value.expose_secret() == other.bot.value.expose_secret()
+            && self.app.value.expose_secret() == other.app.value.expose_secret()
+            && self.proxy == other.proxy
+    }
+
+    /// Why a token read earlier is still used, if one is
+    fn secret_problem(&self) -> Option<&String> {
+        self.bot.problem.as_ref().or(self.app.problem.as_ref())
+    }
+}
+
+/// The running app's tasks; dropping it stops them.
+struct Running {
+    wanted: Wanted,
+    bot: Arc<Bot>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.bot
+            .retired
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// The integration's state on this node, for the admin interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Off,
+    Running { problem: Option<String> },
+    Failed { reason: String },
+}
+
+static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status::Off);
+
+pub fn status() -> Status {
+    STATUS.lock().map_or(Status::Off, |s| s.clone())
+}
+
+fn set_status(status: Status) {
+    if let Ok(mut slot) = STATUS.lock() {
+        *slot = status;
+    }
+}
+
+/// What the supervisor works with.
+pub(crate) struct Ctx {
+    pub db: DatabaseConnection,
+    pub config: Arc<Mutex<WarpgateConfig>>,
+    pub secrets: Arc<dyn SecretResolver>,
+    /// Where connections go in tests
+    #[cfg(test)]
+    pub test: Option<net::TestNet>,
+}
+
+/// The connection wanted now: `Ok(None)` when switched off, `Err` with the
+/// reason when the settings in force cannot be used (then nothing runs).
+///
+/// `earlier` is what the running connection was made with; secret references
+/// it was read from are asked again only when `fresh` (see [`load_token`]).
+async fn wanted(
+    ctx: &Ctx,
+    earlier: Option<&Wanted>,
+    fresh: bool,
+) -> Result<Option<Wanted>, String> {
+    let (file, external_host) = {
+        let config = ctx.config.lock().await;
         (
             config.store.slack.clone(),
             config.store.external_host.clone(),
         )
     };
-    if !config.enabled {
-        return;
+    let (merged, row) = effective(&ctx.db, &file).await?;
+    if !merged.enabled {
+        return Ok(None);
     }
-    let settings = match Settings::from_config(&config, external_host.as_deref()) {
-        Ok(settings) => settings,
-        Err(e) => {
-            error!(error = %e, "Slack integration not started");
-            return;
-        }
-    };
-    let secrets = services.secret_backends.as_ref();
-    let tokens = match (
-        load_token(TokenKind::Bot, config.bot_token.as_ref(), secrets).await,
-        load_token(TokenKind::App, config.app_token.as_ref(), secrets).await,
-    ) {
-        (Ok(bot), Ok(app)) => api::Tokens { bot, app },
-        (Err(e), _) | (_, Err(e)) => {
-            error!(error = %e, "Slack integration not started");
-            return;
-        }
-    };
-    let net = net::Net::new(settings.proxy.clone());
-    let api = match api::SlackApi::new(&net, tokens) {
-        Ok(api) => api,
-        Err(e) => {
-            error!(error = %e, "Slack integration not started");
-            return;
-        }
-    };
+    let settings =
+        Settings::from_config(&merged, external_host.as_deref()).map_err(|e| e.to_string())?;
+    let secrets = ctx.secrets.as_ref();
+    let bot = load_token(
+        TokenKind::Bot,
+        chat_settings::saved_token(row.as_ref(), TokenSlot::Bot),
+        merged.bot_token.as_ref(),
+        secrets,
+        earlier.map(|w| &w.bot),
+        fresh,
+    )
+    .await?;
+    let app = load_token(
+        TokenKind::App,
+        chat_settings::saved_token(row.as_ref(), TokenSlot::App),
+        merged.app_token.as_ref(),
+        secrets,
+        earlier.map(|w| &w.app),
+        fresh,
+    )
+    .await?;
+    Ok(Some(Wanted {
+        bot,
+        app,
+        proxy: settings.proxy,
+    }))
+}
+
+fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
+    #[allow(unused_mut)]
+    let mut net = net::Net::new(wanted.proxy.clone());
+    #[cfg(test)]
+    {
+        net.test = ctx.test.clone();
+    }
+    let api = api::SlackApi::new(
+        &net,
+        api::Tokens {
+            bot: wanted.bot.value.clone(),
+            app: wanted.app.value.clone(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let bot = Arc::new(Bot {
-        db: services.db.clone(),
+        db: ctx.db.clone(),
         api,
-        config: services.config.clone(),
+        config: ctx.config.clone(),
         app_id: RwLock::new(None),
         wake: Notify::new(),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
+        problem: std::sync::Mutex::new(None),
     });
-    start_socket(bot.clone(), net);
-    start_posting(bot);
-    if let Some(proxy) = &settings.proxy {
-        info!(%proxy, "Slack integration started (through the proxy)");
-    } else {
-        info!("Slack integration started");
+    let mut tasks = start_socket(bot.clone(), net);
+    tasks.push(start_posting(bot.clone()));
+    Ok(Running { wanted, bot, tasks })
+}
+
+/// Runs the integration for as long as Warpgate runs: starts it when it is
+/// switched on, and reconnects with the new values when the tokens or the
+/// proxy change (in the file, the environment at start, or the admin
+/// interface). Problems are logged and leave the integration off; they
+/// never stop Warpgate.
+pub async fn spawn(services: &Services) {
+    supervise(&Ctx {
+        db: services.db.clone(),
+        config: services.config.clone(),
+        secrets: services.secret_backends.clone(),
+        #[cfg(test)]
+        test: None,
+    })
+    .await;
+}
+
+pub(crate) async fn supervise(ctx: &Ctx) {
+    let mut running: Option<Running> = None;
+    let mut reported: Option<String> = None;
+    let mut fresh = true;
+    let mut last_fresh = tokio::time::Instant::now();
+    loop {
+        if fresh {
+            last_fresh = tokio::time::Instant::now();
+        }
+        // Registered before reading, so that a change saved meanwhile is not missed
+        let notified = chat_settings::changed().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let earlier = running.as_ref().map(|r| &r.wanted);
+        match wanted(ctx, earlier, fresh).await {
+            // A secret could not be read again: the connection made with the
+            // token read earlier goes on, but no new one is made with it
+            Ok(Some(wanted))
+                if wanted.secret_problem().is_some()
+                    && running.as_ref().is_some_and(|r| r.wanted.same(&wanted)) =>
+            {
+                let problem = wanted.secret_problem().cloned();
+                if let Some(p) = problem.as_ref().filter(|_| reported != problem) {
+                    warn!(problem = %p, "Slack integration keeps its connection with the token read earlier");
+                }
+                reported.clone_from(&problem);
+                if let Some(r) = running.as_mut() {
+                    r.wanted = wanted;
+                }
+                set_status(Status::Running { problem });
+            }
+            Ok(Some(wanted)) if wanted.secret_problem().is_some() => {
+                let e = wanted.secret_problem().cloned().unwrap_or_default();
+                if running.take().is_some() || reported.as_ref() != Some(&e) {
+                    error!(error = %e, "Slack integration not started");
+                }
+                set_status(Status::Failed { reason: e.clone() });
+                reported = Some(e);
+            }
+            Ok(Some(wanted)) => {
+                if running.as_ref().is_none_or(|r| !r.wanted.same(&wanted)) {
+                    let restart = running.take().is_some();
+                    let proxy = wanted.proxy.clone();
+                    match start(ctx, wanted) {
+                        Ok(r) => {
+                            running = Some(r);
+                            reported = None;
+                            match (&proxy, restart) {
+                                (Some(proxy), false) => {
+                                    info!(%proxy, "Slack integration started (through the proxy)");
+                                }
+                                (None, false) => info!("Slack integration started"),
+                                (_, true) => {
+                                    info!("Slack integration reconnected with new settings")
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if reported.as_ref() != Some(&e) {
+                                error!(error = %e, "Slack integration not started");
+                            }
+                            set_status(Status::Failed { reason: e.clone() });
+                            reported = Some(e);
+                        }
+                    }
+                } else if let Some(r) = running.as_mut() {
+                    // Same connection; keep what was read now (a secret read
+                    // again after a problem clears it)
+                    if r.wanted.secret_problem().is_some() {
+                        info!("Slack integration secrets readable again");
+                        reported = None;
+                    }
+                    r.wanted = wanted;
+                }
+                if let Some(r) = &running {
+                    let problem = r.bot.problem.lock().ok().and_then(|p| p.clone());
+                    set_status(Status::Running { problem });
+                }
+            }
+            Ok(None) => {
+                if running.take().is_some() {
+                    info!("Slack integration stopped");
+                }
+                reported = None;
+                set_status(Status::Off);
+            }
+            Err(e) => {
+                if running.take().is_some() || reported.as_ref() != Some(&e) {
+                    error!(error = %e, "Slack integration not started");
+                }
+                set_status(Status::Failed { reason: e.clone() });
+                reported = Some(e);
+            }
+        }
+        // Secret references are asked again after a change saved in the
+        // admin interface, and at least once a minute
+        let notified = tokio::time::timeout(CHECK_EVERY, notified).await;
+        fresh = notified.is_ok() || last_fresh.elapsed() >= SECRETS_EVERY;
     }
 }
 
+/// How often the settings in force are read again
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// How often secret references of a running connection are read again
+const SECRETS_EVERY: Duration = Duration::from_secs(60);
+
 /// Runs the Socket Mode connection; each button press is handled in a task
 /// of its own.
-pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net) {
-    tokio::spawn(async move {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let runner = tokio::spawn({
-            let bot = bot.clone();
-            async move { socket::run(&bot, &net, tx).await }
-        });
+pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net) -> Vec<JoinHandle<()>> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let runner = tokio::spawn({
+        let bot = bot.clone();
+        async move { socket::run(&bot, &net, tx).await }
+    });
+    let events = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
                 socket::Event::Hello { app_id } => {
                     *bot.app_id.write().await = app_id;
+                    bot.set_problem(None);
                 }
                 socket::Event::BlockActions(payload) => {
                     let bot = bot.clone();
@@ -331,15 +690,13 @@ pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net) {
                 }
             }
         }
-        if let Err(e) = runner.await {
-            warn!(error = %e, "Slack Socket Mode task ended");
-        }
     });
+    vec![runner, events]
 }
 
 /// Posts new requests and shows decisions, every few seconds and right after
 /// a decision made from Slack.
-pub(crate) fn start_posting(bot: Arc<Bot>) {
+pub(crate) fn start_posting(bot: Arc<Bot>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             if let Err(e) = notify::run_once(&bot).await {
@@ -347,5 +704,5 @@ pub(crate) fn start_posting(bot: Arc<Bot>) {
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
         }
-    });
+    })
 }

@@ -31,11 +31,16 @@ use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
 use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
-use warpgate_common::{ChatLanguage, DiscordConfig, Secret, SecretRef, WarpgateConfig};
+use warpgate_common::{
+    ChatLanguage, DiscordConfig, Secret, SecretRef, StoredSecret, WarpgateConfig,
+};
 use warpgate_core::Services;
+use warpgate_core::chat_settings::{self, Integration, TokenSlot};
+use warpgate_db_entities::ChatIntegrationSettings;
 
 pub use crate::http::is_snowflake;
 
@@ -45,7 +50,7 @@ pub(crate) fn at<'a>(value: &'a serde_json::Value, pointer: &str) -> &'a serde_j
     value.pointer(pointer).unwrap_or(&NULL)
 }
 
-const TOKEN_ENV: &str = "WARPGATE_DISCORD_BOT_TOKEN";
+pub const TOKEN_ENV: &str = "WARPGATE_DISCORD_BOT_TOKEN";
 
 /// The configuration, checked and with defaults applied.
 #[derive(Clone, Debug)]
@@ -153,28 +158,86 @@ pub(crate) struct Bot {
     pub http: http::DiscordHttp,
     /// Warpgate's configuration as it is now: it is reloaded while running,
     /// and every scan and every button press reads its `discord` section
-    /// afresh through [`Bot::settings`].
+    /// afresh (with the settings saved in the admin interface laid over it)
+    /// through [`Bot::settings`].
     pub config: Arc<Mutex<WarpgateConfig>>,
     /// The settings at start. Only what cannot change without reconnecting
-    /// comes from here: the Gateway intents.
+    /// comes from here: the Gateway intents (a change reconnects, see
+    /// [`spawn`]).
     pub started: Settings,
     /// The bot's own user id, once READY arrived; its messages are not comments.
     pub bot_user_id: RwLock<Option<String>>,
     /// Whether a configuration that does not validate was already reported.
     pub reported_invalid: std::sync::atomic::AtomicBool,
+    /// Set when this connection was replaced or stopped: from then on it
+    /// decides nothing (a press already being handled is refused).
+    pub retired: std::sync::atomic::AtomicBool,
+    /// Why the Gateway connection does not work, for the admin interface.
+    pub problem: std::sync::Mutex<Option<String>>,
+}
+
+/// The `discord` section in force: the file's, with the settings saved in
+/// the admin interface laid over it (see `warpgate_core::chat_settings`).
+pub(crate) async fn effective(
+    db: &DatabaseConnection,
+    file: &DiscordConfig,
+) -> Result<(DiscordConfig, Option<ChatIntegrationSettings::Model>), String> {
+    let row = chat_settings::load(db, Integration::Discord)
+        .await
+        .map_err(|_| "the settings saved in the admin interface could not be read".to_string())?;
+    let merged = chat_settings::overlay(
+        Integration::Discord,
+        file,
+        &chat_settings::saved_values(row.as_ref()),
+    )?;
+    Ok((merged, row))
+}
+
+/// Whether a `discord` section (as it would be in force) is usable: the
+/// same checks as at start, also while it is switched off.
+pub fn check(config: &DiscordConfig, external_host: Option<&str>) -> Result<(), String> {
+    Settings::from_config(config, external_host)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Whether a token typed into the admin interface has the right form.
+pub fn check_token(token: &str) -> Result<(), String> {
+    if token_is_well_formed(token) {
+        Ok(())
+    } else {
+        Err("the bot token must be ASCII without spaces".into())
+    }
+}
+
+fn token_is_well_formed(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
 impl Bot {
     /// The settings in force now. `None` when the integration was switched
-    /// off or the reloaded `discord` section no longer validates: then nothing
-    /// is posted and no button decides anything until it is fixed.
+    /// off or the settings no longer validate: then nothing is posted and no
+    /// button decides anything until it is fixed.
     pub async fn settings(&self) -> Option<Settings> {
         use std::sync::atomic::Ordering;
-        let config = self.config.lock().await;
-        if !config.store.discord.enabled {
+        if self.retired.load(Ordering::SeqCst) {
             return None;
         }
-        match Settings::from_config(&config.store.discord, config.store.external_host.as_deref()) {
+        let (file, external_host) = {
+            let config = self.config.lock().await;
+            (
+                config.store.discord.clone(),
+                config.store.external_host.clone(),
+            )
+        };
+        let checked = match effective(&self.db, &file).await {
+            Ok((merged, _)) if !merged.enabled => return None,
+            Ok((merged, _)) => {
+                Settings::from_config(&merged, external_host.as_deref()).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        };
+        match checked {
             Ok(settings) => {
                 self.reported_invalid.store(false, Ordering::Relaxed);
                 Some(settings)
@@ -189,87 +252,342 @@ impl Bot {
     }
 }
 
+/// Where a token in force came from.
+#[derive(Clone, PartialEq, Eq)]
+enum TokenFrom {
+    Saved,
+    Reference(String),
+    Environment,
+}
+
+/// A token in force. `problem` is set when its `secret://` reference could
+/// not be read again and the token read earlier is still used.
+#[derive(Clone)]
+struct Token {
+    value: Secret<String>,
+    from: TokenFrom,
+    problem: Option<String>,
+}
+
+/// The token in force: one saved in the admin interface, else the file's
+/// `secret://` reference, else the environment variable.
+///
+/// `earlier` is the token of the running connection. A reference it was read
+/// from is asked again only when `fresh`; if asking fails, the earlier token
+/// is kept with the problem noted, so that a secret backend that is briefly
+/// unreachable does not cut a working connection.
 async fn load_token(
+    saved: Option<StoredSecret>,
     config: &DiscordConfig,
     secrets: &dyn SecretResolver,
-) -> Result<Secret<String>, String> {
-    let token = match &config.bot_token {
-        Some(reference) => {
+    earlier: Option<&Token>,
+    fresh: bool,
+) -> Result<Token, String> {
+    let from = match (&saved, &config.bot_token) {
+        (Some(_), _) => TokenFrom::Saved,
+        (None, Some(reference)) => TokenFrom::Reference(reference.clone()),
+        (None, None) => TokenFrom::Environment,
+    };
+    let earlier = earlier.filter(|t| t.from == from && matches!(from, TokenFrom::Reference(_)));
+    let token = match (saved, &config.bot_token) {
+        (Some(saved), _) => saved
+            .reveal()
+            .map_err(|e| format!("the saved bot token could not be decrypted: {e}"))?
+            .expose_secret()
+            .clone(),
+        (None, Some(reference)) => {
             let reference = SecretRef::from_str(reference).map_err(|_| {
-                "discord.bot_token must be a secret:// reference; put the token itself in WARPGATE_DISCORD_BOT_TOKEN".to_string()
+                "discord.bot_token must be a secret:// reference; put the token itself in WARPGATE_DISCORD_BOT_TOKEN or save it in the admin interface".to_string()
             })?;
-            secrets
-                .resolve(&reference)
-                .await
-                .map_err(|_| "the discord.bot_token secret could not be read".to_string())?
-                .expose_secret()
-                .clone()
+            if let (Some(earlier), false) = (earlier, fresh) {
+                return Ok(earlier.clone());
+            }
+            if let Ok(value) = secrets.resolve(&reference).await {
+                value.expose_secret().clone()
+            } else {
+                let problem = "the discord.bot_token secret could not be read".to_string();
+                return match earlier {
+                    Some(earlier) => Ok(Token {
+                        problem: Some(problem),
+                        ..earlier.clone()
+                    }),
+                    None => Err(problem),
+                };
+            }
         }
-        None => std::env::var(TOKEN_ENV)
-            .map_err(|_| format!("no bot token: set {TOKEN_ENV} or discord.bot_token"))?,
+        (None, None) => std::env::var(TOKEN_ENV).map_err(|_| {
+            format!(
+                "no bot token: save it in the admin interface, or set {TOKEN_ENV} or discord.bot_token"
+            )
+        })?,
     };
     let token = token.trim().to_string();
     // A token is ASCII without whitespace; anything else would also break the header
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+    if !token_is_well_formed(&token) {
         return Err("the Discord bot token is malformed".into());
     }
-    Ok(Secret::new(token))
+    Ok(Token {
+        value: Secret::new(token),
+        from,
+        problem: None,
+    })
 }
 
-/// Starts the integration if `discord.enabled` is set. Problems are logged
-/// and leave the integration off; they never stop Warpgate.
-pub async fn spawn(services: &Services) {
-    let (config, external_host) = {
-        let config = services.config.lock().await;
+/// What the Gateway connection is made with. A change of any of it means a
+/// new connection.
+struct Wanted {
+    token: Token,
+    settings: Settings,
+}
+
+impl Wanted {
+    fn same(&self, other: &Self) -> bool {
+        self.token.value.expose_secret() == other.token.value.expose_secret()
+            && self.settings.intents() == other.settings.intents()
+    }
+
+    /// Why a token read earlier is still used, if it is
+    const fn secret_problem(&self) -> Option<&String> {
+        self.token.problem.as_ref()
+    }
+}
+
+/// The running bot's tasks; dropping it stops them.
+struct Running {
+    wanted: Wanted,
+    bot: Arc<Bot>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.bot
+            .retired
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// The integration's state on this node, for the admin interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Off,
+    Running { problem: Option<String> },
+    Failed { reason: String },
+}
+
+static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status::Off);
+
+pub fn status() -> Status {
+    STATUS.lock().map_or(Status::Off, |s| s.clone())
+}
+
+fn set_status(status: Status) {
+    if let Ok(mut slot) = STATUS.lock() {
+        *slot = status;
+    }
+}
+
+/// What the supervisor works with.
+pub(crate) struct Ctx {
+    pub db: DatabaseConnection,
+    pub config: Arc<Mutex<WarpgateConfig>>,
+    pub secrets: Arc<dyn SecretResolver>,
+    /// The REST base and Gateway URL in tests
+    #[cfg(test)]
+    pub test: Option<(Url, String)>,
+}
+
+/// The connection wanted now: `Ok(None)` when switched off, `Err` with the
+/// reason when the settings in force cannot be used (then nothing runs).
+///
+/// `earlier` is what the running connection was made with; a secret
+/// reference it was read from is asked again only when `fresh` (see
+/// [`load_token`]).
+async fn wanted(
+    ctx: &Ctx,
+    earlier: Option<&Wanted>,
+    fresh: bool,
+) -> Result<Option<Wanted>, String> {
+    let (file, external_host) = {
+        let config = ctx.config.lock().await;
         (
             config.store.discord.clone(),
             config.store.external_host.clone(),
         )
     };
-    if !config.enabled {
-        return;
+    let (merged, row) = effective(&ctx.db, &file).await?;
+    if !merged.enabled {
+        return Ok(None);
     }
-    let settings = match Settings::from_config(&config, external_host.as_deref()) {
-        Ok(settings) => settings,
-        Err(e) => {
-            error!(error = %e, "Discord integration not started");
-            return;
-        }
-    };
-    let token = match load_token(&config, services.secret_backends.as_ref()).await {
-        Ok(token) => token,
-        Err(e) => {
-            error!(error = %e, "Discord integration not started");
-            return;
-        }
-    };
+    let settings =
+        Settings::from_config(&merged, external_host.as_deref()).map_err(|e| e.to_string())?;
+    let token = load_token(
+        chat_settings::saved_token(row.as_ref(), TokenSlot::Bot),
+        &merged,
+        ctx.secrets.as_ref(),
+        earlier.map(|w| &w.token),
+        fresh,
+    )
+    .await?;
+    Ok(Some(Wanted { token, settings }))
+}
+
+fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
     #[allow(clippy::unwrap_used)] // a constant that parses
     let base = Url::parse(http::API_BASE).unwrap();
-    let http = match http::DiscordHttp::new(token.clone(), base) {
-        Ok(http) => http,
-        Err(e) => {
-            error!(error = %e, "Discord integration not started");
-            return;
+    #[allow(unused_mut)]
+    let mut gateway_url = None;
+    #[cfg(test)]
+    let base = match &ctx.test {
+        Some((rest, gateway)) => {
+            gateway_url = Some(gateway.clone());
+            rest.clone()
         }
+        None => base,
     };
-    start(
-        Arc::new(Bot {
-            db: services.db.clone(),
-            http,
-            config: services.config.clone(),
-            started: settings,
-            bot_user_id: RwLock::new(None),
-            reported_invalid: std::sync::atomic::AtomicBool::new(false),
-        }),
-        token,
-        None,
-    );
-    info!("Discord integration started");
+    let http =
+        http::DiscordHttp::new(wanted.token.value.clone(), base).map_err(|e| e.to_string())?;
+    let bot = Arc::new(Bot {
+        db: ctx.db.clone(),
+        http,
+        config: ctx.config.clone(),
+        started: wanted.settings.clone(),
+        bot_user_id: RwLock::new(None),
+        reported_invalid: std::sync::atomic::AtomicBool::new(false),
+        retired: std::sync::atomic::AtomicBool::new(false),
+        problem: std::sync::Mutex::new(None),
+    });
+    let tasks = start(bot.clone(), wanted.token.value.clone(), gateway_url);
+    Ok(Running { wanted, bot, tasks })
 }
+
+/// Runs the integration for as long as Warpgate runs: starts it when it is
+/// switched on, and reconnects with the new values when the token or the
+/// intents (`record_thread_comments`) change (in the file, the environment
+/// at start, or the admin interface). Problems are logged and leave the
+/// integration off; they never stop Warpgate.
+pub async fn spawn(services: &Services) {
+    supervise(&Ctx {
+        db: services.db.clone(),
+        config: services.config.clone(),
+        secrets: services.secret_backends.clone(),
+        #[cfg(test)]
+        test: None,
+    })
+    .await;
+}
+
+pub(crate) async fn supervise(ctx: &Ctx) {
+    let mut running: Option<Running> = None;
+    let mut reported: Option<String> = None;
+    let mut fresh = true;
+    let mut last_fresh = tokio::time::Instant::now();
+    loop {
+        if fresh {
+            last_fresh = tokio::time::Instant::now();
+        }
+        // Registered before reading, so that a change saved meanwhile is not missed
+        let notified = chat_settings::changed().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let earlier = running.as_ref().map(|r| &r.wanted);
+        match wanted(ctx, earlier, fresh).await {
+            // The secret could not be read again: the connection made with
+            // the token read earlier goes on, but no new one is made with it
+            Ok(Some(wanted))
+                if wanted.secret_problem().is_some()
+                    && running.as_ref().is_some_and(|r| r.wanted.same(&wanted)) =>
+            {
+                let problem = wanted.secret_problem().cloned();
+                if let Some(p) = problem.as_ref().filter(|_| reported != problem) {
+                    warn!(problem = %p, "Discord integration keeps its connection with the token read earlier");
+                }
+                reported.clone_from(&problem);
+                if let Some(r) = running.as_mut() {
+                    r.wanted = wanted;
+                }
+                set_status(Status::Running { problem });
+            }
+            Ok(Some(wanted)) if wanted.secret_problem().is_some() => {
+                let e = wanted.secret_problem().cloned().unwrap_or_default();
+                if running.take().is_some() || reported.as_ref() != Some(&e) {
+                    error!(error = %e, "Discord integration not started");
+                }
+                set_status(Status::Failed { reason: e.clone() });
+                reported = Some(e);
+            }
+            Ok(Some(wanted)) => {
+                if running.as_ref().is_none_or(|r| !r.wanted.same(&wanted)) {
+                    let restart = running.take().is_some();
+                    match start_bot(ctx, wanted) {
+                        Ok(r) => {
+                            running = Some(r);
+                            reported = None;
+                            if restart {
+                                info!("Discord integration reconnected with new settings");
+                            } else {
+                                info!("Discord integration started");
+                            }
+                        }
+                        Err(e) => {
+                            if reported.as_ref() != Some(&e) {
+                                error!(error = %e, "Discord integration not started");
+                            }
+                            set_status(Status::Failed { reason: e.clone() });
+                            reported = Some(e);
+                        }
+                    }
+                } else if let Some(r) = running.as_mut() {
+                    // Same connection; keep what was read now (a secret read
+                    // again after a problem clears it)
+                    if r.wanted.secret_problem().is_some() {
+                        info!("Discord integration secret readable again");
+                        reported = None;
+                    }
+                    r.wanted = wanted;
+                }
+                if let Some(r) = &running {
+                    let problem = r.bot.problem.lock().ok().and_then(|p| p.clone());
+                    set_status(Status::Running { problem });
+                }
+            }
+            Ok(None) => {
+                if running.take().is_some() {
+                    info!("Discord integration stopped");
+                }
+                reported = None;
+                set_status(Status::Off);
+            }
+            Err(e) => {
+                if running.take().is_some() || reported.as_ref() != Some(&e) {
+                    error!(error = %e, "Discord integration not started");
+                }
+                set_status(Status::Failed { reason: e.clone() });
+                reported = Some(e);
+            }
+        }
+        // The secret reference is asked again after a change saved in the
+        // admin interface, and at least once a minute
+        let notified = tokio::time::timeout(CHECK_EVERY, notified).await;
+        fresh = notified.is_ok() || last_fresh.elapsed() >= SECRETS_EVERY;
+    }
+}
+
+/// How often the settings in force are read again
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// How often the secret reference of a running connection is read again
+const SECRETS_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs the Gateway connection and the notification loops. `gateway_url`
 /// overrides the URL from Discord (tests only).
-pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<String>) {
+pub(crate) fn start(
+    bot: Arc<Bot>,
+    token: Secret<String>,
+    gateway_url: Option<String>,
+) -> Vec<JoinHandle<()>> {
     let (events_tx, mut events_rx) = mpsc::channel(256);
     let gateway = gateway::Gateway {
         token,
@@ -277,7 +595,7 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
         allow_plaintext: gateway_url.is_some(),
         hello_timeout: gateway::HELLO_TIMEOUT,
     };
-    tokio::spawn({
+    let gateway_task = tokio::spawn({
         let bot = bot.clone();
         async move {
             let fatal = gateway
@@ -302,10 +620,15 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
                 )
                 .await;
             error!(error = %fatal, "Discord Gateway stopped; notifications continue, buttons and thread comments do not");
+            if let Ok(mut problem) = bot.problem.lock() {
+                *problem = Some(format!(
+                    "Gateway stopped: {fatal}; buttons and thread comments do not work"
+                ));
+            }
         }
     });
 
-    tokio::spawn({
+    let events_task = tokio::spawn({
         let bot = bot.clone();
         async move {
             while let Some(event) = events_rx.recv().await {
@@ -332,7 +655,7 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
         }
     });
 
-    tokio::spawn({
+    let notify_task = tokio::spawn({
         let bot = bot.clone();
         async move {
             loop {
@@ -346,4 +669,5 @@ pub(crate) fn start(bot: Arc<Bot>, token: Secret<String>, gateway_url: Option<St
             }
         }
     });
+    vec![gateway_task, events_task, notify_task]
 }

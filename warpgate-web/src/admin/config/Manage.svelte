@@ -46,6 +46,12 @@
         '/slack': wrap({
             asyncComponent: () => import('./slack/SlackLinks.svelte'),
         }),
+        '/discord/settings': wrap({
+            asyncComponent: () => import('./discord/DiscordSettings.svelte'),
+        }),
+        '/slack/settings': wrap({
+            asyncComponent: () => import('./slack/SlackSettings.svelte'),
+        }),
         '/agents': wrap({
             asyncComponent: () => import('./agents/Agents.svelte'),
         }),
@@ -104,8 +110,16 @@
             href: '/manage/discord',
         },
         {
+            title: 'Discord settings',
+            href: '/manage/discord/settings',
+        },
+        {
             title: 'Slack',
             href: '/manage/slack',
+        },
+        {
+            title: 'Slack settings',
+            href: '/manage/slack/settings',
         },
         {
             title: 'Access roles',

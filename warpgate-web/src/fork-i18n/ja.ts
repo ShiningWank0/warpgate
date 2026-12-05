@@ -418,8 +418,8 @@ const ja: Record<string, string> = {
     'Create agent': 'エージェントを作成',
     // admin/config/discord/DiscordLinks.svelte
     discord: 'Discord',
-    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions, and only for the targets the configuration file allows. People cannot link themselves. The Discord integration itself is configured in the configuration file (":
-        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内かつ設定ファイルで許可されたターゲットに限られます。自分自身で紐付けることはできません。Discord 連携自体は設定ファイル（',
+    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions, and only for the targets the settings allow. People cannot link themselves.":
+        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内かつ設定で許可されたターゲットに限られます。自分自身で紐付けることはできません。',
     'You have no permission to manage Discord links.':
         'Discord の紐付けを管理する権限がありません。',
     'Discord user ID (numeric)': 'Discord ユーザー ID（数値）',
@@ -441,6 +441,43 @@ const ja: Record<string, string> = {
     'Slack user ID': 'Slack ユーザー ID',
     'No Slack accounts are linked.':
         '紐付けられた Slack アカウントはありません。',
+    // admin/config/chat/ChatSettings.svelte
+    Running: '動作中',
+    'Running: {0}': '動作中：{0}',
+    'Not running: {0}': '停止中：{0}',
+    'Saved here': '保存済み',
+    'Use file': '設定ファイルに戻す',
+    'From file': '設定ファイル',
+    'From environment variable': '環境変数',
+    'Not set': '未設定',
+    // admin/config/discord/DiscordSettings.svelte
+    'discord settings': 'Discord 設定',
+    'Discord settings': 'Discord 設定',
+    'You have no permission to change Discord settings.':
+        'Discord の設定を変更する権限がありません。',
+    Language: '言語',
+    'Approvals channel ID': '承認用チャンネル ID',
+    'Alerts channel ID': 'アラート用チャンネル ID',
+    'Periodic checks channel ID': '定期チェック用チャンネル ID',
+    'Vulnerabilities channel ID': '脆弱性用チャンネル ID',
+    'Work logs channel ID': '作業ログ用チャンネル ID',
+    'Targets decided in Discord': 'Discord で承認・却下できるターゲット',
+    'Longest duration decided in Discord':
+        'Discord で承認・却下できる最長の期間',
+    'Alert events': 'アラートにするイベント',
+    'Record thread comments': 'スレッドの発言を記録',
+    'Admin interface URL': '管理画面の URL',
+    'Bot token': 'ボットトークン',
+    // admin/config/slack/SlackSettings.svelte
+    'slack settings': 'Slack 設定',
+    'Slack settings': 'Slack 設定',
+    'You have no permission to change Slack settings.':
+        'Slack の設定を変更する権限がありません。',
+    'Workspace ID': 'ワークスペース ID',
+    'Targets decided in Slack': 'Slack で承認・却下できるターゲット',
+    'Longest duration decided in Slack': 'Slack で承認・却下できる最長の期間',
+    Proxy: 'プロキシ',
+    'App-level token': 'アプリレベルトークン',
     // admin/config/ldap/CreateLdapServer.svelte
     'add an LDAP server': 'LDAP サーバーを追加',
     'Discovered Base DNs:': '検出されたベース DN：',

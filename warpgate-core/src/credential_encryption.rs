@@ -7,10 +7,13 @@ use sea_orm::{
 use tracing::{error, info, warn};
 use warpgate_common::encryption::{Keyring, env_keyring};
 use warpgate_common::{
-    SshHostKeyKind, StoredSecrets, TargetOptions, WarpgateError, emit_runtime_warning,
+    Secret, SshHostKeyKind, StoredSecret, StoredSecrets, TargetOptions, WarpgateError,
+    emit_runtime_warning,
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
-use warpgate_db_entities::{Parameters, SecretBackend, SshClientKey, Target, begin_write};
+use warpgate_db_entities::{
+    ChatIntegrationSettings, Parameters, SecretBackend, SshClientKey, Target, begin_write,
+};
 
 use crate::cluster::alive_nodes;
 
@@ -201,6 +204,18 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
         }
     }
 
+    for row in ChatIntegrationSettings::Entity::find().all(db).await? {
+        for (name, token) in [("bot", &row.bot_token), ("app", &row.app_token)] {
+            if let Some(token) = token
+                && StoredSecret::new(Secret::new(token.clone()))
+                    .reveal()
+                    .is_err()
+            {
+                undecryptable.push(format!("{} {name} token", row.integration));
+            }
+        }
+    }
+
     let parameters = Parameters::Entity::get(db).await?;
     for (kind, key) in [
         (SshHostKeyKind::Ed25519, &parameters.ssh_host_key_ed25519),
@@ -317,6 +332,32 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
             let mut model: SecretBackend::ActiveModel = backend.into();
             model.auth = Set(auth);
             rewritten += update_unless_deleted(model.update(db).await)?;
+        }
+    }
+
+    for id in
+        row_ids::<ChatIntegrationSettings::Entity>(db, ChatIntegrationSettings::Column::Integration)
+            .await?
+    {
+        let Some((txn, row)) = lock_row::<ChatIntegrationSettings::Entity>(db, id).await? else {
+            continue;
+        };
+        let reencrypted = |token: &Option<String>| {
+            let mut secret = StoredSecret::new(Secret::new(token.clone()?));
+            matches!(secret.reencrypt_all(), Ok(true)).then(|| secret.stored_value().to_string())
+        };
+        let (bot, app) = (reencrypted(&row.bot_token), reencrypted(&row.app_token));
+        if bot.is_some() || app.is_some() {
+            let mut model: ChatIntegrationSettings::ActiveModel = row.into();
+            if let Some(bot) = bot {
+                model.bot_token = Set(Some(bot));
+            }
+            if let Some(app) = app {
+                model.app_token = Set(Some(app));
+            }
+            model.update(&txn).await?;
+            txn.commit().await?;
+            rewritten += 1;
         }
     }
 

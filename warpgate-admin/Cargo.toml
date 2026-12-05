@@ -38,8 +38,10 @@ warpgate-common = { path = "../warpgate-common" }
 warpgate-common-http = { path = "../warpgate-common-http" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
+warpgate-discord = { path = "../warpgate-discord" }
 warpgate-ldap = { path = "../warpgate-ldap" }
 warpgate-protocol-ssh = { path = "../warpgate-protocol-ssh" }
+warpgate-slack = { path = "../warpgate-slack" }
 warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
