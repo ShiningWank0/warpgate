@@ -271,6 +271,11 @@ def japanese_access(shared_wg: WarpgateProcess):
     admin = Admin(shared_wg)
     s = _suffix()
     role = admin.post("/roles", {"name": f"接続許可-{s}"})
+    # New roles start with no commands; this one is for an ordinary command
+    admin.put(
+        f"/role/{role['id']}/commands",
+        {"any_command": True, "secrets_unmasked": False, "command_ids": []},
+    )
     user = _user_with_password(admin, f"山田花子-{s}", "パスワード-123", role["id"])
     return admin, user, role
 

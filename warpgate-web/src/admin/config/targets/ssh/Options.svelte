@@ -171,7 +171,6 @@
     let unrestricted = $derived(
         channelKinds.every(({ key }) => options.channelPolicy?.[key] ?? true),
     )
-
 </script>
 
 <Section title="Connection" id="connection">
@@ -411,4 +410,3 @@
         {/if}
     {/if}
 </Section>
-
