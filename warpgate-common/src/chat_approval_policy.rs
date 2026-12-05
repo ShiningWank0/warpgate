@@ -1,30 +1,25 @@
 //! Whether a ticket request may be decided (approved or denied) from chat
-//! (Discord buttons) rather than in the Warpgate admin interface. Kept free of
-//! I/O and of dependencies outside `std`, with booleans and small integers
-//! only, so that the Kani harness in `security/kani/chat_approval.rs` can load
-//! it as-is and check every input.
+//! (the Slack and Discord buttons) rather than in the Warpgate admin
+//! interface. Kept free of I/O and of dependencies outside `std`, with
+//! booleans and small integers only, so that the Kani harness in
+//! `security/kani/chat_approval.rs` can load it as-is and check every input.
 //!
-//! Everything defaults to "no": chat decisions are off unless the operator
-//! lists the target in the configuration file, and even then only for short,
-//! temporary requests, decided by a linked person who holds the permission to
-//! decide requests and is not the requester.
+//! Every pending request for a limited time can be decided from chat once
+//! the integration is set up, by a linked person who holds the permission to
+//! decide requests and is not the requester: the same people who can decide
+//! it in the admin interface.
 
-/// The request side: what is being asked for and how the operator set up chat
-/// approval. Buttons are offered only when this passes.
+/// The request side: what is being asked for and whether chat decisions are
+/// set up. Buttons are offered only when this passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChatRequest {
-    /// Chat approval is configured at all (`discord.chat_approval`).
+    /// The integration is enabled with valid settings and an approvals
+    /// channel.
     pub chat_approval_enabled: bool,
-    /// The target is listed in `discord.chat_approval.targets`.
-    pub target_listed: bool,
     pub permanent: bool,
-    /// The target accepts requests only from holders of one of its roles.
-    pub role_holders_only: bool,
-    /// The requested ticket lifetime, if any. A request without one is never
+    /// The requested duration, if any. A request without one is never
     /// decided from chat.
     pub duration_seconds: Option<u32>,
-    /// `discord.chat_approval.max_duration` in seconds.
-    pub max_duration_seconds: u32,
     /// Still waiting for a decision.
     pub pending: bool,
 }
@@ -32,7 +27,7 @@ pub struct ChatRequest {
 /// The person who pressed the button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChatDecider {
-    /// An administrator linked this Discord account to a Warpgate user.
+    /// An administrator linked this chat account to a Warpgate user.
     pub linked: bool,
     /// That Warpgate user holds the permission to decide ticket requests.
     pub may_manage_requests: bool,
@@ -43,11 +38,8 @@ pub struct ChatDecider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatRefusal {
     Disabled,
-    TargetNotListed,
     Permanent,
-    RoleHoldersOnly,
     NoDuration,
-    TooLong,
     NotPending,
     UnlinkedDecider,
     NoPermission,
@@ -60,23 +52,14 @@ pub const fn check_chat_request(r: ChatRequest) -> Result<(), ChatRefusal> {
     if !r.chat_approval_enabled {
         return Err(ChatRefusal::Disabled);
     }
-    if !r.target_listed {
-        return Err(ChatRefusal::TargetNotListed);
-    }
     if r.permanent {
         return Err(ChatRefusal::Permanent);
-    }
-    if r.role_holders_only {
-        return Err(ChatRefusal::RoleHoldersOnly);
     }
     let Some(duration) = r.duration_seconds else {
         return Err(ChatRefusal::NoDuration);
     };
     if duration == 0 {
         return Err(ChatRefusal::NoDuration);
-    }
-    if duration > r.max_duration_seconds {
-        return Err(ChatRefusal::TooLong);
     }
     if !r.pending {
         return Err(ChatRefusal::NotPending);
@@ -118,11 +101,8 @@ mod tests {
 
     const OK_REQUEST: ChatRequest = ChatRequest {
         chat_approval_enabled: true,
-        target_listed: true,
         permanent: false,
-        role_holders_only: false,
         duration_seconds: Some(600),
-        max_duration_seconds: 3600,
         pending: true,
     };
     const OK_DECIDER: ChatDecider = ChatDecider {
@@ -132,13 +112,13 @@ mod tests {
     };
 
     #[test]
-    fn the_narrow_case_is_allowed() {
+    fn a_pending_limited_request_is_allowed_whatever_its_length() {
         assert_eq!(check_chat_decision(OK_REQUEST, OK_DECIDER), Ok(()));
-        let at_max = ChatRequest {
-            duration_seconds: Some(3600),
+        let long = ChatRequest {
+            duration_seconds: Some(u32::MAX),
             ..OK_REQUEST
         };
-        assert_eq!(check_chat_decision(at_max, OK_DECIDER), Ok(()));
+        assert_eq!(check_chat_decision(long, OK_DECIDER), Ok(()));
     }
 
     #[test]
@@ -153,24 +133,10 @@ mod tests {
             ),
             (
                 ChatRequest {
-                    target_listed: false,
-                    ..OK_REQUEST
-                },
-                ChatRefusal::TargetNotListed,
-            ),
-            (
-                ChatRequest {
                     permanent: true,
                     ..OK_REQUEST
                 },
                 ChatRefusal::Permanent,
-            ),
-            (
-                ChatRequest {
-                    role_holders_only: true,
-                    ..OK_REQUEST
-                },
-                ChatRefusal::RoleHoldersOnly,
             ),
             (
                 ChatRequest {
@@ -185,20 +151,6 @@ mod tests {
                     ..OK_REQUEST
                 },
                 ChatRefusal::NoDuration,
-            ),
-            (
-                ChatRequest {
-                    duration_seconds: Some(3601),
-                    ..OK_REQUEST
-                },
-                ChatRefusal::TooLong,
-            ),
-            (
-                ChatRequest {
-                    max_duration_seconds: 0,
-                    ..OK_REQUEST
-                },
-                ChatRefusal::TooLong,
             ),
             (
                 ChatRequest {

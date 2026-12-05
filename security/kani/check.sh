@@ -76,8 +76,8 @@ redact_unwind=8
 time_limit=5m
 memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case for the job (the workflow's limit must stay above it):
-# 8 harness files + 49 mutants + 11 redaction harnesses at 5 min, and one
-# redaction harness at 10 min = 350 min.
+# 8 harness files + 46 mutants + 11 redaction harnesses at 5 min, and one
+# redaction harness at 10 min = 335 min.
 # Worst case with KANI_SUITE=sftp (its job's limit must stay above it):
 # 8 SFTP harnesses + 12 SFTP mutants at 5 min = 100 min.
 # Worst case with KANI_SUITE=terminal (its job's limit must stay above it):

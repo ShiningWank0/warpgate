@@ -10,11 +10,8 @@ use chat_approval_policy::{
 fn any_request() -> ChatRequest {
     ChatRequest {
         chat_approval_enabled: kani::any(),
-        target_listed: kani::any(),
         permanent: kani::any(),
-        role_holders_only: kani::any(),
         duration_seconds: kani::any(),
-        max_duration_seconds: kani::any(),
         pending: kani::any(),
     }
 }
@@ -27,24 +24,19 @@ fn any_decider() -> ChatDecider {
     }
 }
 
-/// An accepted chat decision is the narrow case only: a listed target, a
-/// pending, temporary request of bounded length, and a linked person with the
-/// permission to decide requests who did not file it.
+/// An accepted chat decision is a pending request for a limited time,
+/// decided by a linked person with the permission to decide requests who did
+/// not file it.
 #[kani::proof]
-fn a_chat_decision_is_only_ever_the_narrow_case() {
+fn a_chat_decision_needs_a_limited_pending_request_and_an_entitled_person() {
     let r = any_request();
     let d = any_decider();
     if check_chat_decision(r, d).is_ok() {
         assert!(r.chat_approval_enabled);
-        assert!(r.target_listed);
         assert!(!r.permanent);
-        assert!(!r.role_holders_only);
         assert!(r.pending);
         match r.duration_seconds {
-            Some(duration) => {
-                assert!(duration > 0);
-                assert!(duration <= r.max_duration_seconds);
-            }
+            Some(duration) => assert!(duration > 0),
             None => panic!("accepted without a duration"),
         }
         assert!(d.linked);

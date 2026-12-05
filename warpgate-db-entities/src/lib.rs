@@ -33,6 +33,7 @@ macro_rules! with_every_entity {
             ProviderSync,
             PublicKeyCredential,
             Recording,
+            RequestableRole,
             Role,
             SecretBackend,
             SlackCursor,
