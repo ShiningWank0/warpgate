@@ -4,7 +4,8 @@ on:
   schedule:
     - cron: '25 12 * * *'
   push:
-    branches: [ '**' ]
+    # Other branches build through pull_request, once per commit
+    branches: [ main ]
     tags: [ 'v*.*.*' ] # Publish semver tags as releases.
   pull_request:
     branches: [ '**' ]
