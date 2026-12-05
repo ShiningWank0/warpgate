@@ -143,7 +143,9 @@
     {#key gen}
         <ItemList {load} showSearch={false}>
             {#snippet item(secret)}
-                <div class="list-group-item px-0 d-flex align-items-center gap-2">
+                <div
+                    class="list-group-item px-0 d-flex align-items-center gap-2"
+                >
                     <strong>{secret.name}</strong>
                     <span class="text-muted small">
                         changed <RelativeDate date={secret.updated} />
