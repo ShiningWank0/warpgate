@@ -187,7 +187,7 @@ mod tests {
         db.execute_unprepared("PRAGMA foreign_keys = ON")
             .await
             .unwrap();
-        migrate_up_to(&db, "mfork00010_agent_credential_optional_expiry").await;
+        migrate_up_to(&db, "mfork00012_agent_credential_optional_expiry").await;
 
         db.execute_unprepared(
             "INSERT INTO users (id, username, description, credential_policy, is_agent) \

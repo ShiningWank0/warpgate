@@ -15,9 +15,7 @@ use warpgate_common::agent_policy::{
     MAX_REASON_CHARS, MAX_REPORT_BODY_BYTES, MAX_REPORT_BODY_JSON_BYTES, MAX_REPORT_TITLE_CHARS,
     ReportRejection,
 };
-use warpgate_common::ticket_request_policy::{
-    auto_approves_request, may_request_target, requests_open,
-};
+use warpgate_common::ticket_request_policy::{auto_approves_request, may_request_target};
 use warpgate_common::{UserId, WarpgateError};
 use warpgate_common_http::{AuthenticatedRequestContext, RequestAuthorization};
 use warpgate_core::ConfigProvider;
@@ -378,7 +376,7 @@ impl Api {
     async fn targets(&self, agent: AgentAuth) -> Result<TargetsResponse, WarpgateError> {
         let services = agent.ctx.services();
         let policy = agent.ctx.parameters().await?;
-        if !requests_open(policy.ticket_self_service_enabled, true) {
+        if !policy.ticket_self_service_enabled {
             return Ok(TargetsResponse::Forbidden(Json(
                 "Self-service tickets are not enabled on this gateway".into(),
             )));

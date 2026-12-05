@@ -15,7 +15,7 @@ pub use warpgate_common::ticket_request_policy::may_request_ticket_for;
 use warpgate_common::ticket_request_policy::{
     Activation, DurationError, RequestStatus, activation, activation_duration,
     auto_approves_request, may_request_permanent, may_request_target, requested_duration,
-    requests_open, resolved_duration,
+    resolved_duration,
 };
 use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::Ticket::TicketOrigin;
@@ -76,13 +76,7 @@ pub async fn create_ticket_request(
 
     let policy = Parameters::Entity::get(db_conn).await?;
 
-    // Read from the database rather than trusted from the caller.
-    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(params.user_id)
-        .one(db_conn)
-        .await?
-        .is_some_and(|user| user.is_agent);
-
-    if !requests_open(policy.ticket_self_service_enabled, requester_is_agent) {
+    if !policy.ticket_self_service_enabled {
         return Err(CreateTicketRequestError::InvalidInput(
             "Self-service tickets are not enabled".into(),
         ));
@@ -104,6 +98,12 @@ pub async fn create_ticket_request(
     let has_access = config_provider
         .authorize_target_by_id(params.user_id, target.id)
         .await?;
+
+    // Read from the database rather than trusted from the caller.
+    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(params.user_id)
+        .one(db_conn)
+        .await?
+        .is_some_and(|user| user.is_agent);
 
     // Return generic "not found" to avoid revealing target existence to unauthorized users.
     // An agent's roles bound what it may ask for, whatever the visibility setting.

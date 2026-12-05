@@ -6,7 +6,7 @@
     "agents": {
       "$ref": "#/$defs/AgentsConfig",
       "default": {
-        "auto_approve": true,
+        "auto_approve": false,
         "credential_max_lifetime": null,
         "reports": {
           "max_per_agent": 10000,
@@ -221,9 +221,9 @@
       "type": "object",
       "properties": {
         "auto_approve": {
-          "description": "Let agent ticket requests within the agent's pre-allowed scope be\napproved without a human: when the same request from a human would be\n(the agent holds a role for the target,\n`ticket_auto_approve_existing_access` is on and the target does not\nrequire approval). On by default. Set to `false` to make every agent\nrequest wait for a human.",
+          "description": "Let agent ticket requests be approved without a human when the same\nrequest from a human would be (the agent holds a role for the target,\n`ticket_auto_approve_existing_access` is on and the target does not\nrequire approval). Off by default: every agent request waits for a human.",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "credential_max_lifetime": {
           "description": "Longest lifetime an administrator may give an agent credential. Unset\n(the default): no cap, and a credential may be issued without an\nexpiry; revoke it to end it. Set: every credential needs an expiry\nwithin this.",

@@ -73,5 +73,4 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(s
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
-ticket_requests	warpgate-common/src/ticket_request_policy.rs	    self_service_enabled || requester_is_agent	    self_service_enabled || true
 agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {

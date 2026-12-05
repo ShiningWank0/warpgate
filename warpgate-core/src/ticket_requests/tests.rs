@@ -589,92 +589,6 @@ mod agents {
         }
     }
 
-    /// With every setting at its default (self-service off, auto-approval of
-    /// existing access on, `agents.auto_approve` on), an agent's request for
-    /// a target its roles grant and that does not require approval is
-    /// approved without a human. Beyond that scope it waits or is refused,
-    /// and a person is refused as before while self-service is off.
-    #[tokio::test]
-    async fn security_invariant_defaults_approve_an_agent_only_within_its_scope() {
-        let db = db().await;
-        let defaults = Parameters::Entity::get(&db).await.unwrap();
-        assert!(!defaults.ticket_self_service_enabled);
-        assert!(defaults.ticket_auto_approve_existing_access);
-        let agents_auto_approve = warpgate_common::AgentsConfig::default().auto_approve;
-        assert!(agents_auto_approve);
-        let provider = Arc::new(ConfigProviderEnum::Database(DatabaseConfigProvider::new(
-            &db,
-        )));
-        let bot = agent(&db, "agent-bot").await;
-        let human = requester(&db, "human").await;
-        let read_only = ssh_target(&db, "read-only", false).await;
-        let change = ssh_target(&db, "change", true).await;
-        ssh_target(&db, "not-granted", false).await;
-        grant(&db, bot, read_only).await;
-        grant(&db, bot, change).await;
-        grant(&db, human, read_only).await;
-
-        let approved = create_ticket_request(
-            &db,
-            &provider,
-            params(bot, "read-only", Some(300), false, agents_auto_approve),
-        )
-        .await
-        .unwrap();
-        assert_eq!(approved.request.status, TicketRequestStatus::Approved);
-        assert_eq!(approved.request.resolved_by_user_id, None);
-        let activated = activate_ticket_request(&db, approved.request.id, bot)
-            .await
-            .unwrap();
-        let ticket = Ticket::Entity::find_by_id(activated.request.ticket_id.unwrap())
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(ticket.user_id, bot);
-        assert!(ticket.expiry.is_some());
-
-        let waiting = create_ticket_request(
-            &db,
-            &provider,
-            params(bot, "change", Some(300), false, agents_auto_approve),
-        )
-        .await
-        .unwrap();
-        assert_eq!(waiting.request.status, TicketRequestStatus::Pending);
-
-        assert!(matches!(
-            create_ticket_request(
-                &db,
-                &provider,
-                params(bot, "not-granted", Some(300), false, agents_auto_approve),
-            )
-            .await,
-            Err(CreateTicketRequestError::TargetNotFound)
-        ));
-        assert!(matches!(
-            create_ticket_request(
-                &db,
-                &provider,
-                params(bot, "read-only", Some(300), true, agents_auto_approve),
-            )
-            .await,
-            Err(CreateTicketRequestError::InvalidInput(_))
-        ));
-
-        // A person, even with the role, is refused while self-service is off
-        assert!(matches!(
-            create_ticket_request(
-                &db,
-                &provider,
-                params(human, "read-only", Some(300), false, agents_auto_approve),
-            )
-            .await,
-            Err(CreateTicketRequestError::InvalidInput(message))
-                if message == "Self-service tickets are not enabled"
-        ));
-    }
-
     #[tokio::test]
     async fn security_invariant_agent_requests_stay_within_roles_and_wait_for_a_human() {
         let db = db().await;
@@ -720,8 +634,8 @@ mod agents {
             Err(CreateTicketRequestError::InvalidInput(_))
         ));
 
-        // With `agents.auto_approve` turned off a human approves, although
-        // the same request from a human is approved automatically.
+        // Without the operator's opt-in a human approves, although the same
+        // request from a human is approved automatically.
         let pending = create_ticket_request(
             &db,
             &provider,

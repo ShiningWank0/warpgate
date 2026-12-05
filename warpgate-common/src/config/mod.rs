@@ -14,7 +14,7 @@ use defaults::{
     _default_kubernetes_listen, _default_mysql_advertised_version, _default_mysql_listen,
     _default_postgres_listen, _default_rdp_listen, _default_recordings_path, _default_retention,
     _default_session_max_age, _default_ssh_inactivity_timeout, _default_ssh_listen,
-    _default_ssh_target_handshake_timeout, _default_true, _default_vnc_listen,
+    _default_ssh_target_handshake_timeout, _default_vnc_listen,
 };
 use poem::http::uri::Authority;
 use poem_openapi::{Enum, Object, Union};
@@ -1086,13 +1086,11 @@ pub struct AgentsConfig {
     #[schemars(with = "Option<String>")]
     pub credential_max_lifetime: Option<Duration>,
 
-    /// Let agent ticket requests within the agent's pre-allowed scope be
-    /// approved without a human: when the same request from a human would be
-    /// (the agent holds a role for the target,
+    /// Let agent ticket requests be approved without a human when the same
+    /// request from a human would be (the agent holds a role for the target,
     /// `ticket_auto_approve_existing_access` is on and the target does not
-    /// require approval). On by default. Set to `false` to make every agent
-    /// request wait for a human.
-    #[serde(default = "_default_true")]
+    /// require approval). Off by default: every agent request waits for a human.
+    #[serde(default)]
     pub auto_approve: bool,
 
     #[serde(default)]
@@ -1103,7 +1101,7 @@ impl Default for AgentsConfig {
     fn default() -> Self {
         Self {
             credential_max_lifetime: None,
-            auto_approve: true,
+            auto_approve: false,
             reports: <_>::default(),
         }
     }

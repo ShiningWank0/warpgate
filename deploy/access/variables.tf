@@ -61,9 +61,9 @@ variable "agent_role_assignments" {
 }
 
 variable "agents_auto_approve" {
-  description = "Emitted as agents.auto_approve in the runtime options: let agent requests for targets in the agent's roles that need no approval skip the human. Set false to have a human approve every agent request."
+  description = "Emitted as agents.auto_approve in the runtime options: let agent requests for targets that need no approval skip the human."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "agent_credential_max_lifetime" {
