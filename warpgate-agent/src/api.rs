@@ -51,6 +51,10 @@ pub struct TicketRequest {
     pub created: String,
     pub resolved_at: Option<String>,
     pub deny_reason: Option<String>,
+    /// admin | slack | discord, when a human denied it (absent from older
+    /// gateways)
+    #[serde(default)]
+    pub denied_via: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

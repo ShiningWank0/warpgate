@@ -17,6 +17,23 @@ pub enum TicketRequestStatus {
     Denied,
 }
 
+/// Where a request was denied
+#[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+#[oai(rename = "TicketRequestDeniedVia", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum TicketRequestDeniedVia {
+    /// The admin interface or the admin API
+    #[sea_orm(string_value = "admin")]
+    Admin,
+    /// A button in Slack
+    #[sea_orm(string_value = "slack")]
+    Slack,
+    /// A button in Discord
+    #[sea_orm(string_value = "discord")]
+    Discord,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Object)]
 #[sea_orm(table_name = "ticket_requests")]
 #[oai(rename = "TicketRequest")]
@@ -36,6 +53,10 @@ pub struct Model {
     pub resolved_at: Option<OffsetDateTime>,
     #[sea_orm(column_type = "Text", nullable)]
     pub deny_reason: Option<String>,
+    // Where the request was denied; none for requests denied before this
+    // was recorded. A plain comment: a doc comment would wrap the enum in
+    // `allOf` in the API schema
+    pub denied_via: Option<TicketRequestDeniedVia>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

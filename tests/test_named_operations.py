@@ -151,33 +151,56 @@ class Test:
         code, out, _ = run("noisy")
         assert code == OUTPUT_LIMIT and len(out) <= 100
 
-        for refused in [
-            "echo-word word=gamma",
-            "echo-word word=alpha;id",
-            "echo-word word=alpha && id",
-            "echo-word word=$(id)",
-            "echo-word word=--help",
-            "echo-word word=alpha word=beta",
-            "echo-word",
-            "ECHO-WORD word=alpha",
-            "id",
-            "sh -c id",
-            "touch-flag",
-        ]:
-            code, out, _ = run(refused)
+        # Each refusal: the request, the reason in the audit record and the
+        # code the client is told on stderr
+        refusals = [
+            ("echo-word word=gamma", "invalid_value", "invalid_value"),
+            ("echo-word word=alpha;id", "invalid_value", "invalid_value"),
+            ("echo-word word=alpha && id", "malformed", "malformed_request"),
+            ("echo-word word=$(id)", "invalid_value", "invalid_value"),
+            ("echo-word word=--help", "invalid_value", "invalid_value"),
+            ("echo-word word=alpha word=beta", "duplicate_argument", "duplicate_argument"),
+            ("echo-word", "missing_argument", "missing_argument"),
+            ("ECHO-WORD word=alpha", "malformed", "malformed_request"),
+            ("id", "unknown_operation", "operation_not_available"),
+            ("sh -c id", "malformed", "malformed_request"),
+            # A change operation that is not allowed reads like a missing one,
+            # also when its arguments are wrong
+            ("touch-flag", "not_permitted", "operation_not_available"),
+            ("touch-flag path=/tmp/x", "unknown_argument", "operation_not_available"),
+        ]
+        notice_of_code = {}
+        for refused, _, code in refusals:
+            exit_code, out, err = run(refused)
             # Refused at the gateway: the exec request fails, nothing runs
-            assert code == 255 and out == b"", refused
+            assert exit_code == 255 and out == b"", refused
+            # The reason is one line on stderr
+            lines = err.decode("ascii").splitlines()
+            notices = [line for line in lines if line.startswith("warpgate: refused: ")]
+            assert len(notices) == 1, (refused, err)
+            assert notices[0].startswith(f"warpgate: refused: {code}: "), (refused, err)
+            assert notices[0].endswith("."), (refused, err)
+            # A fixed line per code: nothing of the request is in it
+            assert notice_of_code.setdefault(code, notices[0]) == notices[0], (refused, err)
 
-        # Records arrive asynchronously: wait until all expected ones are in
-        expected_reasons = {"invalid_value", "malformed", "not_permitted"}
+        # Records arrive asynchronously: wait until all expected ones are in.
+        # Each refusal still leaves exactly one denial record, with its own
+        # finer reason, and no record of a requested or running operation
         deadline = time.monotonic() + 15
         while True:
             denied = logged(shared_wg, user.username, "SshNamedOperationDenied1")
-            reasons = {entry.get("reason") for entry in denied}
-            if expected_reasons <= reasons or time.monotonic() > deadline:
+            if len(denied) >= len(refusals) or time.monotonic() > deadline:
                 break
             time.sleep(0.5)
-        assert expected_reasons <= reasons, reasons
+        assert len(denied) == len(refusals), denied
+        assert sorted(entry.get("reason") for entry in denied) == sorted(
+            reason for _, reason, _ in refusals
+        )
+        requested = logged(shared_wg, user.username, "SshNamedOperationRequested1")
+        refused_requests = {request for request, _, _ in refusals}
+        assert not refused_requests & {entry.get("request") for entry in requested}
+        executed = logged(shared_wg, user.username, "SshExecRequested1")
+        assert not refused_requests & {entry.get("command") for entry in executed}, executed
         # One finished record per accepted operation
         deadline = time.monotonic() + 15
         while True:

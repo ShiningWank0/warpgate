@@ -14,6 +14,7 @@ import requests
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, cargo_root
+from .test_ssh_channel_policy import exec_only
 from .util import wait_port
 
 ADMIN_HEADERS = {"X-Warpgate-Token": "token-value"}
@@ -31,7 +32,9 @@ def _agent_binary() -> Path:
 
 
 class _Gateway:
-    def __init__(self, processes: ProcessManager, tmp: Path, ssh_port: int):
+    def __init__(
+        self, processes: ProcessManager, tmp: Path, ssh_port: int, channel_policy=None
+    ):
         self.wg = processes.start_wg()
         wait_port(self.wg.http_port, for_process=self.wg.process, recv=False)
         wait_port(self.wg.ssh_port, for_process=self.wg.process)
@@ -65,6 +68,7 @@ class _Gateway:
                             auth=sdk.SSHTargetAuth(
                                 sdk.SSHTargetAuthSshTargetPublicKeyAuth(kind="PublicKey")
                             ),
+                            channel_policy=channel_policy,
                         )
                     ),
                 )
@@ -239,6 +243,12 @@ class TestAgentCli:
         error = _json(waited.stdout)["error"]
         assert error["kind"] == "denied"
         assert "not now" in error["message"]
+        # Where a human denied it
+        assert error["reason"] == "denied_by_admin"
+        assert "admin interface" in error["message"]
+        status = _cli(env, "--json", "status", request["id"])
+        assert status.returncode == 0, status.stderr
+        assert _json(status.stdout)["data"]["denied_via"] == "admin"
 
         # Still pending at the deadline
         filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
@@ -246,6 +256,37 @@ class TestAgentCli:
         waited = _cli(env, "--json", "wait", request["id"], "--timeout", "3s")
         assert waited.returncode == 8
         assert "a human must approve" in _json(waited.stdout)["error"]["hint"]
+
+    def test_a_command_the_gateway_refuses_has_its_own_reason(
+        self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
+    ):
+        ssh_port = processes.start_ssh_server(
+            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
+        )
+        wait_port(ssh_port)
+        # This target allows a shell but not exec
+        shell_only = {**exec_only(), "exec": False, "shell": True}
+        gw = _Gateway(processes, tmp_path, ssh_port, channel_policy=shell_only)
+        agent, token = gw.create_agent()
+        env = gw.cli_env(token)
+
+        filed = _cli(env, "--json", "request", gw.target.name, "--duration", "5m", "--reason", "e2e")
+        assert filed.returncode == 0, filed.stderr
+        request = _json(filed.stdout)["data"]
+        assert gw.admin("POST", f"/ticket-requests/{request['id']}/approve").status_code == 200
+        refused = _cli(
+            env, "--json", "ssh", gw.target.name, "--request", request["id"], "--", "echo", "ran"
+        )
+        # not_allowed, not an ssh connection failure
+        assert refused.returncode == 5, refused.stderr
+        assert b"ran" not in refused.stdout
+        error = _json(refused.stderr)["error"]
+        assert error["kind"] == "not_allowed"
+        assert error["reason"] == "channel_not_allowed"
+        assert error["hint"]
+        assert error["request_id"] == request["id"]
+        # ssh's own output still reaches the agent, the gateway's line with it
+        assert b"warpgate: refused: channel_not_allowed: " in refused.stderr
 
     def test_agent_credential_is_confined_to_the_agent_api(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, tmp_path

@@ -13,7 +13,7 @@ unit-logs unit=nginx.service lines=50 since=2h
 ```mermaid
 flowchart LR
     A["エージェント"] -->|"exec 要求"| W{"Warpgate<br/>カタログと型で検査"}
-    W -->|拒否| X["SSH の失敗応答と監査イベント"]
+    W -->|拒否| X["理由の 1 行（標準エラー）、<br/>終了状態 255 と監査イベント"]
     W -->|"正規化した要求"| D{"ターゲットの dispatcher<br/>root 所有のカタログで再検査"}
     D -->|拒否| Y["終了コード 126"]
     D -->|許可| P["登録したプログラムを<br/>シェルを通さず直接起動"]
@@ -251,6 +251,57 @@ spec:
   （`kind` は `env`）として記録します。ターゲットへ届くのは、正規化した要求の 1 行だけです。
 - Warpgate がチャネルを特定できない要求は受け付けません（理由 `unknown_channel`）。
   受け付けたものには必ず終了の記録が 1 つ残るようにするためです。
+
+### クライアントに伝える理由
+
+Warpgate は exec の要求を断るとき、チャネルの標準エラーへ理由を 1 行送り、
+終了状態 255 でチャネルを終えます。要求はターゲットへ送りません。OpenSSH の
+クライアントはこの行をリモートのエラー出力として表示し、終了コード 255 で
+終わります。
+
+```text
+warpgate: refused: invalid_value: An argument's value does not fit the argument's type.
+```
+
+SSH の失敗の応答（`channel_failure`）は使いません。OpenSSH は失敗の応答と一緒に
+届いた標準エラーを表示せずに捨てるため、理由が届かないからです。
+
+`warpgate-agent ssh` はこの行を見つけると、`not_allowed`（終了コード 5）と
+`reason`（下のコード）、次にすることの `hint` を返します
+（[エージェントアカウント](agent-accounts.md)）。
+
+| コード | 監査イベントの `reason` | 意味 |
+| --- | --- | --- |
+| `malformed_request` | `malformed` | 書式が合わない |
+| `request_too_long` | `too_long` | 長すぎる |
+| `operation_not_available` | `unknown_operation`、`not_permitted`、許可されていない操作の引数の誤り | その操作は使えない |
+| `unknown_argument` | `unknown_argument` | 操作が受け取らない引数がある |
+| `duplicate_argument` | `duplicate_argument` | 同じ引数が 2 回以上ある |
+| `missing_argument` | `missing_argument` | 必要な引数がない |
+| `invalid_value` | `invalid_value` | 値が引数の型に合わない（どの引数かは伝えない） |
+| `operations_unavailable` | `channel_policy_not_exec_only`、`catalog_invalid`、`unknown_channel` | このターゲットは今の設定では操作を実行できない |
+| `channel_not_allowed` | （`SshChannelDenied1`） | ターゲットのチャネルポリシーが、その種類の要求を許さない |
+
+- 行はコードごとに決まった文です。要求の文字列、ターゲットの出力、設定の内容は
+  入れません。
+- **存在しない操作と、許可されていない変更の操作は、同じコードにします。操作の
+  区分（読み取り・変更）も伝えません。** エージェントにはカタログを読む手段が
+  ありません（エージェント API にも、見本のカタログの読み取りの操作にも、カタログ
+  の一覧を返すものはありません）。区分や「存在するが許可されていない」を伝えると、
+  許可されていない変更の操作の名前を、試すだけで確かめられてしまいます。
+- Warpgate の検査は引数を権限より先に見るので、許可されていない操作の引数の誤り
+  も `operation_not_available` にします。判定（`decide`）は変えず、伝えるコードを
+  選ぶときだけ、操作が存在して実行できるかを見ます。読み取りの操作はすべて許可
+  されているので、読み取りの操作と、名前で許可された変更の操作では、引数の誤りの
+  種類をそのまま伝えます。
+- 設定に関わる理由（`channel_policy_not_exec_only`、`catalog_invalid`、
+  `unknown_channel`）は 1 つのコードにします。エージェントには直せず、ターゲットの
+  設定を明かさないためです。
+- 監査イベントは変わりません。`reason` は従来どおりの細かい区別のままです。
+- ターゲットの dispatcher は、これまでどおり `warpgate-dispatcher: refused: <理由>`
+  を標準エラーに出し、終了コード 126 で終わります。Warpgate を通った要求を
+  dispatcher が断るのは、Warpgate とターゲットのカタログ（または変更の操作の許可）
+  が食い違うときだけです。
 
 ### 監査と記録
 
