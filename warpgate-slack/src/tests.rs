@@ -27,14 +27,13 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
 use warpgate_common::{
-    ChatLanguage, Secret, SlackConfig, TargetId, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, RoleId, Secret, SlackConfig, UserId, WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-use warpgate_db_entities::Target::TargetKind;
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, SlackPost, SlackUserLink, Target,
-    TicketRequest, User, UserAdminRoleAssignment,
+    AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, RequestableRole, Role, SlackPost,
+    SlackUserLink, TicketRequest, User, UserAdminRoleAssignment,
 };
 
 use crate::net::{Net, ProxyAddr, TestNet};
@@ -439,38 +438,51 @@ async fn link(db: &DatabaseConnection, team: &str, slack: &str, user_id: UserId)
     .unwrap();
 }
 
-async fn target(db: &DatabaseConnection, name: &str) -> TargetId {
-    let id = TargetId(Uuid::new_v4());
-    Target::ActiveModel {
+/// A requestable role `name`, with ticket requests switched on
+async fn target(db: &DatabaseConnection, name: &str) -> RoleId {
+    let id = RoleId(Uuid::new_v4());
+    Role::ActiveModel {
         id: Set(id),
         name: Set(name.into()),
         description: Set(String::new()),
-        kind: Set(TargetKind::Ssh),
-        options: Set(json!({})),
-        rate_limit_bytes_per_second: Set(None),
-        group_id: Set(None),
-        ticket_max_duration_seconds: Set(None),
-        ticket_requests_disabled: Set(false),
-        ticket_require_approval: Set(true),
-        ticket_max_uses: Set(None),
-        require_approval: Set(false),
+        is_default: Set(false),
         provider: Set(None),
-        ticket_requests_role_holders_only: Set(false),
     }
     .insert(db)
     .await
     .unwrap();
+    RequestableRole::ActiveModel {
+        role_id: Set(id),
+        max_duration_seconds: Set(None),
+        requestable_by_role_id: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    let mut parameters: warpgate_db_entities::Parameters::ActiveModel =
+        warpgate_db_entities::Parameters::Entity::get(db)
+            .await
+            .unwrap()
+            .into();
+    parameters.ticket_self_service_enabled = Set(true);
+    parameters.update(db).await.unwrap();
     id
 }
 
-async fn request(db: &DatabaseConnection, user_id: UserId, target_id: TargetId) -> Uuid {
+async fn request_with(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    role_id: RoleId,
+    permanent: bool,
+) -> Uuid {
     let id = Uuid::new_v4();
     TicketRequest::ActiveModel {
         id: Set(id),
         user_id: Set(user_id),
-        target_id: Set(target_id),
+        target_id: Set(None),
+        role_id: Set(Some(role_id)),
         requested_duration_seconds: Set(Some(600)),
-        permanent: Set(false),
+        permanent: Set(permanent),
         description: Set("check disk <!here> @everyone *now* https://example.invalid".into()),
         status: Set(TicketRequestStatus::Pending),
         resolved_by_user_id: Set(None),
@@ -484,6 +496,16 @@ async fn request(db: &DatabaseConnection, user_id: UserId, target_id: TargetId) 
     .await
     .unwrap();
     id
+}
+
+async fn request(db: &DatabaseConnection, user_id: UserId, role_id: RoleId) -> Uuid {
+    request_with(db, user_id, role_id, false).await
+}
+
+/// A request that cannot be decided from chat (a permanent one, filed
+/// before requests asked for a role for a limited time)
+async fn unlisted_request(db: &DatabaseConnection, user_id: UserId, role_id: RoleId) -> Uuid {
+    request_with(db, user_id, role_id, true).await
 }
 
 async fn status(db: &DatabaseConnection, id: Uuid) -> TicketRequestStatus {
@@ -514,8 +536,6 @@ fn slack_config(proxy: Option<&ProxyAddr>) -> SlackConfig {
     config.enabled = true;
     config.team_id = Some(TEAM.into());
     config.channels.approvals = Some(CHANNEL.into());
-    config.chat_approval.targets = vec!["db-replica".into()];
-    config.chat_approval.max_duration = Duration::from_secs(3600);
     config.admin_url = Some("https://gateway.example.invalid/@warpgate/admin".into());
     config.proxy = proxy.map(ProxyAddr::url);
     config
@@ -661,7 +681,7 @@ async fn requests_and_buttons_through_the_proxy() {
     let old = request(&db, agent, listed).await;
     notify::run_once(&bot).await.unwrap();
     let eligible = request(&db, agent, listed).await;
-    let elsewhere = request(&db, agent, unlisted).await;
+    let elsewhere = unlisted_request(&db, agent, unlisted).await;
     let own = request(&db, human, listed).await;
     notify::run_once(&bot).await.unwrap();
 
@@ -703,7 +723,7 @@ async fn requests_and_buttons_through_the_proxy() {
     assert!(has_buttons(&body_for(own)));
     assert!(!has_buttons(&body_for(elsewhere)));
     assert!(body_for(elsewhere).to_string().contains(
-        "Decide in the Warpgate admin interface (this target is not enabled for chat approval)."
+        "Decide in the Warpgate admin interface (permanent access is decided in Warpgate only)."
     ));
     assert!(
         body_for(eligible)
@@ -799,7 +819,7 @@ async fn requests_and_buttons_through_the_proxy() {
         },
     )
     .await;
-    assert!(answer.contains("not enabled"), "{answer}");
+    assert!(answer.contains("decided in Warpgate only"), "{answer}");
     // Wrong workspace: refused, and not answered (the bot token is for the
     // configured workspace only)
     conn.send
@@ -876,7 +896,7 @@ async fn requests_and_buttons_through_the_proxy() {
 
     // The decision replaces the message: result, who, reason, no buttons.
     // A request decided in the admin interface is shown the same way.
-    warpgate_core::ticket_requests::approve_ticket_request(&db, own, Some(approver), Some(false))
+    warpgate_core::ticket_requests::approve_ticket_request(&db, own, Some(approver))
         .await
         .unwrap()
         .unwrap();
@@ -1062,7 +1082,7 @@ async fn japanese_posts_updates_and_refusals() {
     let unlisted = target(&db, "prod-db").await;
     notify::run_once(&bot).await.unwrap();
     let eligible = request(&db, agent, listed).await;
-    let elsewhere = request(&db, agent, unlisted).await;
+    let elsewhere = unlisted_request(&db, agent, unlisted).await;
     notify::run_once(&bot).await.unwrap();
 
     let posted = fake.calls("chat.postMessage").await;
@@ -1088,7 +1108,7 @@ async fn japanese_posts_updates_and_refusals() {
         .map(|f| f["text"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(fields[0], "申請者：agent-ci（エージェント）");
-    assert_eq!(fields[1], "ターゲット：db-replica");
+    assert_eq!(fields[1], "ロール：db-replica");
     assert_eq!(fields[2], "期間：10 分");
     assert!(fields[3].starts_with("理由：check disk"), "{fields:?}");
     assert_eq!(fields[4], format!("申請 ID：{eligible}"));
@@ -1100,11 +1120,11 @@ async fn japanese_posts_updates_and_refusals() {
     assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}"));
     let all = post.to_string();
     assert!(all.contains("|Warpgate で開く>"), "{all}");
-    for english in ["Requester", "Target:", "Approve\"", "Open in Warpgate"] {
+    for english in ["Requester", "Role:", "Approve\"", "Open in Warpgate"] {
         assert!(!all.contains(english), "{english} in {all}");
     }
     assert!(body_for(elsewhere).to_string().contains(
-        "Warpgate の管理画面で承認・却下してください（このターゲットはチャットでの承認の対象外です）。"
+        "Warpgate の管理画面で承認・却下してください（無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます）。"
     ));
 
     let _socket = crate::start_socket(bot.clone(), net.clone());
@@ -1612,14 +1632,17 @@ fn settings_are_checked() {
         |c| c.channels.approvals = Some("#approvals".into()),
         |c| c.channels.approvals = Some("D0DIRECT".into()),
         |c| c.admin_url = Some("http://insecure.example.invalid".into()),
-        |c| c.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600),
     ] {
         let mut c = slack_config(None);
         edit(&mut c);
         assert!(Settings::from_config(&c, None).is_err());
     }
     assert!(!SlackConfig::default().enabled);
-    assert!(SlackConfig::default().chat_approval.targets.is_empty());
+    // No longer used, but a file that still sets them loads
+    let mut c = slack_config(None);
+    c.chat_approval.targets = vec!["db-replica".into()];
+    c.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600);
+    assert!(Settings::from_config(&c, None).is_ok());
 }
 
 #[test]

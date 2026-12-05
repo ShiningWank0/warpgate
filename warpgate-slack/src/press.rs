@@ -415,8 +415,6 @@ async fn decide(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use time::OffsetDateTime;
 
     use super::*;
@@ -463,8 +461,6 @@ mod tests {
             team_id: "T0TEAM".into(),
             approvals_channel: "C0APPROVE".into(),
             notices: Default::default(),
-            chat_targets: HashSet::from(["db".to_string()]),
-            chat_max_duration_seconds: 3600,
             admin_url: None,
             proxy: None,
             language: ChatLanguage::En,
