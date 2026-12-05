@@ -21,6 +21,7 @@ use super::session::TrafficRecording;
 use crate::RCEvent;
 use crate::channel_audit::ChannelAudit;
 use crate::common::{PtyRequest, ServerChannelId};
+use crate::output_mask::{ChannelMask, OutputStream};
 
 /// How far a channel has got through its lifecycle. A channel that is gone is
 /// absent from the registry entirely, so there is no "closed" state to go
@@ -95,6 +96,9 @@ pub struct Channel {
     /// an OpenSSH ControlMaster closes on EOF and would miss it (#2872).
     awaits_exit: bool,
     held_eof: bool,
+    /// Set for shell and exec channels (not SCP, SFTP or port forwards):
+    /// registered secret values are masked in their output and recording
+    pub mask: Option<ChannelMask>,
 }
 
 impl Channel {
@@ -116,10 +120,20 @@ impl Channel {
             traffic_recorder: None,
             awaits_exit,
             held_eof: false,
+            mask: None,
         }
     }
 
+    /// Records the client's input; masked when the channel masks
     pub async fn record_input(&mut self, data: &[u8]) -> anyhow::Result<()> {
+        let masked;
+        let data = match self.mask.as_mut() {
+            Some(mask) => {
+                masked = mask.input(data);
+                &masked[..]
+            }
+            None => data,
+        };
         self.audit.on_input(data).await?;
         if let Some(recorder) = self.traffic_recorder.as_mut() {
             recorder.write_tx(data).await?;
@@ -127,10 +141,62 @@ impl Channel {
         Ok(())
     }
 
-    pub async fn record_output(&mut self, data: &[u8]) -> anyhow::Result<()> {
-        self.audit.on_output(data).await?;
-        if let Some(recorder) = self.traffic_recorder.as_mut() {
-            recorder.write_rx(data).await?;
+    /// Records the target's output, masked when the channel masks, and
+    /// returns what the client gets: the masked output unless
+    /// `client_masked` is false
+    pub async fn record_output(
+        &mut self,
+        stream: OutputStream,
+        data: bytes::Bytes,
+        client_masked: bool,
+    ) -> anyhow::Result<bytes::Bytes> {
+        let Some(mask) = self.mask.as_mut() else {
+            self.record_stream(stream, &data).await?;
+            return Ok(data);
+        };
+        let masked = mask.output(stream, &data);
+        self.record_stream(stream, &masked).await?;
+        Ok(if client_masked { masked.into() } else { data })
+    }
+
+    async fn record_stream(&mut self, stream: OutputStream, data: &[u8]) -> anyhow::Result<()> {
+        match stream {
+            OutputStream::Standard => {
+                self.audit.on_output(data).await?;
+                if let Some(recorder) = self.traffic_recorder.as_mut() {
+                    recorder.write_rx(data).await?;
+                }
+            }
+            OutputStream::Extended(_) => self.audit.on_error_output(data).await?,
+        }
+        Ok(())
+    }
+
+    /// The end of the target's output: records what masking still held, and
+    /// returns what the client still has to get
+    pub async fn finish_output(&mut self) -> anyhow::Result<Vec<(OutputStream, bytes::Bytes)>> {
+        let Some(mask) = self.mask.as_mut() else {
+            return Ok(vec![]);
+        };
+        let client_masked = mask.client_masked != Some(false);
+        let tails = mask.finish_output();
+        let mut to_client = vec![];
+        for (stream, tail) in tails {
+            self.record_stream(stream, &tail).await?;
+            if client_masked {
+                to_client.push((stream, tail.into()));
+            }
+        }
+        Ok(to_client)
+    }
+
+    /// The end of the client's input: records what masking still held
+    pub async fn finish_input(&mut self) -> anyhow::Result<()> {
+        if let Some(mask) = self.mask.as_mut() {
+            let tail = mask.finish_input();
+            if !tail.is_empty() {
+                self.audit.on_input(&tail).await?;
+            }
         }
         Ok(())
     }

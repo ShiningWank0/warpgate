@@ -193,6 +193,14 @@ impl Masker {
 
     /// Masks `input` and appends what can be released to `out`.
     pub fn push(&mut self, patterns: &Patterns, input: &[u8], out: &mut Vec<u8>) {
+        if patterns.is_empty() && self.held.is_empty() {
+            // Nothing to match: what follows ends any masked run
+            if !input.is_empty() {
+                self.in_run = false;
+            }
+            out.extend_from_slice(input);
+            return;
+        }
         for &byte in input {
             self.feed(patterns, byte, false, out);
         }
@@ -509,6 +517,21 @@ mod tests {
             check_value(&vec![b'a'; MAX_VALUE_LEN + 1]),
             Err(ValueProblem::TooLong)
         );
+    }
+
+    #[test]
+    fn a_run_ends_when_the_patterns_are_gone() {
+        let some = Patterns::new([&b"secret-value"[..]]);
+        let none = Patterns::default();
+        let mut masker = Masker::new();
+        let mut out = vec![];
+        masker.push(&some, b"secret-value", &mut out);
+        masker.rebase(&none, &mut out);
+        masker.push(&none, b"plain", &mut out);
+        masker.rebase(&some, &mut out);
+        masker.push(&some, b"secret-value", &mut out);
+        masker.finish(&mut out);
+        assert_eq!(out, b"[MASKED]plain[MASKED]");
     }
 
     #[test]

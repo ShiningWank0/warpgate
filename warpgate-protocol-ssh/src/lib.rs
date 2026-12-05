@@ -3,6 +3,7 @@ mod client;
 mod command_detector;
 mod common;
 mod keys;
+pub mod output_mask;
 pub mod known_hosts;
 mod server;
 mod sftp_audit;

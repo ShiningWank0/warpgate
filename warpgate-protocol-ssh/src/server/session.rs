@@ -64,6 +64,9 @@ use crate::common::{CHANNEL_ID_ENV, SESSION_ID_ENV};
 use crate::server::SessionSettings;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
+use crate::output_mask::OutputStream;
+
+mod output_masking;
 use crate::{
     ChannelOperation, ConnectionError, DirectTCPIPParams, PtyRequest, RCCommand, RCCommandReply,
     RCEvent, RCState, RemoteClient, ResolvedSshChainHost, ServerChannelId, SshClientError,
@@ -1732,6 +1735,7 @@ impl ServerSession {
                     shell_recording_metadata(server_channel_id),
                 )
                 .await?;
+                self.start_output_masking(channel_id);
                 let _ = self.send_command(RCCommand::Channel(
                     channel_id,
                     ChannelOperation::RequestShell,
@@ -1920,11 +1924,10 @@ impl ServerSession {
                 self.disconnect_server().await;
             }
             RCEvent::Output(channel, data) => {
-                if let Some(channel_state) = self.channels.get_mut(&channel)
-                    && let Err(error) = channel_state.record_output(&data).await
-                {
-                    return self.fail_on_recording_error(error).await;
-                }
+                let data = match self.pass_output(channel, OutputStream::Standard, data).await {
+                    Ok(data) => data,
+                    Err(error) => return self.fail_on_recording_error(error).await,
+                };
 
                 let slot = self.intake.take_slot();
                 if let Some((handle, id)) = self.client_channel(&channel)?
@@ -1934,6 +1937,7 @@ impl ServerSession {
                 }
             }
             RCEvent::Close(channel) => {
+                self.flush_masked(channel, true).await?;
                 self.finish_named_operation(channel, &Ending::ClosedWithoutStatus);
                 match self.client_channel(&channel) {
                     Ok(Some((handle, id))) => {
@@ -1950,6 +1954,7 @@ impl ServerSession {
                 self.channels.close(channel);
             }
             RCEvent::Eof(channel) => {
+                self.flush_masked(channel, false).await?;
                 let held = self
                     .channels
                     .get_mut(&channel)
@@ -1989,11 +1994,13 @@ impl ServerSession {
                 }
             }
             RCEvent::ExtendedData { channel, data, ext } => {
-                if let Some(channel_state) = self.channels.get_mut(&channel)
-                    && let Err(error) = channel_state.audit.on_error_output(&data).await
+                let data = match self
+                    .pass_output(channel, OutputStream::Extended(ext), data)
+                    .await
                 {
-                    return self.fail_on_recording_error(error.into()).await;
-                }
+                    Ok(data) => data,
+                    Err(error) => return self.fail_on_recording_error(error).await,
+                };
                 let slot = self.intake.take_slot();
                 if let Some((handle, id)) = self.client_channel(&channel)?
                     && let Err(error) = self
@@ -2410,6 +2417,9 @@ impl ServerSession {
             )
             .await?;
             self.maybe_start_command_detector(channel_id);
+        }
+        if !is_scp_transfer(command) {
+            self.start_output_masking(channel_id);
         }
         let _ = self.send_command(RCCommand::Channel(
             channel_id,
