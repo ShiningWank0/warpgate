@@ -522,6 +522,21 @@ mod tests {
                 None
             )
             .is_ok()
+        ); // The proxy is checked like Slack's
+        let refused = check_saved::<Discord>(
+            &file,
+            &json!({"enabled": false, "proxy": "socks5://127.0.0.1:1080"}),
+            None,
+        )
+        .unwrap_err();
+        assert!(refused.contains("discord.proxy"), "{refused}");
+        assert!(
+            check_saved::<Discord>(
+                &file,
+                &json!({"channels": {"alerts": "100000000000000001"}, "proxy": "http://127.0.0.1:3128"}),
+                None
+            )
+            .is_ok()
         );
     }
 

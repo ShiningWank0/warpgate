@@ -59,6 +59,7 @@
             label: 'Record thread comments',
             kind: 'bool',
         },
+        { key: 'proxy', label: 'Proxy', kind: 'text' },
         { key: 'admin_url', label: 'Admin interface URL', kind: 'text' },
     ]
 

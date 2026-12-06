@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use warpgate_common::Secret;
 
+use crate::net::Net;
+
 pub const API_BASE: &str = "https://discord.com/api/v10/";
 const USER_AGENT: &str = concat!(
     "DiscordBot (https://github.com/warp-tech/warpgate, ",
@@ -56,12 +58,14 @@ struct GatewayBot {
 }
 
 impl DiscordHttp {
-    pub fn new(token: Secret<String>, base: Url) -> Result<Self, HttpError> {
-        let client = reqwest::Client::builder()
+    pub fn new(token: Secret<String>, base: Url, net: &Net) -> Result<Self, HttpError> {
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
+            .timeout(Duration::from_secs(10));
+        let client = net
+            .http_client(builder)
+            .and_then(reqwest::ClientBuilder::build)
             .map_err(|_| HttpError::Unexpected)?;
         Ok(Self {
             client,

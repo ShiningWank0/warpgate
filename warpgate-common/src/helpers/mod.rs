@@ -1,4 +1,5 @@
 pub mod concurrent_acceptor;
+pub mod connect_proxy;
 pub mod fs;
 pub mod hash;
 pub mod ipnet;

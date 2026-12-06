@@ -10,6 +10,9 @@
 //! * optionally records what people write in the threads under those
 //!   messages, so the discussion stays in Warpgate when Discord is gone.
 //!
+//! REST calls and the Gateway connect directly, or through one configured
+//! HTTP CONNECT proxy (`discord.proxy`) and then never directly.
+//!
 //! Warpgate is the record. If Discord is down or the token is missing, the
 //! integration logs it and stays out of the way; nothing else depends on it.
 
@@ -18,6 +21,7 @@ mod gateway;
 mod http;
 mod interactions;
 mod lang;
+mod net;
 mod notify;
 mod text;
 
@@ -43,6 +47,7 @@ use warpgate_core::chat_settings::{self, Integration, TokenSlot};
 use warpgate_db_entities::ChatIntegrationSettings;
 
 pub use crate::http::is_snowflake;
+pub use crate::net::ProxyAddr;
 
 /// `value` at a JSON pointer such as `/member/user/id`, or `null`.
 pub(crate) fn at<'a>(value: &'a serde_json::Value, pointer: &str) -> &'a serde_json::Value {
@@ -67,6 +72,8 @@ pub(crate) struct Settings {
     pub admin_url: Option<String>,
     /// The language of what the bot shows people.
     pub language: ChatLanguage,
+    /// Every connection to Discord goes through this proxy when set
+    pub proxy: Option<ProxyAddr>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +86,8 @@ pub(crate) enum SettingsError {
     NoChannel(&'static str),
     #[error("discord.admin_url must be an https:// URL")]
     AdminUrl,
+    #[error("discord.proxy must be http://host:port, without credentials or a path")]
+    Proxy,
 }
 
 impl Settings {
@@ -124,6 +133,10 @@ impl Settings {
             }
             (None, _) => None,
         };
+        let proxy = match &config.proxy {
+            None => None,
+            Some(p) => Some(ProxyAddr::parse(p).ok_or(SettingsError::Proxy)?),
+        };
         Ok(Self {
             approvals_channel,
             alerts_channel: kind(&c.alerts, p.alerts, "alerts")?,
@@ -142,6 +155,7 @@ impl Settings {
             record_thread_comments: config.record_thread_comments,
             admin_url,
             language: config.language,
+            proxy,
         })
     }
 
@@ -336,8 +350,8 @@ async fn load_token(
     })
 }
 
-/// What the Gateway connection is made with. A change of any of it means a
-/// new connection.
+/// What the connections are made with (token, intents, proxy). A change of
+/// any of it means new connections.
 struct Wanted {
     token: Token,
     settings: Settings,
@@ -347,6 +361,7 @@ impl Wanted {
     fn same(&self, other: &Self) -> bool {
         self.token.value.expose_secret() == other.token.value.expose_secret()
             && self.settings.intents() == other.settings.intents()
+            && self.settings.proxy == other.settings.proxy
     }
 
     /// Why a token read earlier is still used, if it is
@@ -451,8 +466,9 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         }
         None => base,
     };
-    let http =
-        http::DiscordHttp::new(wanted.token.value.clone(), base).map_err(|e| e.to_string())?;
+    let net = net::Net::new(wanted.settings.proxy.clone());
+    let http = http::DiscordHttp::new(wanted.token.value.clone(), base, &net)
+        .map_err(|e| e.to_string())?;
     let bot = Arc::new(Bot {
         db: ctx.db.clone(),
         http,
@@ -463,14 +479,14 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
     });
-    let tasks = start(bot.clone(), wanted.token.value.clone(), gateway_url);
+    let tasks = start(bot.clone(), wanted.token.value.clone(), gateway_url, net);
     Ok(Running { wanted, bot, tasks })
 }
 
 /// Runs the integration for as long as Warpgate runs: starts it when it is
-/// switched on, and reconnects with the new values when the token or the
-/// intents (`record_thread_comments`) change (in the file, the environment
-/// at start, or the admin interface). Problems are logged and leave the
+/// switched on, and reconnects with the new values when the token, the
+/// intents (`record_thread_comments`) or the proxy change (in the file, the
+/// environment at start, or the admin interface). Problems are logged and leave the
 /// integration off; they never stop Warpgate.
 pub async fn spawn(services: &Services) {
     supervise(&Ctx {
@@ -589,11 +605,13 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 const SECRETS_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs the Gateway connection and the notification loops. `gateway_url`
-/// overrides the URL from Discord (tests only).
+/// overrides the URL from Discord (tests only); `net` is how the Gateway is
+/// reached (the REST client in `bot` was made with the same).
 pub(crate) fn start(
     bot: Arc<Bot>,
     token: Secret<String>,
     gateway_url: Option<String>,
+    net: net::Net,
 ) -> Vec<JoinHandle<()>> {
     let (events_tx, mut events_rx) = mpsc::channel(256);
     let gateway = gateway::Gateway {
@@ -601,6 +619,7 @@ pub(crate) fn start(
         intents: bot.started.intents(),
         allow_plaintext: gateway_url.is_some(),
         hello_timeout: gateway::HELLO_TIMEOUT,
+        net,
     };
     let gateway_task = tokio::spawn({
         let bot = bot.clone();

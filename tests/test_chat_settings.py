@@ -202,6 +202,7 @@ class TestChatSettings:
             ("/slack/settings", {"reset": ["chat_approval.targets"]}),
             ("/slack/settings", {"values": {"enabled": True, "team_id": "acme"}}),
             ("/slack/settings", {"values": {"enabled": True, "proxy": "socks5://127.0.0.1:1080"}}),
+            ("/discord/settings", {"values": {"proxy": "socks5://127.0.0.1:1080"}}),
             ("/slack/settings", {"tokens": {"bot_token": "xoxb- spaces"}}),
             ("/slack/settings", {"reset": ["database_url"]}),
             # A kind switched on needs its channel

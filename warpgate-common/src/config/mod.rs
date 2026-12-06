@@ -1141,6 +1141,14 @@ pub struct DiscordConfig {
     #[serde(default)]
     pub admin_url: Option<String>,
 
+    /// An HTTP proxy, such as `http://127.0.0.1:3128`, through which every
+    /// connection to Discord (REST API and Gateway) is opened with CONNECT.
+    /// When set there is no direct connection, also not when the proxy fails.
+    /// When unset Warpgate connects directly; proxy environment variables are
+    /// never used.
+    #[serde(default)]
+    pub proxy: Option<String>,
+
     /// Channel IDs (numeric) per kind of post. `approvals` is required
     /// while the integration is enabled.
     #[serde(default)]
@@ -1175,6 +1183,7 @@ impl Default for DiscordConfig {
             enabled: false,
             bot_token: None,
             admin_url: None,
+            proxy: None,
             channels: <_>::default(),
             posts: <_>::default(),
             chat_approval: <_>::default(),
