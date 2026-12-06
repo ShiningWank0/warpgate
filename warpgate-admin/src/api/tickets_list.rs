@@ -1,15 +1,9 @@
-use anyhow::Context;
-use poem::session::Session;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::ActiveValue::Set;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter};
+use sea_orm::{EntityTrait, ModelTrait};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
-use warpgate_common::{AdminPermission, TargetId, UserId, WarpgateError};
-use warpgate_common_http::auth::web_reauth_required;
-use warpgate_common_http::errors::bad_request;
+use warpgate_common::{TargetId, UserId, WarpgateError};
 use warpgate_core::logging::AuditEvent;
 use warpgate_db_entities::{Target, Ticket, User};
 
@@ -69,7 +63,10 @@ enum GetTicketsResponse {
     Ok(Json<Vec<TicketModel>>),
 }
 
+/// Accepted so that a refused request can be recorded with what it named.
+/// Nothing in it is acted on
 #[derive(Object)]
+#[allow(dead_code)]
 struct CreateTicketRequest {
     username: Option<String>,
     user_id: Option<UserId>,
@@ -80,25 +77,11 @@ struct CreateTicketRequest {
     description: Option<String>,
 }
 
-#[derive(Object)]
-struct TicketAndSecret {
-    ticket: TicketModel,
-    secret: String,
-}
-
 #[derive(ApiResponse)]
 enum CreateTicketResponse {
-    #[oai(status = 201)]
-    Created(Json<TicketAndSecret>),
-
-    #[oai(status = 401)]
-    ReauthRequired,
-
-    #[oai(status = 400)]
-    BadRequest(Json<String>),
-
-    #[oai(status = 404)]
-    NotFound,
+    /// Tickets for a target are no longer issued
+    #[oai(status = 403)]
+    Forbidden(Json<String>),
 }
 
 #[OpenApi]
@@ -123,90 +106,27 @@ impl Api {
         Ok(GetTicketsResponse::Ok(Json(tickets)))
     }
 
+    // Tickets for a target are no longer issued, to anyone: access for a
+    // limited time is a role granted until a set time. Every request is
+    // refused and recorded. No code outside the tests writes a ticket
+    // (`security/no_ticket_insert.py`)
+    /// Refused: tickets for a target are no longer issued
     #[oai(path = "/tickets", method = "post", operation_id = "create_ticket")]
     async fn api_create_ticket(
         &self,
-        session: &Session,
         admin: AdminContext,
         body: Json<CreateTicketRequest>,
-    ) -> Result<CreateTicketResponse, WarpgateError> {
-        use warpgate_db_entities::Ticket;
-
-        admin.require(AdminPermission::TicketsCreate)?;
-
-        if web_reauth_required(&admin, session).await? {
-            return Ok(CreateTicketResponse::ReauthRequired);
-        }
-
-        let db = &admin.services().db;
-
-        let Some(user) = (if let Some(user_id) = body.user_id {
-            User::Entity::find_by_id(user_id).one(db).await?
-        } else if let Some(username) = &body.username {
-            User::Entity::find()
-                .filter(User::Entity::username_eq_ci(username))
-                .one(db)
-                .await?
-        } else {
-            return Ok(CreateTicketResponse::BadRequest(bad_request(
-                "user_id or username is required",
-            )));
-        }) else {
-            return Ok(CreateTicketResponse::NotFound);
-        };
-
-        let Some(target) = (if let Some(target_id) = body.target_id {
-            Target::Entity::find_by_id(target_id).one(db).await?
-        } else if let Some(target_name) = &body.target_name {
-            Target::Entity::find()
-                .filter(
-                    Target::Column::Name
-                        .is_in(warpgate_common::fork_names::lookup_forms(target_name)),
-                )
-                .one(db)
-                .await?
-        } else {
-            return Ok(CreateTicketResponse::BadRequest(bad_request(
-                "target_id or target_name is required",
-            )));
-        }) else {
-            return Ok(CreateTicketResponse::NotFound);
-        };
-
-        // Every grant to an agent is time-boxed.
-        if user.is_agent && body.expiry.is_none() {
-            return Ok(CreateTicketResponse::BadRequest(bad_request(
-                "a ticket for an agent account needs an expiry",
-            )));
-        }
-
-        let secret = generate_ticket_secret();
-        let values = Ticket::ActiveModel {
-            id: Set(Uuid::new_v4()),
-            secret_hash: Set(hash_secret(secret.expose_secret())),
-            user_id: Set(user.id),
-            target_id: Set(target.id),
-            created: Set(OffsetDateTime::now_utc()),
-            expiry: Set(body.expiry),
-            uses_left: Set(body.number_of_uses),
-            description: Set(body.description.clone().unwrap_or_default()),
-            origin: Set(Ticket::TicketOrigin::AdminIssued),
-        };
-
-        let ticket = values.insert(db).await.context("Error saving ticket")?;
-
-        AuditEvent::TicketCreated {
-            ticket_id: ticket.id,
-            user_id: user.id,
-            username: user.username.clone(),
-            target: target.name.clone(),
+    ) -> CreateTicketResponse {
+        AuditEvent::TicketCreationRefused {
             actor_user_id: admin.auth.user_id(),
+            user_id: body.user_id,
+            username: body.username.clone(),
+            target_id: body.target_id,
+            target_name: body.target_name.clone(),
         }
         .emit();
-
-        Ok(CreateTicketResponse::Created(Json(TicketAndSecret {
-            secret: secret.expose_secret().clone(),
-            ticket: TicketModel::from_entity(ticket, db).await?,
-        })))
+        CreateTicketResponse::Forbidden(Json(
+            "Tickets for a target are no longer issued; grant a role instead".into(),
+        ))
     }
 }

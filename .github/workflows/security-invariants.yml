@@ -165,6 +165,19 @@ jobs:
       - name: Rule
         run: python3 security/recording_crypto_names.py
 
+  no-ticket-insert:
+    name: No ticket is written by program code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests of the rule
+        run: python3 -m unittest discover -s security -p 'test_no_ticket_insert.py' -v
+      - name: Rule
+        run: python3 security/no_ticket_insert.py
+
   test-redaction:
     name: Redaction pipeline tests
     runs-on: ubuntu-24.04

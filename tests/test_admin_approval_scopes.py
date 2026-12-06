@@ -20,7 +20,7 @@ from .approval_util import (
     wait_for_pending_approval,
 )
 from .conftest import ProcessManager
-from .util import wait_port
+from .util import seed_ticket, wait_port
 
 
 def _run_query(client, timeout):
@@ -199,11 +199,7 @@ class Test:
         assert _run_query(first, timeout)
 
         with admin_client(url) as api:
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=target.name, username=user.username
-                )
-            ).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username).secret
 
         ticket_client = processes.start(
             [

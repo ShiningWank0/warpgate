@@ -7,7 +7,7 @@ import time
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager
 from .test_api import make_limited_admin_role_payload
-from .util import wait_port
+from .util import seed_ticket, wait_port
 from .test_http_common import *  # noqa
 
 
@@ -137,9 +137,7 @@ class TestLoginProtection:
 
         with admin_client(url) as api:
             user, target = _create_test_user(api, echo_server_port)
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(target_name=target.name, username=user.username)
-            ).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username).secret
 
         def _get_with_ticket():
             s = requests.Session()

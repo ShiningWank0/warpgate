@@ -10,23 +10,27 @@ ssh:
 
 | Setting | Starts | Expires |
 | --- | --- | --- |
-| Ticket expiry | When Warpgate issues the ticket | After the configured ticket lifetime or when its single use is spent |
+| Ticket expiry | When the ticket was issued | After the configured ticket lifetime or when its single use is spent |
 | `session_open_timeout` | When the gateway accepts the incoming connection | Once authentication to the target finishes. Includes target selection, approval and host-key prompts |
 | `session_max_age` | When authentication to the target finishes | When the limit elapses, including during commands and file transfers |
 
 The example accepts only finite-lifetime tickets with one use remaining on
 the native SSH listener. Web SSH is disabled by this policy so it cannot
 open a separate connection under the user's persistent credentials. The
-gateway authenticates to the target with its own configured identity. Users
-receive the access ticket through Warpgate.
+gateway authenticates to the target with its own configured identity.
 
-Tickets created by an administrator work as above. For access a user does
+Warpgate no longer creates tickets for a target, by any path: the admin
+API's create operation (`POST /tickets`) answers 403 to every administrator
+and is recorded as `TicketCreationRefused1`, and the admin interface has no
+control for it. Tickets issued by an earlier version keep working as above
+until they expire, are used up or are deleted; administrators list and
+delete them under **Tickets**. The admin role permission Tickets → Create
+(`tickets_create`) has no effect and is not shown. For access a user does
 not normally have, use role requests (below): the user asks for a role for
-a limited time, and an approved request grants the role instead of handing
-out a ticket. Require MFA for gateway web sign-in using Warpgate's TOTP
-policy or the SSO provider's MFA policy. Protect an administrator-created
-ticket as a secret until redemption and use the Warpgate host-key
-fingerprint when connecting.
+a limited time, and an approved request grants the role. Require MFA for
+gateway web sign-in using Warpgate's TOTP policy or the SSO provider's MFA
+policy. Protect a remaining ticket as a secret until redemption and use the
+Warpgate host-key fingerprint when connecting.
 
 Automation and AI agents use [agent accounts](agent-accounts.md) instead of
 user accounts: they hold no standing login, reach only a small request API,
