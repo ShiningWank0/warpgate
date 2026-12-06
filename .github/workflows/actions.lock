@@ -60,6 +60,8 @@ workflows:
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.0'
         - 'github/gh-actions-lock@verify/v0.5.1'
+    '.github/workflows/recording-sample-age.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/redact-proof-mutants.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/reprotest.yml':

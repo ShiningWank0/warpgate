@@ -1,0 +1,45 @@
+name: Recording sample with the age command
+
+# Decrypts the published recording encryption sample (tests/recording-encryption-sample)
+# with the age command from the runner's OS packages, using the commands the docs
+# give (tests/recording-sample-age.sh). Gateway code encrypts with the Rust `age`
+# crate; this checks that another implementation reads what it wrote.
+
+on:
+  pull_request:
+    paths:
+      - "warpgate-core/src/recordings/**"
+      - "tests/recording-encryption-sample/**"
+      - "tests/recording-sample-age.sh"
+      - "docs/recording-encryption.md"
+      - "security/README.md"
+      - "warpgate-web/src/gateway/docs/protocolInfo.ts"
+      - "warpgate-web/src/fork-i18n/ja.ts"
+      - ".github/workflows/recording-sample-age.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  decrypt-sample:
+    name: Decrypt the recording sample with age
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install age from the OS packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+          age --version
+      - name: Run the documented commands on the sample
+        run: bash tests/recording-sample-age.sh
