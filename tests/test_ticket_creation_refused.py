@@ -92,6 +92,25 @@ class TestTicketCreation:
             assert by_ids.get("user_id") == user.id
             assert by_ids.get("target_id") == target.id
 
+            # Names from the request are untrusted: logged on one line, at
+            # most 200 characters
+            marker = f"forged-{uuid4().hex}"
+            assert (
+                _refused(
+                    api,
+                    sdk.CreateTicketRequest(
+                        username=f"{marker}\nTicketCreated1",
+                        target_name=f"{marker}\r\n" + "x" * 500,
+                    ),
+                )
+                == 403
+            )
+            [forged] = _refusals(api, marker, 1)
+            assert forged.get("username") == f"{marker} TicketCreated1"
+            shown = forged.get("target_name")
+            assert shown.startswith(f"{marker}  x") and len(shown) == 200, shown
+            assert _ticket_rows(shared_wg) == rows
+
     def test_security_invariant_the_create_permission_has_no_effect(
         self, shared_wg: WarpgateProcess
     ):

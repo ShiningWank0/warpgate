@@ -17,6 +17,19 @@ use crate::resources::audit::{ChangedBy, ResourceChange, RowKind, Subject};
 /// Longest user or target name from a refused request that is logged
 const MAX_REQUESTED_NAME_CHARS: usize = 200;
 
+/// A user or target name as a caller wrote it in a request, made fit for the
+/// audit log: at most [`MAX_REQUESTED_NAME_CHARS`] characters, on one line
+fn requested_name(name: Option<&str>) -> String {
+    name.map_or_else(String::new, |name| {
+        warpgate_common::fork_names::one_line(
+            &name
+                .chars()
+                .take(MAX_REQUESTED_NAME_CHARS)
+                .collect::<String>(),
+        )
+    })
+}
+
 /// What happened to a session's request for an administrator's approval
 #[derive(Clone, Copy)]
 pub enum SessionApprovalStep {
@@ -897,17 +910,6 @@ impl AuditEvent {
                 target_id,
                 target_name,
             } => {
-                // Untrusted names: one line, bounded
-                let shown = |text: &Option<String>| {
-                    text.as_deref().map_or_else(String::new, |text| {
-                        warpgate_common::fork_names::one_line(
-                            &text
-                                .chars()
-                                .take(MAX_REQUESTED_NAME_CHARS)
-                                .collect::<String>(),
-                        )
-                    })
-                };
                 let related: Vec<UserId> =
                     std::iter::once(*actor_user_id).chain(*user_id).collect();
                 info!(
@@ -915,9 +917,9 @@ impl AuditEvent {
                     _type = "TicketCreationRefused1",
                     actor_user_id = %actor_user_id,
                     user_id = %user_id.map_or_else(String::new, |id| id.to_string()),
-                    username = %shown(username),
+                    username = %requested_name(username.as_deref()),
                     target_id = %target_id.map_or_else(String::new, |id| id.to_string()),
-                    target_name = %shown(target_name),
+                    target_name = %requested_name(target_name.as_deref()),
                     related_users = %format_related_ids(&related),
                     "Refused: tickets for a target are no longer issued"
                 );
@@ -1897,5 +1899,27 @@ impl AuditEvent {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_requested_name_is_logged_on_one_line_and_bounded() {
+        assert_eq!(requested_name(None), "");
+        assert_eq!(requested_name(Some("本番サーバー")), "本番サーバー");
+        assert_eq!(
+            requested_name(Some("db\nTicketCreated1 forged\r\u{2028}x")),
+            "db TicketCreated1 forged  x"
+        );
+        let long = "あ".repeat(MAX_REQUESTED_NAME_CHARS + 50);
+        assert_eq!(
+            requested_name(Some(&long)).chars().count(),
+            MAX_REQUESTED_NAME_CHARS
+        );
+        // Invisible and text-direction characters are dropped
+        assert_eq!(requested_name(Some("a\u{202e}b\u{200b}c")), "abc");
     }
 }
