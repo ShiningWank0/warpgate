@@ -393,6 +393,67 @@ class TestAgentCli:
         loose = _cli(env, "--json", "ssh", gw.target.name, "--", "true")
         assert loose.returncode == 3, loose.stderr
 
+    def test_an_agent_needs_no_second_factor_where_people_do(
+        self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
+    ):
+        ssh_port = processes.start_ssh_server(
+            trusted_keys=[wg_c_ed25519_pubkey.read_text()]
+        )
+        wait_port(ssh_port)
+        gw = _Gateway(processes, tmp_path, ssh_port)
+        with admin_client(gw.url) as api:
+            api.update_parameters(
+                sdk.ParameterUpdate(mfa_enforcement=sdk.MfaEnforcement.REQUIRE)
+            )
+            person = api.create_user(
+                sdk.CreateUserRequest(username=f"person-{uuid4().hex[:8]}")
+            )
+            api.add_user_role(person.id, gw.role_id)
+        agent, token = gw.create_agent()
+        env = gw.cli_env(token)
+        env["WARPGATE_AGENT_SSH_KEY_FILE"] = str(gw.add_agent_key(agent))
+
+        # The agent's key alone logs it in
+        ran = _cli(env, "ssh", gw.target.name, "--", "echo", "key-alone", timeout=timeout)
+        assert (ran.returncode, ran.stdout) == (0, b"key-alone\n"), ran.stderr
+        _cli(env, "session", "close", gw.target.name)
+
+        # A person with the same kind of key still needs the second factor
+        person_key = gw.add_agent_key({"id": person.id})
+        refused = subprocess.run(
+            [
+                "ssh",
+                "-F", "/dev/null",
+                "-i", str(person_key),
+                "-o", "IdentitiesOnly=yes",
+                "-o", "IdentityAgent=none",
+                "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-p", str(gw.wg.ssh_port),
+                f"{person.username}:{gw.target.name}@localhost",
+                "echo", "person-ran",
+            ],
+            capture_output=True,
+            timeout=timeout,
+        )
+        assert refused.returncode == 255, refused.stderr
+        assert b"person-ran" not in refused.stdout
+
+        # No web login for the agent, and no password or OTP to give it
+        login = requests.post(
+            f"{gw.url}/@warpgate/api/auth/login",
+            json={"username": agent["username"], "password": "anything"},
+            verify=False,
+        )
+        assert login.status_code // 100 == 4, login.text
+        for path, body in [
+            ("passwords", {"password": "Correct-Horse-1"}),
+            ("otp", {"secret_key": list(range(20))}),
+        ]:
+            resp = gw.admin("POST", f"/users/{agent['id']}/credentials/{path}", json=body)
+            assert resp.status_code // 100 == 4, (path, resp.text)
+
     def test_role_requests(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
