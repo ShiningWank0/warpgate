@@ -1233,17 +1233,14 @@ impl ChatPosts {
     }
 }
 
-/// Which ticket requests may be approved or denied with chat buttons
-/// (`discord.chat_approval` and `slack.chat_approval` are set separately).
-/// Nothing is, unless targets are listed here. Even then, only temporary
-/// requests no longer than `max_duration`, for targets not limited to role
-/// holders, by a person an administrator linked to a Warpgate user who may
-/// decide requests and did not file this one. Everything else is decided in
-/// the admin interface only.
+/// No longer used: every pending ticket request can be approved or denied
+/// with the chat buttons, by a linked person who may decide requests and did
+/// not file it. Kept so that existing configuration files still load; both
+/// settings are ignored.
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChatApprovalConfig {
-    /// Target names whose requests may be decided from this chat.
+    /// Ignored.
     #[serde(default)]
     pub targets: Vec<String>,
 

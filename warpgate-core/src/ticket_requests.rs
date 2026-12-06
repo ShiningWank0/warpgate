@@ -1,6 +1,12 @@
-use std::sync::Arc;
+//! Ticket requests: asking for a role one does not hold, for a limited
+//! time. Approving a request grants the role until the time is up, through
+//! the requester's own role assignment; nothing is handed out and nothing
+//! has to be activated. When the grant ends, the role sweep in
+//! `Services` ends the sessions that depended on it. Requests filed for a
+//! target before requests asked for a role are kept as history only.
 
-use anyhow::anyhow;
+use std::collections::HashSet;
+
 use sea_orm::ActiveValue::Set;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -10,53 +16,45 @@ use sea_orm::{
 use time::{Duration, OffsetDateTime};
 use tracing::*;
 use uuid::Uuid;
-use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
-pub use warpgate_common::ticket_request_policy::may_request_ticket_for;
+use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::ticket_request_policy::{
-    Activation, DurationError, RequestStatus, activation, activation_duration,
-    auto_approves_request, may_request_permanent, may_request_target, requested_duration,
-    resolved_duration,
+    Assignment, DurationError, RoleRequestRefusal, grant_duration, granted_expiry, max_duration,
+    may_approve_role, may_request_role, requested_duration,
 };
-use warpgate_common::{Secret, TargetId, UserId, WarpgateError};
-use warpgate_db_entities::Ticket::TicketOrigin;
+use warpgate_common::{RoleId, UserId, WarpgateError};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
-use warpgate_db_entities::{Parameters, Target, Ticket, TicketRequest, begin_write};
+use warpgate_db_entities::{
+    Parameters, RequestableRole, Role, TicketRequest, User, UserRoleAssignment, begin_write,
+};
 
 use crate::logging::AuditEvent;
-use crate::{ConfigProvider, ConfigProviderEnum};
 
 pub struct TicketRequestResult {
     pub request: TicketRequest::Model,
-    pub target: Target::Model,
-    pub auto_approved_secret: Option<Secret<String>>,
-}
-
-pub struct ActivatedTicket {
-    pub request: TicketRequest::Model,
-    pub target: Target::Model,
-    pub secret: Secret<String>,
+    pub role: Role::Model,
 }
 
 pub struct CreateTicketRequestParams {
     pub user_id: UserId,
     pub username: String,
-    pub target_name: String,
+    pub role_name: String,
+    /// The default (or else the maximum) applies when unset
     pub duration_seconds: Option<i64>,
-    pub permanent: bool,
     pub description: String,
-    /// `agents.auto_approve` from the configuration file. Only consulted when
-    /// the requester is an agent.
-    pub agents_auto_approve: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateTicketRequestError {
     #[error("{0}")]
     InvalidInput(String),
-    /// The target does not exist or the requester may not see it. One variant
-    /// for both, so callers cannot reveal which.
-    #[error("Target not found")]
-    TargetNotFound,
+    /// The role does not exist, is not requestable, or the requester does
+    /// not meet its requirement. One variant for all, so callers cannot
+    /// reveal which.
+    #[error("Role not found")]
+    RoleNotFound,
+    /// Nobody needs a request inside their own roles
+    #[error("You already hold this role")]
+    AlreadyHeld,
     #[error(transparent)]
     Internal(#[from] WarpgateError),
 }
@@ -67,590 +65,636 @@ impl From<sea_orm::DbErr> for CreateTicketRequestError {
     }
 }
 
-pub async fn create_ticket_request(
-    db: &sea_orm::DatabaseConnection,
-    config_provider: &Arc<ConfigProviderEnum>,
-    params: CreateTicketRequestParams,
-) -> Result<TicketRequestResult, CreateTicketRequestError> {
-    let db_conn = db;
-
-    let policy = Parameters::Entity::get(db_conn).await?;
-
-    if !policy.ticket_self_service_enabled {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Self-service tickets are not enabled".into(),
-        ));
-    }
-
-    let target = Target::Entity::find()
-        .filter(
-            Target::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(
-                &params.target_name,
-            )),
-        )
-        .one(db_conn)
-        .await?;
-
-    let Some(target) = target else {
-        return Err(CreateTicketRequestError::TargetNotFound);
-    };
-
-    let has_access = config_provider
-        .authorize_target_by_id(params.user_id, target.id)
-        .await?;
-
-    // Read from the database rather than trusted from the caller.
-    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(params.user_id)
-        .one(db_conn)
-        .await?
-        .is_some_and(|user| user.is_agent);
-
-    // Return generic "not found" to avoid revealing target existence to unauthorized users.
-    // An agent's roles bound what it may ask for, whatever the visibility setting.
-    if !may_request_target(
-        policy.ticket_request_show_all_targets,
-        target.ticket_requests_role_holders_only,
-        has_access,
-        requester_is_agent,
-    ) {
-        return Err(CreateTicketRequestError::TargetNotFound);
-    }
-
-    if params.permanent && !may_request_permanent(requester_is_agent) {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Agents cannot request permanent access".into(),
-        ));
-    }
-    if requester_is_agent && params.duration_seconds.is_none() {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Agents must request a duration".into(),
-        ));
-    }
-
-    if target.ticket_requests_disabled {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Ticket requests are not allowed for this target".into(),
-        ));
-    }
-
-    if policy.ticket_require_description && params.description.trim().is_empty() {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "A description is required for ticket requests".into(),
-        ));
-    }
-
-    if params.description.chars().count() > 2000 {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Description must be 2000 characters or fewer".into(),
-        ));
-    }
-
-    let max_duration = target
-        .ticket_max_duration_seconds
-        .or(policy.ticket_max_duration_seconds);
-    let effective_duration = requested_duration(
-        params.duration_seconds,
-        params.permanent,
-        policy.ticket_default_duration_seconds,
-        max_duration,
-    )
-    .map_err(|error| {
-        CreateTicketRequestError::InvalidInput(match error {
-            DurationError::NotPositive => "Duration must be a positive number".into(),
-            DurationError::BelowMinimum => "Minimum ticket duration is 60 seconds".into(),
-            DurationError::AboveMaximum { max } => {
-                format!("Requested duration exceeds maximum of {max} seconds")
-            }
-        })
-    })?;
-
-    // Refused here rather than when the ticket is minted: a lifetime past the
-    // last representable time cannot be issued as asked
-    let created = OffsetDateTime::now_utc();
-    let expiry = effective_duration
-        .map(|duration| ticket_expiry(created, duration))
-        .transpose()
-        .map_err(|_| {
-            CreateTicketRequestError::InvalidInput("Ticket duration is out of range".into())
-        })?;
-
-    // Uses are always admin-controlled (target-level or global policy), not user-specified
-    let effective_uses = target.ticket_max_uses.or(policy.ticket_max_uses);
-
-    let db_conn = db;
-
-    let existing_pending = TicketRequest::Entity::find()
-        .filter(TicketRequest::Column::UserId.eq(params.user_id))
-        .filter(TicketRequest::Column::TargetId.eq(target.id))
-        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
-        .count(db_conn)
-        .await?;
-
-    if existing_pending > 0 {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "You already have a pending request for this target".into(),
-        ));
-    }
-
-    let auto_approve = auto_approves_request(
-        params.permanent,
-        has_access,
-        policy.ticket_auto_approve_existing_access,
-        target.ticket_require_approval,
-        requester_is_agent,
-        params.agents_auto_approve,
-    );
-
-    if auto_approve && requester_is_agent {
-        // An agent receives its ticket only through activation, so the secret
-        // has a single exit and the ticket's clock starts when it is used.
-        let request_id = Uuid::new_v4();
-        let now = OffsetDateTime::now_utc();
-        let request_model = TicketRequest::ActiveModel {
-            id: Set(request_id),
-            user_id: Set(params.user_id),
-            target_id: Set(target.id),
-            requested_duration_seconds: Set(effective_duration),
-            permanent: Set(false),
-            description: Set(params.description),
-            status: Set(TicketRequestStatus::Approved),
-            resolved_by_user_id: Set(None),
-            ticket_id: Set(None),
-            created: Set(now),
-            resolved_at: Set(Some(now)),
-            deny_reason: Set(None),
-            denied_via: Set(None),
-        }
-        .insert(db_conn)
-        .await?;
-
-        info!(
-            target: "audit",
-            _type = "TicketApprovalDecided1",
-            %request_id,
-            user_id = %request_model.user_id,
-            target_id = %request_model.target_id,
-            principal_kind = "agent",
-            approved = true,
-            permanent = false,
-            "Agent ticket request approved automatically (agents.auto_approve)"
-        );
-
-        Ok(TicketRequestResult {
-            request: request_model,
-            target,
-            auto_approved_secret: None,
-        })
-    } else if auto_approve {
-        let txn = begin_write(db_conn).await?;
-
-        let (ticket_id, secret) = insert_self_service_ticket(
-            &txn,
-            params.user_id,
-            target.id,
-            created,
-            expiry,
-            effective_uses,
-            &params.description,
-            TicketOrigin::RoleAccess,
-        )
-        .await?;
-
-        let request_id = Uuid::new_v4();
-        let request = TicketRequest::ActiveModel {
-            id: Set(request_id),
-            user_id: Set(params.user_id),
-            target_id: Set(target.id),
-            requested_duration_seconds: Set(effective_duration),
-            permanent: Set(false),
-            description: Set(params.description),
-            status: Set(TicketRequestStatus::Approved),
-            resolved_by_user_id: Set(None),
-            ticket_id: Set(Some(ticket_id)),
-            created: Set(OffsetDateTime::now_utc()),
-            resolved_at: Set(Some(OffsetDateTime::now_utc())),
-            deny_reason: Set(None),
-            denied_via: Set(None),
-        };
-        let request_model = request.insert(&txn).await?;
-
-        txn.commit().await?;
-
-        audit_self_service_ticket(
-            ticket_id,
-            params.user_id,
-            params.username.clone(),
-            params.target_name.clone(),
-        );
-        info!(
-            "Auto-approved ticket request {} for user {} to target {}",
-            request_id, params.username, params.target_name
-        );
-
-        Ok(TicketRequestResult {
-            request: request_model,
-            target,
-            auto_approved_secret: Some(secret),
-        })
-    } else {
-        let request_id = Uuid::new_v4();
-        let request = TicketRequest::ActiveModel {
-            id: Set(request_id),
-            user_id: Set(params.user_id),
-            target_id: Set(target.id),
-            requested_duration_seconds: Set(effective_duration),
-            permanent: Set(params.permanent),
-            description: Set(params.description),
-            status: Set(TicketRequestStatus::Pending),
-            resolved_by_user_id: Set(None),
-            ticket_id: Set(None),
-            created: Set(OffsetDateTime::now_utc()),
-            resolved_at: Set(None),
-            deny_reason: Set(None),
-            denied_via: Set(None),
-        };
-        let txn = begin_write(db_conn).await?;
-        let request_model = request.insert(&txn).await?;
-        crate::ticket_notifications::enqueue(&txn, request_id).await?;
-        txn.commit().await?;
-
-        info!(
-            target: "audit",
-            _type = "TicketApprovalRequested1",
-            %request_id,
-            user_id = %request_model.user_id,
-            target_id = %request_model.target_id,
-            permanent = request_model.permanent,
-            "Ticket request requires administrator approval"
-        );
-
-        info!(
-            "Created pending ticket request {} for user {} to target {}",
-            request_id, params.username, params.target_name
-        );
-
-        Ok(TicketRequestResult {
-            request: request_model,
-            target,
-            auto_approved_secret: None,
-        })
-    }
+/// A role the user may request, with the longest grant they may ask for
+pub struct RequestableRoleInfo {
+    pub role: Role::Model,
+    pub max_duration_seconds: Option<i64>,
 }
 
-/// A self-service ticket is a working credential, so it is audited like an admin-issued one;
-/// the user it was issued to is the actor. Emitted only after the minting transaction commits.
-fn audit_self_service_ticket(ticket_id: Uuid, user_id: UserId, username: String, target: String) {
-    AuditEvent::TicketCreated {
-        ticket_id,
-        user_id,
-        username,
-        target,
-        actor_user_id: user_id,
-    }
-    .emit();
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct DurationOutOfRange;
-
-/// The expiry of a ticket created at `created` that lives `duration_seconds`.
-/// Exact or refused: a lifetime that cannot be represented is never wrapped
-/// or saturated into a different one, and nothing here panics
-pub(crate) fn ticket_expiry(
-    created: OffsetDateTime,
-    duration_seconds: i64,
-) -> Result<OffsetDateTime, DurationOutOfRange> {
-    created
-        .checked_add(Duration::seconds(duration_seconds))
-        .ok_or(DurationOutOfRange)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_self_service_ticket(
-    db_conn: &impl ConnectionTrait,
+/// The roles that are active for the user now
+async fn held_roles(
+    db: &impl ConnectionTrait,
     user_id: UserId,
-    target_id: TargetId,
-    created: OffsetDateTime,
-    expiry: Option<OffsetDateTime>,
-    uses: Option<i16>,
-    description: &str,
-    origin: TicketOrigin,
-) -> Result<(Uuid, Secret<String>), WarpgateError> {
-    let secret = generate_ticket_secret();
-    let ticket_id = Uuid::new_v4();
-
-    let ticket = Ticket::ActiveModel {
-        id: Set(ticket_id),
-        secret_hash: Set(hash_secret(secret.expose_secret())),
-        user_id: Set(user_id),
-        target_id: Set(target_id),
-        created: Set(created),
-        expiry: Set(expiry),
-        uses_left: Set(uses),
-        description: Set(description.to_string()),
-        origin: Set(origin),
-    };
-    ticket.insert(db_conn).await?;
-
-    Ok((ticket_id, secret))
+) -> Result<HashSet<RoleId>, sea_orm::DbErr> {
+    Ok(UserRoleAssignment::Entity::find_active()
+        .filter(UserRoleAssignment::Column::UserId.eq(user_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|a| a.role_id)
+        .collect())
 }
 
-pub async fn approve_ticket_request(
+fn eligible(row: &RequestableRole::Model, held: &HashSet<RoleId>) -> bool {
+    row.requestable_by_role_id
+        .is_none_or(|required| held.contains(&required))
+}
+
+/// The roles this user could request now, by name. Empty when ticket
+/// requests are switched off.
+pub async fn requestable_roles(
     db: &sea_orm::DatabaseConnection,
-    request_id: Uuid,
-    admin_user_id: Option<UserId>,
-    permanent: Option<bool>,
-) -> Result<Option<TicketRequest::Model>, WarpgateError> {
-    let db_conn = db;
-
-    let Some(request) = TicketRequest::Entity::find_by_id(request_id)
-        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
-        .one(db_conn)
+    user_id: UserId,
+) -> Result<Vec<RequestableRoleInfo>, WarpgateError> {
+    let policy = Parameters::Entity::get(db).await?;
+    let held = held_roles(db, user_id).await?;
+    let mut out = vec![];
+    for (row, role) in RequestableRole::Entity::find()
+        .find_also_related(Role::Entity)
+        .all(db)
         .await?
-    else {
-        return Ok(None);
-    };
-
-    let user_exists = warpgate_db_entities::User::Entity::find_by_id(request.user_id)
-        .count(db_conn)
-        .await?
-        > 0;
-
-    if !user_exists {
-        return Err(WarpgateError::UserNotFound(request.user_id.to_string()));
-    }
-
-    let target_exists = Target::Entity::find_by_id(request.target_id)
-        .count(db_conn)
-        .await?
-        > 0;
-
-    if !target_exists {
-        return Err(WarpgateError::from(anyhow!("Target no longer exists")));
-    }
-
-    let permanent = permanent.unwrap_or(request.permanent);
-    if permanent
-        && warpgate_db_entities::User::Entity::find_by_id(request.user_id)
-            .one(db_conn)
-            .await?
-            .is_some_and(|user| user.is_agent)
     {
-        return Err(WarpgateError::InvalidRequest(
-            "Agents cannot be granted permanent access; approve as temporary".into(),
-        ));
+        let Some(role) = role else { continue };
+        if may_request_role(
+            policy.ticket_self_service_enabled,
+            true,
+            eligible(&row, &held),
+            held.contains(&role.id),
+        )
+        .is_ok()
+        {
+            out.push(RequestableRoleInfo {
+                max_duration_seconds: max_duration(
+                    row.max_duration_seconds,
+                    policy.ticket_max_duration_seconds,
+                ),
+                role,
+            });
+        }
     }
-    resolve_ticket_request(
-        db,
-        request,
-        TicketRequestStatus::Approved,
-        admin_user_id,
-        None,
-        None,
-        permanent,
-    )
-    .await
+    out.sort_by(|a, b| a.role.name.cmp(&b.role.name));
+    Ok(out)
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ActivateTicketRequestError {
-    #[error("ticket request not found")]
-    NotFound,
-    #[error("ticket request already activated")]
-    AlreadyActivated,
-    #[error("the requested target no longer exists")]
-    TargetGone,
-    /// The requester could not request this target any more (for example a
-    /// role was removed after approval). Approval is not a standing grant.
-    #[error("the requester may no longer request this target")]
-    NoLongerEligible,
-    #[error(transparent)]
-    Internal(#[from] WarpgateError),
+/// Who filed a request, as the audit log names them
+struct Requester {
+    username: String,
+    is_agent: bool,
 }
 
-impl From<sea_orm::DbErr> for ActivateTicketRequestError {
+/// Why filing was refused, for the server's audit log only: unlike the
+/// answer to the requester, it tells an unknown role from one that is not
+/// requestable or not for them
+struct Refused {
+    reason: &'static str,
+    error: CreateTicketRequestError,
+}
+
+/// A refusal to file, or a failure that is not one
+enum FilingError {
+    Refused(Refused),
+    Internal(CreateTicketRequestError),
+}
+
+impl From<sea_orm::DbErr> for FilingError {
     fn from(e: sea_orm::DbErr) -> Self {
         Self::Internal(e.into())
     }
 }
 
-pub async fn activate_ticket_request(
-    db: &sea_orm::DatabaseConnection,
-    request_id: Uuid,
-    user_id: UserId,
-) -> Result<ActivatedTicket, ActivateTicketRequestError> {
-    let db_conn = db;
+const fn refused(reason: &'static str, error: CreateTicketRequestError) -> FilingError {
+    FilingError::Refused(Refused { reason, error })
+}
 
-    let Some(request) = TicketRequest::Entity::find_by_id(request_id)
-        .one(db_conn)
-        .await?
-    else {
-        return Err(ActivateTicketRequestError::NotFound);
+fn invalid(reason: &'static str, message: impl Into<String>) -> FilingError {
+    refused(
+        reason,
+        CreateTicketRequestError::InvalidInput(message.into()),
+    )
+}
+
+/// Untrusted text from a request, as it goes into the audit log: one line,
+/// and no longer than the stored reason may be
+pub(crate) fn audit_text(text: &str, max_chars: usize) -> String {
+    warpgate_common::fork_names::one_line(&text.chars().take(max_chars).collect::<String>())
+}
+
+/// Longest reason a request keeps, in characters
+const MAX_DESCRIPTION_CHARS: usize = 2000;
+
+/// Records a request that was refused when it was filed: who asked, for
+/// what, and why it was refused. Used here, and by the APIs for what they
+/// refuse before asking this module.
+pub fn audit_filing_refused(
+    user_id: UserId,
+    username: &str,
+    is_agent: bool,
+    role_name: &str,
+    duration_seconds: Option<i64>,
+    description: &str,
+    reason: &str,
+) {
+    AuditEvent::TicketRequestRefused {
+        user_id,
+        username: username.to_owned(),
+        is_agent,
+        role_name: audit_text(role_name, warpgate_common::fork_names::MAX_NAME_CHARS),
+        duration_seconds,
+        description: audit_text(description, MAX_DESCRIPTION_CHARS),
+        reason: reason.to_owned(),
+    }
+    .emit();
+}
+
+pub async fn create_ticket_request(
+    db: &sea_orm::DatabaseConnection,
+    params: CreateTicketRequestParams,
+) -> Result<TicketRequestResult, CreateTicketRequestError> {
+    let requester = User::Entity::find_by_id(params.user_id).one(db).await?;
+    let requester = Requester {
+        is_agent: requester.as_ref().is_some_and(|u| u.is_agent),
+        username: requester.map_or_else(|| params.username.clone(), |u| u.username),
+    };
+    let (user_id, role_name, duration_seconds, description) = (
+        params.user_id,
+        params.role_name.clone(),
+        params.duration_seconds,
+        params.description.clone(),
+    );
+    match file_request(db, params, &requester).await {
+        Ok(result) => Ok(result),
+        Err(FilingError::Internal(error)) => Err(error),
+        Err(FilingError::Refused(Refused { reason, error })) => {
+            audit_filing_refused(
+                user_id,
+                &requester.username,
+                requester.is_agent,
+                &role_name,
+                duration_seconds,
+                &description,
+                reason,
+            );
+            Err(error)
+        }
+    }
+}
+
+async fn file_request(
+    db: &sea_orm::DatabaseConnection,
+    params: CreateTicketRequestParams,
+    requester: &Requester,
+) -> Result<TicketRequestResult, FilingError> {
+    let policy = Parameters::Entity::get(db).await?;
+
+    let role = Role::Entity::find()
+        .filter(
+            Role::Column::Name.is_in(warpgate_common::fork_names::lookup_forms(
+                params.role_name.trim(),
+            )),
+        )
+        .one(db)
+        .await?;
+    let row = match &role {
+        Some(role) => RequestableRole::Entity::find_by_id(role.id).one(db).await?,
+        None => None,
+    };
+    let held = held_roles(db, params.user_id).await?;
+    match may_request_role(
+        policy.ticket_self_service_enabled,
+        row.is_some(),
+        row.as_ref().is_some_and(|row| eligible(row, &held)),
+        role.as_ref().is_some_and(|role| held.contains(&role.id)),
+    ) {
+        Ok(()) => {}
+        Err(RoleRequestRefusal::Disabled) => {
+            return Err(invalid("disabled", "Ticket requests are not enabled"));
+        }
+        Err(RoleRequestRefusal::NotRequestable) => {
+            return Err(refused(
+                if role.is_some() {
+                    "not_requestable"
+                } else {
+                    "unknown_role"
+                },
+                CreateTicketRequestError::RoleNotFound,
+            ));
+        }
+        Err(RoleRequestRefusal::NotEligible) => {
+            return Err(refused(
+                "not_eligible",
+                CreateTicketRequestError::RoleNotFound,
+            ));
+        }
+        Err(RoleRequestRefusal::AlreadyHeld) => {
+            return Err(refused(
+                "already_held",
+                CreateTicketRequestError::AlreadyHeld,
+            ));
+        }
+    }
+    let (Some(role), Some(row)) = (role, row) else {
+        return Err(refused(
+            "unknown_role",
+            CreateTicketRequestError::RoleNotFound,
+        ));
     };
 
-    // Ticket is only created on activation, not on approval — this prevents
-    // the duration clock from starting before the user is ready to connect.
-    // The guarded update below repeats these conditions for concurrent calls
-    // Eligibility is decided inside the write transaction below; here only
-    // the request's own state is checked.
-    match activation(
-        request.user_id == user_id,
-        request_status(&request.status),
-        request.permanent,
-        request.ticket_id.is_some(),
-        true,
-    ) {
-        Activation::Allowed | Activation::NoLongerEligible => {}
-        Activation::NotFound => return Err(ActivateTicketRequestError::NotFound),
-        Activation::AlreadyActivated => return Err(ActivateTicketRequestError::AlreadyActivated),
+    if policy.ticket_require_description && params.description.trim().is_empty() {
+        return Err(invalid(
+            "description_required",
+            "A description is required for ticket requests",
+        ));
+    }
+    if params.description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(invalid(
+            "description_too_long",
+            "Description must be 2000 characters or fewer",
+        ));
     }
 
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(db_conn)
-        .await?;
+    let duration = requested_duration(
+        params.duration_seconds,
+        policy.ticket_default_duration_seconds,
+        max_duration(row.max_duration_seconds, policy.ticket_max_duration_seconds),
+    )
+    .map_err(|error| match error {
+        DurationError::NotPositive => {
+            invalid("invalid_duration", "Duration must be a positive number")
+        }
+        DurationError::BelowMinimum => {
+            invalid("invalid_duration", "Minimum duration is 60 seconds")
+        }
+        DurationError::AboveMaximum { max } => invalid(
+            "duration_above_maximum",
+            format!("Requested duration exceeds maximum of {max} seconds"),
+        ),
+        DurationError::Missing => invalid("no_duration", "A duration is required"),
+    })?;
 
-    let Some(target) = target else {
-        return Err(ActivateTicketRequestError::TargetGone);
-    };
-
-    let policy = Parameters::Entity::get(db_conn).await?;
-    // Re-cap duration against current policy at activation time, in case
-    // max duration was lowered between approval and activation
-    let max_duration = target
-        .ticket_max_duration_seconds
-        .or(policy.ticket_max_duration_seconds);
-    let effective_duration = activation_duration(request.requested_duration_seconds, max_duration);
-
+    // Refused here rather than at approval: a grant ending past the last
+    // representable time cannot be given as asked
     let created = OffsetDateTime::now_utc();
-    let expiry = effective_duration
-        .map(|duration| ticket_expiry(created, duration))
-        .transpose()
-        .map_err(|_| {
-            WarpgateError::InconsistentState("The ticket lifetime is out of range".into())
-        })?;
+    grant_end(created, duration)
+        .map_err(|_| invalid("invalid_duration", "Duration is out of range"))?;
 
-    let max_uses = target.ticket_max_uses.or(policy.ticket_max_uses);
+    let txn = begin_write(db).await?;
+    let existing_pending = TicketRequest::Entity::find()
+        .filter(TicketRequest::Column::UserId.eq(params.user_id))
+        .filter(TicketRequest::Column::RoleId.eq(role.id))
+        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
+        .count(&txn)
+        .await?;
+    if existing_pending > 0 {
+        return Err(invalid(
+            "already_pending",
+            "You already have a pending request for this role",
+        ));
+    }
 
-    // Looked up before minting, so a failure here cannot leave a ticket the user never receives.
-    let username = warpgate_db_entities::User::Entity::find_by_id(user_id)
-        .one(db_conn)
-        .await?
-        .map_or_default(|user| user.username);
+    let request_id = Uuid::new_v4();
+    let request = TicketRequest::ActiveModel {
+        id: Set(request_id),
+        user_id: Set(params.user_id),
+        target_id: Set(None),
+        role_id: Set(Some(role.id)),
+        requested_duration_seconds: Set(Some(duration)),
+        permanent: Set(false),
+        description: Set(params.description),
+        status: Set(TicketRequestStatus::Pending),
+        resolved_by_user_id: Set(None),
+        ticket_id: Set(None),
+        created: Set(created),
+        resolved_at: Set(None),
+        deny_reason: Set(None),
+        denied_via: Set(None),
+    }
+    .insert(&txn)
+    .await?;
+    crate::ticket_notifications::enqueue(&txn, request_id).await?;
+    txn.commit().await?;
 
-    let txn = begin_write(db_conn).await?;
+    AuditEvent::TicketRequestFiled {
+        request_id,
+        user_id: request.user_id,
+        username: requester.username.clone(),
+        is_agent: requester.is_agent,
+        role_id: role.id,
+        role_name: role.name.clone(),
+        duration_seconds: duration,
+        description: audit_text(&request.description, MAX_DESCRIPTION_CHARS),
+        weight: RequestWeight {
+            any_command: role.any_command,
+            secrets_unmasked: role.secrets_unmasked,
+        },
+    }
+    .emit();
+    info!(
+        "Created pending ticket request {} for user {} for role {}",
+        request_id, requester.username, role.name
+    );
 
-    // The same decision as for a new request, from the state in force now:
-    // the target's settings, the requester's roles and whether it is an
-    // agent. Read in the write transaction, with the role assignment rows
-    // locked (PostgreSQL, MySQL; SQLite's write transaction excludes other
-    // writers), so a role removed concurrently either blocks until this
-    // activation commits or is seen here.
-    let requester_is_agent = warpgate_db_entities::User::Entity::find_by_id(request.user_id)
+    Ok(TicketRequestResult { request, role })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DurationOutOfRange;
+
+/// When a grant of `duration_seconds` made at `start` ends. Exact or
+/// refused: a duration that cannot be represented is never wrapped or
+/// saturated into a different one, and nothing here panics
+pub(crate) fn grant_end(
+    start: OffsetDateTime,
+    duration_seconds: i64,
+) -> Result<OffsetDateTime, DurationOutOfRange> {
+    start
+        .checked_add(Duration::seconds(duration_seconds))
+        .ok_or(DurationOutOfRange)
+}
+
+/// When the grant from an approved request for a role ends (it may end
+/// earlier if the assignment is revoked, or last longer if the requester
+/// holds the role otherwise). `None` for other requests
+pub fn grant_ends_at(request: &TicketRequest::Model) -> Option<OffsetDateTime> {
+    if request.status != TicketRequestStatus::Approved || request.role_id.is_none() {
+        return None;
+    }
+    grant_end(request.resolved_at?, request.requested_duration_seconds?).ok()
+}
+
+/// What a request asks for, for display
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestSubject {
+    Role(Role::Model),
+    /// A request filed for a target before requests asked for a role
+    Target(String),
+    /// The role or target was deleted
+    Gone,
+}
+
+impl RequestSubject {
+    /// The role's or target's name, empty when it is gone
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Role(role) => &role.name,
+            Self::Target(name) => name,
+            Self::Gone => "",
+        }
+    }
+}
+
+pub async fn request_subject(
+    db: &impl ConnectionTrait,
+    request: &TicketRequest::Model,
+) -> Result<RequestSubject, sea_orm::DbErr> {
+    if let Some(role_id) = request.role_id {
+        return Ok(Role::Entity::find_by_id(role_id)
+            .one(db)
+            .await?
+            .map_or(RequestSubject::Gone, RequestSubject::Role));
+    }
+    if let Some(target_id) = request.target_id {
+        return Ok(warpgate_db_entities::Target::Entity::find_by_id(target_id)
+            .one(db)
+            .await?
+            .map_or(RequestSubject::Gone, |t| RequestSubject::Target(t.name)));
+    }
+    Ok(RequestSubject::Gone)
+}
+
+/// Whether the request asks for heavy access: a role that allows any
+/// command, or shows secrets unmasked. Requests for a target, and for a
+/// role that is gone, are not heavy.
+pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
+    match subject {
+        RequestSubject::Role(role) => RequestWeight {
+            any_command: role.any_command,
+            secrets_unmasked: role.secrets_unmasked,
+        },
+        RequestSubject::Target(_) | RequestSubject::Gone => RequestWeight {
+            any_command: false,
+            secrets_unmasked: false,
+        },
+    }
+}
+
+/// Approves a pending request for a role and grants the role until the
+/// grant ends. `Ok(None)` when the request is not pending (any more).
+///
+/// `shown` is the weight the approver was shown (the marker on the list row
+/// or the chat post). When the role allows more now, nothing is decided and
+/// the answer is [`WarpgateError::RequestHeavierThanShown`]. `via` says
+/// where the human approved it, for the audit log
+pub async fn approve_ticket_request(
+    db: &sea_orm::DatabaseConnection,
+    request_id: Uuid,
+    admin_user_id: Option<UserId>,
+    shown: RequestWeight,
+    via: TicketRequestDeniedVia,
+) -> Result<Option<TicketRequest::Model>, WarpgateError> {
+    let txn = begin_write(db).await?;
+
+    let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
+        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
         .one(&txn)
         .await?
-        .is_some_and(|user| user.is_agent);
-    let Some(target_now) = Target::Entity::find_by_id(request.target_id)
+    else {
+        return Ok(None);
+    };
+    let Some(role_id) = request.role_id else {
+        return Err(WarpgateError::InvalidRequest(
+            "This request asks for a target; requests for a target can no longer be approved"
+                .into(),
+        ));
+    };
+    let Some(user) = User::Entity::find_by_id(request.user_id).one(&txn).await? else {
+        return Err(WarpgateError::UserNotFound(request.user_id.to_string()));
+    };
+    // Locked so that the role cannot become heavier between this check and
+    // the commit
+    let Some(role) = Role::Entity::find_by_id(role_id)
         .lock_exclusive()
         .one(&txn)
         .await?
     else {
-        return Err(ActivateTicketRequestError::TargetGone);
+        return Err(WarpgateError::InvalidRequest(
+            "The requested role no longer exists".into(),
+        ));
     };
-    let show_all_targets = Parameters::Entity::find()
+    if request_weight(&RequestSubject::Role(role.clone())).exceeds(shown) {
+        return Err(WarpgateError::RequestHeavierThanShown);
+    }
+
+    // The settings in force now, read in the write transaction
+    let policy = Parameters::Entity::find()
         .one(&txn)
         .await?
-        .is_some_and(|p| p.ticket_request_show_all_targets);
-    let holds_role = crate::config_providers::holds_role_for_target(
-        &txn,
-        request.user_id,
-        request.target_id,
-        true,
-    )
-    .await?;
-    let still_eligible = may_request_target(
-        show_all_targets,
-        target_now.ticket_requests_role_holders_only,
-        holds_role,
-        requester_is_agent,
-    );
-    if activation(
-        request.user_id == user_id,
-        request_status(&request.status),
-        request.permanent,
-        request.ticket_id.is_some(),
-        still_eligible,
-    ) == Activation::NoLongerEligible
-    {
-        drop(txn);
-        AuditEvent::TicketActivationRefused {
-            request_id,
-            user_id,
-            username,
-            target: target_now.name,
-            requester_is_agent,
+        .ok_or_else(|| WarpgateError::InconsistentState("the parameters row is missing".into()))?;
+    let row = RequestableRole::Entity::find_by_id(role_id)
+        .one(&txn)
+        .await?;
+    let held = held_roles(&txn, request.user_id).await?;
+    if let Err(refusal) = may_approve_role(
+        policy.ticket_self_service_enabled,
+        row.is_some(),
+        row.as_ref().is_some_and(|row| eligible(row, &held)),
+    ) {
+        return Err(WarpgateError::InvalidRequest(
+            match refusal {
+                RoleRequestRefusal::Disabled => "Ticket requests are not enabled",
+                RoleRequestRefusal::NotRequestable => "The role is no longer requestable",
+                RoleRequestRefusal::NotEligible | RoleRequestRefusal::AlreadyHeld => {
+                    "The requester no longer meets the role's requirement"
+                }
+            }
+            .into(),
+        ));
+    }
+    let Some(duration) = grant_duration(
+        request.requested_duration_seconds,
+        max_duration(
+            row.and_then(|row| row.max_duration_seconds),
+            policy.ticket_max_duration_seconds,
+        ),
+    ) else {
+        return Err(WarpgateError::InvalidRequest(
+            "The configured maximum leaves no time to grant".into(),
+        ));
+    };
+
+    let now = OffsetDateTime::now_utc();
+    let ends = grant_end(now, duration)
+        .map_err(|_| WarpgateError::InconsistentState("The grant is out of range".into()))?;
+
+    let existing = UserRoleAssignment::Entity::find()
+        .filter(UserRoleAssignment::Column::UserId.eq(request.user_id))
+        .filter(UserRoleAssignment::Column::RoleId.eq(role_id))
+        .lock_exclusive()
+        .one(&txn)
+        .await?;
+    let assignment = match &existing {
+        Some(a) if a.active() => a.expires_at.map_or(Assignment::Standing, |t| {
+            Assignment::Until(t.unix_timestamp())
+        }),
+        _ => Assignment::Inactive,
+    };
+    let assignment_changed = granted_expiry(assignment, ends.unix_timestamp()).is_some();
+    if assignment_changed {
+        match existing {
+            Some(existing) => {
+                let was_active = existing.active();
+                let mut model: UserRoleAssignment::ActiveModel = existing.into();
+                if !was_active {
+                    model.granted_at = Set(Some(now));
+                }
+                model.expires_at = Set(Some(ends));
+                model.revoked_at = Set(None);
+                model.update(&txn).await?;
+            }
+            None => {
+                UserRoleAssignment::ActiveModel {
+                    user_id: Set(request.user_id),
+                    role_id: Set(role_id),
+                    granted_at: Set(Some(now)),
+                    expires_at: Set(Some(ends)),
+                    revoked_at: Set(None),
+                }
+                .insert(&txn)
+                .await?;
+            }
         }
-        .emit();
-        return Err(ActivateTicketRequestError::NoLongerEligible);
     }
 
-    let (ticket_id, secret) = insert_self_service_ticket(
-        &txn,
-        request.user_id,
-        request.target_id,
-        created,
-        expiry,
-        max_uses,
-        &request.description,
-        activated_ticket_origin(requester_is_agent, request.resolved_by_user_id.is_some()),
-    )
-    .await?;
-
-    let update_res = TicketRequest::Entity::update_many()
+    let update = TicketRequest::Entity::update_many()
         .col_expr(
-            TicketRequest::Column::TicketId,
-            Expr::value(Some(ticket_id)),
+            TicketRequest::Column::Status,
+            Expr::value(TicketRequestStatus::Approved),
         )
-        .filter(TicketRequest::Column::Id.eq(request_id))
-        .filter(TicketRequest::Column::UserId.eq(user_id))
-        .filter(TicketRequest::Column::TargetId.eq(request.target_id))
-        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Approved))
-        .filter(TicketRequest::Column::Permanent.eq(false))
-        .filter(TicketRequest::Column::TicketId.is_null())
+        .col_expr(
+            TicketRequest::Column::RequestedDurationSeconds,
+            Expr::value(Some(duration)),
+        )
+        .col_expr(
+            TicketRequest::Column::ResolvedByUserId,
+            Expr::value(admin_user_id),
+        )
+        .col_expr(TicketRequest::Column::ResolvedAt, Expr::value(now))
+        .filter(TicketRequest::Column::Id.eq(request.id))
+        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
         .exec(&txn)
         .await?;
-    if update_res.rows_affected == 0 {
-        return Err(ActivateTicketRequestError::AlreadyActivated);
+    if update.rows_affected != 1 {
+        return Ok(None);
     }
-
-    let mut updated = request;
-    updated.ticket_id = Some(ticket_id);
-
     txn.commit().await?;
 
-    audit_self_service_ticket(ticket_id, user_id, username, target.name.clone());
-    info!(
-        "User activated approved ticket request {}, ticket {} created",
-        request_id, ticket_id
-    );
-
-    Ok(ActivatedTicket {
-        request: updated,
-        target,
-        secret,
-    })
+    request.status = TicketRequestStatus::Approved;
+    request.requested_duration_seconds = Some(duration);
+    request.resolved_by_user_id = admin_user_id;
+    request.resolved_at = Some(now);
+    audit_decision(
+        db,
+        &request,
+        admin_user_id,
+        Decision {
+            requester: Some(user.username.clone()),
+            role_name: Some(role.name.clone()),
+            via,
+            shown: Some(shown),
+        },
+    )
+    .await;
+    AuditEvent::TicketRoleGranted {
+        request_id: request.id,
+        user_id: request.user_id,
+        username: user.username,
+        role_id,
+        role_name: role.name,
+        expires_at: ends,
+        assignment_changed,
+        actor_user_id: admin_user_id,
+    }
+    .emit();
+    Ok(Some(request))
 }
 
-/// The origin of a ticket minted when an approved request is activated. An
-/// agent's request with no resolving user was approved automatically for its
-/// role access (`agents.auto_approve`), or with the admin token, which records
-/// no user either; m00104 classifies such tickets the same way. Its ticket
-/// then needs role access for as long as it is used.
-const fn activated_ticket_origin(requester_is_agent: bool, resolved_by_user: bool) -> TicketOrigin {
-    if requester_is_agent && !resolved_by_user {
-        TicketOrigin::RoleAccess
-    } else {
-        TicketOrigin::AdminApproved
+/// What the audit log says about a decision beyond the request row
+struct Decision {
+    /// `None` when the user is gone
+    requester: Option<String>,
+    /// `None` for a request for a target, or a role that is gone
+    role_name: Option<String>,
+    via: TicketRequestDeniedVia,
+    /// The weight the approver was shown; `None` for a denial, which
+    /// carries none
+    shown: Option<RequestWeight>,
+}
+
+async fn audit_decision(
+    db: &impl ConnectionTrait,
+    request: &TicketRequest::Model,
+    admin_user_id: Option<UserId>,
+    decision: Decision,
+) {
+    // After the commit: a lookup that fails names nobody rather than
+    // undoing the decision
+    let decider = match admin_user_id {
+        Some(id) => User::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|u| u.username),
+        None => None,
+    };
+    AuditEvent::TicketRequestDecided {
+        request_id: request.id,
+        user_id: request.user_id,
+        username: decision.requester,
+        role_id: request.role_id,
+        role_name: decision.role_name,
+        target_id: request.target_id,
+        actor_user_id: admin_user_id,
+        actor_username: decider,
+        approved: request.status == TicketRequestStatus::Approved,
+        via: decision.via,
+        deny_reason: request
+            .deny_reason
+            .as_deref()
+            .map(|r| audit_text(r, MAX_DESCRIPTION_CHARS)),
+        shown: decision.shown,
+        duration_seconds: request.requested_duration_seconds,
     }
+    .emit();
 }
 
 /// `via` records where the human denied it, for the requester to see
@@ -672,48 +716,18 @@ pub async fn deny_ticket_request(
     };
 
     let reason = reason.map(|r| {
-        if r.chars().count() > 2000 {
-            r.chars().take(2000).collect::<String>()
+        if r.chars().count() > MAX_DESCRIPTION_CHARS {
+            r.chars().take(MAX_DESCRIPTION_CHARS).collect::<String>()
         } else {
             r
         }
     });
 
-    let permanent = request.permanent;
-    resolve_ticket_request(
-        db,
-        request,
-        TicketRequestStatus::Denied,
-        admin_user_id,
-        reason,
-        Some(via),
-        permanent,
-    )
-    .await
-}
-
-async fn resolve_ticket_request(
-    db: &sea_orm::DatabaseConnection,
-    mut request: TicketRequest::Model,
-    status: TicketRequestStatus,
-    admin_user_id: Option<UserId>,
-    reason: Option<String>,
-    denied_via: Option<TicketRequestDeniedVia>,
-    permanent: bool,
-) -> Result<Option<TicketRequest::Model>, WarpgateError> {
-    // Activation also applies the current target and global duration caps.
-    let duration = resolved_duration(
-        permanent,
-        request.permanent,
-        request.requested_duration_seconds,
-    );
     let now = OffsetDateTime::now_utc();
     let update = TicketRequest::Entity::update_many()
-        .col_expr(TicketRequest::Column::Status, Expr::value(status.clone()))
-        .col_expr(TicketRequest::Column::Permanent, Expr::value(permanent))
         .col_expr(
-            TicketRequest::Column::RequestedDurationSeconds,
-            Expr::value(duration),
+            TicketRequest::Column::Status,
+            Expr::value(TicketRequestStatus::Denied),
         )
         .col_expr(
             TicketRequest::Column::ResolvedByUserId,
@@ -724,7 +738,7 @@ async fn resolve_ticket_request(
             TicketRequest::Column::DenyReason,
             Expr::value(reason.clone()),
         )
-        .col_expr(TicketRequest::Column::DeniedVia, Expr::value(denied_via))
+        .col_expr(TicketRequest::Column::DeniedVia, Expr::value(Some(via)))
         .filter(TicketRequest::Column::Id.eq(request.id))
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
         .exec(db)
@@ -732,34 +746,40 @@ async fn resolve_ticket_request(
     if update.rows_affected != 1 {
         return Ok(None);
     }
-
-    request.status = status;
-    request.permanent = permanent;
-    request.requested_duration_seconds = duration;
+    let mut request = request;
+    request.status = TicketRequestStatus::Denied;
     request.resolved_by_user_id = admin_user_id;
     request.resolved_at = Some(now);
     request.deny_reason = reason;
-    request.denied_via = denied_via;
-    info!(
-        target: "audit",
-        _type = "TicketApprovalDecided1",
-        request_id = %request.id,
-        user_id = %request.user_id,
-        target_id = %request.target_id,
-        actor_user_id = admin_user_id.map(|id| id.to_string()),
-        approved = request.status == TicketRequestStatus::Approved,
-        permanent,
-        "Administrator decided a ticket request"
-    );
+    request.denied_via = Some(via);
+    let requester = User::Entity::find_by_id(request.user_id)
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.username);
+    let role_name = match request.role_id {
+        Some(id) => Role::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.name),
+        None => None,
+    };
+    audit_decision(
+        db,
+        &request,
+        admin_user_id,
+        Decision {
+            requester,
+            role_name,
+            via,
+            shown: None,
+        },
+    )
+    .await;
     Ok(Some(request))
-}
-
-const fn request_status(status: &TicketRequestStatus) -> RequestStatus {
-    match status {
-        TicketRequestStatus::Pending => RequestStatus::Pending,
-        TicketRequestStatus::Approved => RequestStatus::Approved,
-        TicketRequestStatus::Denied => RequestStatus::Denied,
-    }
 }
 
 pub async fn list_ticket_requests(

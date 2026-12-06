@@ -17,13 +17,14 @@ use warpgate_common::ChatLanguage;
 use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
+use warpgate_common::request_weight::RequestWeight;
+use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Target, Ticket,
-    TicketRequest, User,
+    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Ticket, TicketRequest, User,
 };
 
-use crate::interactions::chat_request;
+use crate::interactions::{approve_custom_id, chat_request};
 use crate::lang::{self, Msg};
 use crate::text::{inline, message};
 use crate::{Bot, Settings, http};
@@ -357,27 +358,45 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
         .map(|base| format!("<{base}#{fragment}>"))
 }
 
+/// The requester, whether it is an agent, the subject line and the name of
+/// what is asked for, and whether the request is heavy
 async fn names(
     bot: &Bot,
     l: ChatLanguage,
     request: &TicketRequest::Model,
-) -> Result<(String, bool, String), sea_orm::DbErr> {
+) -> Result<(String, bool, String, String, RequestWeight), sea_orm::DbErr> {
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;
-    let target = Target::Entity::find_by_id(request.target_id)
-        .one(&bot.db)
-        .await?;
+    let subject = request_subject(&bot.db, request).await?;
+    let weight = request_weight(&subject);
+    let (line, name) = match &subject {
+        RequestSubject::Role(role) => {
+            let name = inline(&role.name, 100);
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Target(target) => {
+            let name = inline(target, 100);
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+        RequestSubject::Gone if request.role_id.is_some() => {
+            let name = Msg::DeletedRole.text(l).to_string();
+            (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
+        }
+        RequestSubject::Gone => {
+            let name = Msg::DeletedTarget.text(l).to_string();
+            (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
+        }
+    };
     Ok((
         user.as_ref().map_or_else(
             || Msg::DeletedUser.text(l).into(),
             |u| inline(&u.username, 100),
         ),
         user.is_some_and(|u| u.is_agent),
-        target.map_or_else(
-            || Msg::DeletedTarget.text(l).into(),
-            |t| inline(&t.name, 100),
-        ),
+        line,
+        name,
+        weight,
     ))
 }
 
@@ -389,6 +408,47 @@ fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
         Some(s) if s % 60 == 0 => fill(Msg::Minutes.text(l), &[("n", &(s / 60).to_string())]),
         Some(s) => fill(Msg::Seconds.text(l), &[("n", &s.to_string())]),
         None => Msg::NotLimited.text(l).into(),
+    }
+}
+
+/// Rewrites a posted request's message as it stands now, so that it shows
+/// what changed (the marker of a role that became heavier) and its approve
+/// button carries the new weight. A failure is logged; the next press is
+/// checked again either way.
+pub(crate) async fn refresh_request(bot: &Bot, s: &Settings, request_id: Uuid) {
+    let posts = match DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+        .all(&bot.db)
+        .await
+    {
+        Ok(posts) => posts,
+        Err(e) => {
+            warn!(error = %e, "Could not find a Discord request message");
+            return;
+        }
+    };
+    let post = match compose(bot, s, KIND_REQUEST, &request_id.to_string()).await {
+        Ok(Some(post)) => post,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "Could not compose a Discord message again");
+            return;
+        }
+    };
+    let mut edit = post.body;
+    if let Some(object) = edit.as_object_mut() {
+        object.entry("components").or_insert_with(|| json!([]));
+    }
+    for p in posts {
+        if bot
+            .http
+            .edit_message(&p.channel_id, &p.message_id, &edit)
+            .await
+            .is_err()
+        {
+            warn!("Could not update a Discord message to show a change");
+        }
     }
 }
 
@@ -413,7 +473,7 @@ pub(crate) async fn compose(
             let Some(request) = TicketRequest::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let (user, is_agent, target) = names(bot, l, &request).await?;
+            let (user, is_agent, subject_line, target, weight) = names(bot, l, &request).await?;
             let who = if is_agent {
                 fill(Msg::Agent.text(l), &[("user", &user)])
             } else {
@@ -426,20 +486,24 @@ pub(crate) async fn compose(
             let mut thread_name = None;
             match kind {
                 KIND_REQUEST => {
+                    // Heavy access is said first, before anything else
+                    if let Some(marker) = weight.marker(l) {
+                        lines.push(format!("**{marker}**"));
+                    }
                     lines.push(fill(Msg::RequestTitle.text(l), &[("who", &who)]));
-                    lines.push(fill(Msg::TargetLine.text(l), &[("target", &target)]));
+                    lines.push(subject_line);
                     lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
                     lines.push(fill(
                         Msg::ReasonLine.text(l),
                         &[("reason", &inline(&request.description, 300))],
                     ));
                     lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
-                    match check_chat_request(chat_request(bot, Some(s), &request).await?) {
+                    match check_chat_request(chat_request(Some(s), &request)) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,
                                 "components": [
-                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": format!("wg:approve:{}", request.id)},
+                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": approve_custom_id(request.id, weight)},
                                     {"type": 2, "style": 4, "label": Msg::DenyButton.text(l), "custom_id": format!("wg:deny:{}", request.id)},
                                 ]
                             }]));

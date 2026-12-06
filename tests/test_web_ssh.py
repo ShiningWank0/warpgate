@@ -2,6 +2,7 @@ import base64
 import json
 import ssl
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from websocket import WebSocketTimeoutException, create_connection
 from .api_client import admin_client, sdk
 from .approval_util import wait_for_pending_approval
 from .conftest import ProcessManager, WarpgateProcess
+from .test_ticket_requests import _default_params, _disable_self_service
 from .util import wait_port
 
 
@@ -404,3 +406,75 @@ class TestWebSsh:
 
         resp = http.delete(f"{url}/@warpgate/api/web-ssh/sessions/{session_id}")
         assert resp.status_code == 204
+
+    def test_terminal_with_any_command_from_a_requested_role(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        timeout,
+        shared_wg: WarpgateProcess,
+    ):
+        """"Any command" held only through an approved role request opens the
+        terminal while the grant lasts, and not after it ends."""
+        url, http, user, ssh_target, _ = _web_ssh_setup(
+            processes, wg_c_ed25519_pubkey, shared_wg, any_command=False
+        )
+        with admin_client(url) as api:
+            heavy = api.create_role(
+                sdk.RoleDataRequest(name=f"role-{uuid4()}"), any_command=True
+            )
+            api.add_target_role(ssh_target.id, heavy.id)
+            api.update_role_request_settings(
+                heavy.id, sdk.RoleRequestSettings(requestable=True)
+            )
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+        try:
+            # Before the request: no "any command", no terminal
+            resp = http.post(
+                f"{url}/@warpgate/api/web-ssh/sessions",
+                json={"target_id": str(ssh_target.id)},
+            )
+            assert resp.status_code == 404, resp.text
+
+            resp = http.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"role_name": heavy.name, "duration_seconds": 3600},
+            )
+            assert resp.status_code == 201, resp.text
+            with admin_client(url) as api:
+                result = api.approve_ticket_request(
+                    resp.json()["request"]["id"], any_command=True
+                )
+                assert result.status == "Approved"
+
+            # While the grant lasts
+            session_id = _create_session(url, http, ssh_target)
+            ws = _open_stream(shared_wg, http, session_id)
+            try:
+                deadline = time.time() + timeout
+                _wait_for_phase(ws, "connected", deadline)
+                _run_shell_roundtrip(ws, deadline)
+            finally:
+                ws.close()
+            resp = http.delete(f"{url}/@warpgate/api/web-ssh/sessions/{session_id}")
+            assert resp.status_code == 204
+
+            # After it ends
+            with admin_client(url) as api:
+                api.update_user_role(
+                    user.id,
+                    heavy.id,
+                    sdk.UpdateUserRoleRequest(
+                        expires_at=(
+                            datetime.now(timezone.utc) + timedelta(seconds=2)
+                        ).isoformat()
+                    ),
+                )
+            time.sleep(3)
+            resp = http.post(
+                f"{url}/@warpgate/api/web-ssh/sessions",
+                json={"target_id": str(ssh_target.id)},
+            )
+            assert resp.status_code == 404, resp.text
+        finally:
+            _disable_self_service(url)

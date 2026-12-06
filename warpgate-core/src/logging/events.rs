@@ -7,7 +7,9 @@ use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::helpers::logging::format_related_ids;
+use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::{Protocol, RoleId, RowId, TargetId, UserId, UserSessionId};
+use warpgate_db_entities::TicketRequest::TicketRequestDeniedVia;
 use warpgate_resources::ResourceKind;
 
 use crate::resources::audit::{ChangedBy, ResourceChange, RowKind, Subject};
@@ -383,12 +385,70 @@ pub enum AuditEvent {
     /// A valid agent credential called an endpoint outside the agent allow-list
     /// An approved request was not activated because its requester could no
     /// longer request the target (a role removed after approval, ...).
-    TicketActivationRefused {
+    /// An approved ticket request granted its role for a limited time
+    TicketRoleGranted {
         request_id: Uuid,
         user_id: UserId,
         username: String,
-        target: String,
-        requester_is_agent: bool,
+        role_id: RoleId,
+        role_name: String,
+        /// When the grant ends
+        expires_at: OffsetDateTime,
+        /// False when the requester already held the role for at least as
+        /// long, which the approval left as it was
+        assignment_changed: bool,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
+    },
+    /// A ticket request for a role was filed and waits for a human
+    TicketRequestFiled {
+        request_id: Uuid,
+        user_id: UserId,
+        username: String,
+        is_agent: bool,
+        role_id: RoleId,
+        role_name: String,
+        duration_seconds: i64,
+        /// The requester's reason, made one line and bounded
+        description: String,
+        /// The role's weight when the request was filed
+        weight: RequestWeight,
+    },
+    /// A ticket request was refused when it was filed. The requester is
+    /// told less (an unknown role and one they may not request read the
+    /// same); `reason` here tells them apart.
+    TicketRequestRefused {
+        user_id: UserId,
+        username: String,
+        is_agent: bool,
+        /// As asked, made one line and bounded
+        role_name: String,
+        duration_seconds: Option<i64>,
+        /// The requester's reason, made one line and bounded
+        description: String,
+        reason: String,
+    },
+    /// A ticket request was approved or denied. For an approval the grant's
+    /// end is in the `TicketRoleGranted1` with the same `request_id`.
+    TicketRequestDecided {
+        request_id: Uuid,
+        user_id: UserId,
+        /// `None` when the user is gone
+        username: Option<String>,
+        role_id: Option<RoleId>,
+        role_name: Option<String>,
+        /// Requests filed for a target before requests asked for a role
+        target_id: Option<TargetId>,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
+        actor_username: Option<String>,
+        approved: bool,
+        via: TicketRequestDeniedVia,
+        /// Made one line and bounded
+        deny_reason: Option<String>,
+        /// The weight the approver was shown; `None` for a denial
+        shown: Option<RequestWeight>,
+        duration_seconds: Option<i64>,
     },
     /// A way in through an entry point the user's credential policy disables
     EntryPointRefused {
@@ -512,6 +572,15 @@ pub enum AuditEvent {
         secrets_unmasked: bool,
         /// Names of the registered commands assigned, after the change
         commands: Vec<String>,
+        actor_user_id: UserId,
+    },
+    /// Whether and how a role can be requested was changed
+    RequestableRoleChanged {
+        role_id: RoleId,
+        role_name: String,
+        requestable: bool,
+        max_duration_seconds: Option<i64>,
+        requestable_by_role_id: Option<RoleId>,
         actor_user_id: UserId,
     },
 }
@@ -1338,23 +1407,128 @@ impl AuditEvent {
                     "Agent credential presented from a disallowed address"
                 );
             }
-            Self::TicketActivationRefused {
+            Self::TicketRoleGranted {
                 request_id,
                 user_id,
                 username,
-                target,
-                requester_is_agent,
+                role_id,
+                role_name,
+                expires_at,
+                assignment_changed,
+                actor_user_id,
             } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
                 info!(
                     target: "audit",
-                    _type = "TicketActivationRefused1",
+                    _type = "TicketRoleGranted1",
                     request_id = %request_id,
                     user_id = %user_id,
                     username = %username,
-                    target_name = %target,
-                    principal_kind = if *requester_is_agent { "agent" } else { "user" },
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    expires_at = %rfc3339(*expires_at),
+                    assignment_changed,
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    related_users = %format_related_ids(&related),
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Granted a role through an approved ticket request"
+                );
+            }
+            Self::TicketRequestFiled {
+                request_id,
+                user_id,
+                username,
+                is_agent,
+                role_id,
+                role_name,
+                duration_seconds,
+                description,
+                weight,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "TicketApprovalRequested1",
+                    request_id = %request_id,
+                    user_id = %user_id,
+                    username = %username,
+                    is_agent = *is_agent,
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    duration_seconds = *duration_seconds,
+                    description = %description,
+                    any_command = weight.any_command,
+                    secrets_unmasked = weight.secrets_unmasked,
                     related_users = %format_related_ids(&[*user_id]),
-                    "Approved ticket request not activated: the requester may no longer request the target"
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Ticket request for a role requires approval"
+                );
+            }
+            Self::TicketRequestRefused {
+                user_id,
+                username,
+                is_agent,
+                role_name,
+                duration_seconds,
+                description,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "TicketRequestRefused1",
+                    user_id = %user_id,
+                    username = %username,
+                    is_agent = *is_agent,
+                    role_name = %role_name,
+                    duration_seconds = *duration_seconds,
+                    description = %description,
+                    reason = %reason,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Ticket request refused when it was filed"
+                );
+            }
+            Self::TicketRequestDecided {
+                request_id,
+                user_id,
+                username,
+                role_id,
+                role_name,
+                target_id,
+                actor_user_id,
+                actor_username,
+                approved,
+                via,
+                deny_reason,
+                shown,
+                duration_seconds,
+            } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
+                let roles: Vec<RoleId> = role_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "TicketApprovalDecided1",
+                    request_id = %request_id,
+                    user_id = %user_id,
+                    username = username.as_deref(),
+                    role_id = role_id.map(|id| id.to_string()),
+                    role_name = role_name.as_deref(),
+                    target_id = target_id.map(|id| id.to_string()),
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    actor_username = actor_username.as_deref(),
+                    approved = *approved,
+                    via = match via {
+                        TicketRequestDeniedVia::Admin => "admin",
+                        TicketRequestDeniedVia::Slack => "slack",
+                        TicketRequestDeniedVia::Discord => "discord",
+                    },
+                    deny_reason = deny_reason.as_deref(),
+                    shown_any_command = shown.map(|w| w.any_command),
+                    shown_secrets_unmasked = shown.map(|w| w.secrets_unmasked),
+                    duration_seconds = *duration_seconds,
+                    related_users = %format_related_ids(&related),
+                    related_access_roles = %format_related_ids(&roles),
+                    "Ticket request decided"
                 );
             }
             Self::EntryPointRefused {
@@ -1651,6 +1825,31 @@ impl AuditEvent {
                     related_users = %format_related_ids(&[*actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
                     "Role command permissions changed"
+                );
+            }
+            Self::RequestableRoleChanged {
+                role_id,
+                role_name,
+                requestable,
+                max_duration_seconds,
+                requestable_by_role_id,
+                actor_user_id,
+            } => {
+                let related_roles: Vec<RoleId> = std::iter::once(*role_id)
+                    .chain(*requestable_by_role_id)
+                    .collect();
+                info!(
+                    target: "audit",
+                    _type = "RequestableRoleChanged1",
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    requestable,
+                    max_duration_seconds = ?max_duration_seconds,
+                    requestable_by_role_id = ?requestable_by_role_id,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    related_access_roles = %format_related_ids(&related_roles),
+                    "Requestable role changed"
                 );
             }
         }

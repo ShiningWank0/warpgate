@@ -12,6 +12,7 @@
     import InfoBox from 'common/InfoBox.svelte'
     import { api as gatewayApi } from 'gateway/lib/api'
     import ParametersForm from './ParametersForm.svelte'
+    import RequestableRoles from './RequestableRoles.svelte'
 
     let parameters: ParameterValues | undefined = $state()
 
@@ -186,7 +187,7 @@
                 connection notice.
             </HelpText>
         </Section>
-        <Section id="tickets" bodyTitle="Self-service tickets" title="Tickets">
+        <Section id="tickets" bodyTitle="Role requests" title="Tickets">
             <label
                 for="ticketSelfServiceEnabled"
                 class="d-flex align-items-center mb-2"
@@ -197,30 +198,15 @@
                     type="switch"
                     bind:checked={parameters.ticketSelfServiceEnabled}
                 />
-                <div>Allow users to request tickets</div>
+                <div>Allow users and agents to request roles</div>
             </label>
             <InfoBox class="mt-3 mb-3">
-                When enabled, authenticated users can request user-tied,
-                time-limited access tickets from their profile page or via the
-                API to a single target.
+                A request asks for a role the requester does not hold, for a
+                limited time. Approving it grants the role until the time is up;
+                sessions that need it then end.
             </InfoBox>
 
             {#if parameters.ticketSelfServiceEnabled}
-                <label
-                    for="ticketAutoApproveExistingAccess"
-                    class="d-flex align-items-center mb-2"
-                >
-                    <Input
-                        id="ticketAutoApproveExistingAccess"
-                        class="mb-0 me-2"
-                        type="switch"
-                        bind:checked={parameters.ticketAutoApproveExistingAccess}
-                    />
-                    <div>
-                        Auto-approve when user already has role-based access
-                    </div>
-                </label>
-
                 <label
                     for="ticketRequireDescription"
                     class="d-flex align-items-center mb-2"
@@ -234,34 +220,17 @@
                     <div>Require description on ticket requests</div>
                 </label>
 
-                <label
-                    for="ticketRequestShowAllTargets"
-                    class="d-flex align-items-center mb-2"
-                >
-                    <Input
-                        id="ticketRequestShowAllTargets"
-                        class="mb-0 me-2"
-                        type="switch"
-                        bind:checked={parameters.ticketRequestShowAllTargets}
-                    />
-                    <div>Show all targets in ticket request form</div>
-                </label>
-                <HelpText>
-                    When disabled, users only see targets they already have
-                    role-based access to.
-                </HelpText>
-
                 <Subsection title="Limits">
                     <DurationInput
-                        label="Default max ticket duration (blank = unlimited)"
+                        label="Max request duration (blank = set per role)"
                         seconds={parameters.ticketMaxDurationSeconds}
                         onChange={v => {
                             parameters.ticketMaxDurationSeconds = v
                         }}
                     />
                     <HelpText>
-                        Global default. Can be overridden per target. Examples:
-                        30m, 8h, 1d, 2h30m.
+                        Applies to every role, with the role's own maximum. With
+                        neither, a request must name its duration.
                     </HelpText>
 
                     <DurationInput
@@ -275,24 +244,14 @@
                         Prefilled in the request form. Capped by the max
                         duration.
                     </HelpText>
+                </Subsection>
 
-                    <FormGroup
-                        floating
-                        label="Max uses per ticket (blank = unlimited)"
-                    >
-                        <input
-                            type="number"
-                            min="1"
-                            class="form-control"
-                            value={parameters.ticketMaxUses ?? ''}
-                            onchange={e => {
-                                const v = parseInt(e.currentTarget.value, 10)
-                                parameters.ticketMaxUses = Number.isNaN(v)
-                                    ? undefined
-                                    : v
-                            }}
-                        >
-                    </FormGroup>
+                <Subsection title="Roles that can be requested">
+                    <HelpText>
+                        Saved per role, apart from this form. Changing it needs
+                        the permission to assign roles.
+                    </HelpText>
+                    <RequestableRoles />
                 </Subsection>
             {/if}
         </Section>

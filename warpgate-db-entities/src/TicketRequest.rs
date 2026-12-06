@@ -3,7 +3,7 @@ use sea_orm::entity::prelude::*;
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use warpgate_common::{TargetId, UserId};
+use warpgate_common::{RoleId, TargetId, UserId};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Enum, EnumIter, DeriveActiveEnum)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
@@ -41,7 +41,10 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
     pub user_id: UserId,
-    pub target_id: TargetId,
+    // Set on requests for a target, filed before requests asked for a role
+    pub target_id: Option<TargetId>,
+    // The role asked for; unset on requests for a target
+    pub role_id: Option<RoleId>,
     pub requested_duration_seconds: Option<i64>,
     pub permanent: bool,
     #[sea_orm(column_type = "Text")]
@@ -79,6 +82,13 @@ pub enum Relation {
         to = "super::Ticket::Column::Id"
     )]
     Ticket,
+    #[sea_orm(
+        belongs_to = "super::Role::Entity",
+        from = "Column::RoleId",
+        to = "super::Role::Column::Id",
+        on_delete = "Cascade"
+    )]
+    Role,
 }
 
 impl Related<super::User::Entity> for Entity {
@@ -96,6 +106,12 @@ impl Related<super::Target::Entity> for Entity {
 impl Related<super::Ticket::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::Ticket.def()
+    }
+}
+
+impl Related<super::Role::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Role.def()
     }
 }
 

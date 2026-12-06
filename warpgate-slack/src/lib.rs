@@ -71,8 +71,6 @@ pub(crate) struct Settings {
     pub approvals_channel: String,
     /// The output-only posts: alerts and report notices
     pub notices: Notices,
-    pub chat_targets: HashSet<String>,
-    pub chat_max_duration_seconds: u32,
     /// Base of links into the admin interface, without a trailing slash.
     pub admin_url: Option<String>,
     pub proxy: Option<ProxyAddr>,
@@ -92,8 +90,6 @@ pub(crate) enum SettingsError {
     NoChannel(&'static str),
     #[error("slack.admin_url must be an https:// URL")]
     AdminUrl,
-    #[error("slack.chat_approval.max_duration must be between 1 second and 7 days")]
-    MaxDuration,
     #[error("slack.proxy must be http://host:port, without credentials or a path")]
     Proxy,
 }
@@ -156,10 +152,6 @@ impl Settings {
             }
             (None, _) => None,
         };
-        let max = config.chat_approval.max_duration.as_secs();
-        if max == 0 || max > 7 * 24 * 60 * 60 {
-            return Err(SettingsError::MaxDuration);
-        }
         let proxy = match &config.proxy {
             None => None,
             Some(p) => Some(ProxyAddr::parse(p).ok_or(SettingsError::Proxy)?),
@@ -174,9 +166,6 @@ impl Settings {
                 work_logs_channel,
                 alert_events: config.alert_events.iter().cloned().collect(),
             },
-            chat_targets: config.chat_approval.targets.iter().cloned().collect(),
-            chat_max_duration_seconds: u32::try_from(max)
-                .map_err(|_| SettingsError::MaxDuration)?,
             admin_url,
             proxy,
             language: config.language,

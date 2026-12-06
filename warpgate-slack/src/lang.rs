@@ -12,6 +12,7 @@ chat_messages! {
     // Names in place of a missing object
     DeletedUser => "deleted user", "削除済みユーザー";
     DeletedTarget => "deleted target", "削除済みターゲット";
+    DeletedRole => "deleted role", "削除済みロール";
     DeletedDecider => "a deleted user", "削除済みユーザー";
     AutomaticApproval => "automatic approval", "自動承認";
     Agent => "{user} (agent)", "{user}（エージェント）";
@@ -31,6 +32,7 @@ chat_messages! {
     DeniedNotice => "Warpgate: request denied {id}", "Warpgate：申請 {id} が却下されました";
     RequesterLine => "Requester: {who}", "申請者：{who}";
     TargetLine => "Target: {target}", "ターゲット：{target}";
+    RoleLine => "Role: {role}", "ロール：{role}";
     DurationLine => "Duration: {duration}", "期間：{duration}";
     ReasonLine => "Reason: {reason}", "理由：{reason}";
     RequestLine => "Request: {id}", "申請 ID：{id}";
@@ -76,15 +78,13 @@ chat_messages! {
         "この申請のために投稿したメッセージではありません";
     RefusedNoSuchRequest => "the request no longer exists", "申請はもう存在しません";
     RefusedDisabled => "chat approval is off", "チャットでの承認は無効です";
-    RefusedTargetNotListed => "this target is not enabled for chat approval",
-        "このターゲットはチャットでの承認の対象外です";
     RefusedPermanent => "permanent access is decided in Warpgate only",
         "無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます";
-    RefusedRoleHoldersOnly => "this target is limited to role holders",
-        "このターゲットはロールを持つユーザーに限られています";
     RefusedNoDuration => "the request has no time limit", "申請に期間の指定がありません";
-    RefusedTooLong => "the requested duration is over the chat approval limit",
-        "申請された期間がチャットでの承認の上限を超えています";
+    RefusedCannotApprove => "the request can no longer be approved (the role is not requestable, the requester no longer qualifies, or it is for a target)",
+        "この申請はもう承認できません（ロールが申請の対象外になった、申請者が条件を満たさなくなった、またはターゲットへの申請です）";
+    RefusedHeavierThanShown => "the request changed: its role now allows more than the message showed; look at the updated message and press again",
+        "申請の内容が変わりました。ロールが表示より強い権限になっています。更新されたメッセージを確認して、もう一度押してください";
     RefusedNotPending => "the request was already decided", "申請はすでに承認または却下されています";
     RefusedUnlinked => "your Slack account is not linked to a Warpgate user",
         "Slack アカウントが Warpgate ユーザーに紐付けられていません";
@@ -96,11 +96,8 @@ chat_messages! {
 pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {
     match refusal {
         ChatRefusal::Disabled => Msg::RefusedDisabled,
-        ChatRefusal::TargetNotListed => Msg::RefusedTargetNotListed,
         ChatRefusal::Permanent => Msg::RefusedPermanent,
-        ChatRefusal::RoleHoldersOnly => Msg::RefusedRoleHoldersOnly,
         ChatRefusal::NoDuration => Msg::RefusedNoDuration,
-        ChatRefusal::TooLong => Msg::RefusedTooLong,
         ChatRefusal::NotPending => Msg::RefusedNotPending,
         ChatRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
         ChatRefusal::NoPermission => Msg::RefusedNoPermission,
@@ -116,6 +113,8 @@ pub const fn refusal(refusal: Refusal) -> Msg {
         Refusal::WrongChannel => Msg::RefusedWrongChannel,
         Refusal::WrongMessage => Msg::RefusedWrongMessage,
         Refusal::NoSuchRequest => Msg::RefusedNoSuchRequest,
+        Refusal::CannotApprove => Msg::RefusedCannotApprove,
+        Refusal::HeavierThanShown => Msg::RefusedHeavierThanShown,
         Refusal::Policy(r) => policy_refusal(r),
     }
 }

@@ -37,6 +37,7 @@ mod password_credentials;
 mod public_key_credentials;
 pub mod recordings_detail;
 mod registered_commands;
+mod requestable_roles;
 mod roles;
 pub mod session_approvals;
 mod sessions_detail;
@@ -116,6 +117,7 @@ pub fn get() -> impl OpenApi {
             appearance_marks::Api,
             fork_target_keys::Api,
             registered_commands::Api,
+            requestable_roles::Api,
         ),
     )
 }

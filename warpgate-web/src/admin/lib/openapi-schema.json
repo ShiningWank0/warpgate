@@ -1054,11 +1054,25 @@
             "explode": true
           },
           {
-            "name": "permanent",
+            "name": "any_command",
             "schema": {
-              "type": "boolean"
+              "type": "boolean",
+              "default": false
             },
             "in": "query",
+            "description": "The approver was shown that the role allows any command",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "secrets_unmasked",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "in": "query",
+            "description": "The approver was shown that the role shows secrets unmasked",
             "required": false,
             "deprecated": false,
             "explode": true
@@ -1077,6 +1091,16 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "The role allows more now than the approver was shown (`any_command`,\n`secrets_unmasked`); nothing was decided. Load the request again",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -7244,6 +7268,144 @@
         ],
         "operationId": "update_role_commands"
       }
+    },
+    "/requestable-roles": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RequestableRoleView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_requestable_roles"
+      }
+    },
+    "/role/{id}/requests": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleRequestSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The settings are refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_role_request_settings"
+      },
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleRequestSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleRequestSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The settings are refused; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_role_request_settings"
+      }
     }
   },
   "components": {
@@ -10634,6 +10796,31 @@
           }
         }
       },
+      "RequestableRoleView": {
+        "type": "object",
+        "title": "RequestableRoleView",
+        "required": [
+          "role_id",
+          "role_name"
+        ],
+        "properties": {
+          "role_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requestable_by_role_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "Role": {
         "type": "object",
         "title": "Role",
@@ -10714,6 +10901,29 @@
           },
           "is_default": {
             "type": "boolean"
+          }
+        }
+      },
+      "RoleRequestSettings": {
+        "type": "object",
+        "title": "RoleRequestSettings",
+        "required": [
+          "requestable"
+        ],
+        "properties": {
+          "requestable": {
+            "type": "boolean",
+            "description": "Users (and agents) may request the role"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest grant a request may ask for; the global maximum applies too"
+          },
+          "requestable_by_role_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Only holders of this role may request it; anyone when unset"
           }
         }
       },
@@ -12612,11 +12822,12 @@
       "TicketRequest": {
         "type": "object",
         "title": "TicketRequest",
-        "description": "ticket request with resolved username and target name",
+        "description": "ticket request with resolved username and role (or target) name",
         "required": [
           "id",
           "user_id",
-          "target_id",
+          "any_command",
+          "secrets_unmasked",
           "permanent",
           "description",
           "status",
@@ -12635,13 +12846,36 @@
             "type": "string",
             "description": "Empty if the user has been deleted"
           },
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The role asked for"
+          },
+          "role_name": {
+            "type": "string",
+            "description": "Empty if the role has been deleted"
+          },
           "target_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Set instead of the role on requests for a target, filed before\nrequests asked for a role"
           },
           "target_name": {
             "type": "string",
             "description": "Empty if the target has been deleted"
+          },
+          "any_command": {
+            "type": "boolean",
+            "description": "The role allows any command: a heavy request"
+          },
+          "secrets_unmasked": {
+            "type": "boolean",
+            "description": "The role shows secrets unmasked: a heavy request"
+          },
+          "grant_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the grant from an approved request ends"
           },
           "requested_duration_seconds": {
             "type": "integer",

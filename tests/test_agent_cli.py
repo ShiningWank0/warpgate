@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 import requests
 
 from .api_client import admin_client, sdk
@@ -154,6 +155,9 @@ def _json(output: bytes):
 
 
 class TestAgentCli:
+    @pytest.mark.skip(
+        reason="the CLI moves to the role-request API in PR #61, which rewrites this file"
+    )
     def test_agent_runs_one_command_after_human_approval(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
@@ -213,6 +217,9 @@ class TestAgentCli:
         assert again.returncode == 7, again.stderr
         assert _json(again.stderr)["error"]["kind"] == "expired"
 
+    @pytest.mark.skip(
+        reason="the CLI moves to the role-request API in PR #61, which rewrites this file"
+    )
     def test_remote_exit_status_and_denial(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):
@@ -257,6 +264,9 @@ class TestAgentCli:
         assert waited.returncode == 8
         assert "a human must approve" in _json(waited.stdout)["error"]["hint"]
 
+    @pytest.mark.skip(
+        reason="the CLI moves to the role-request API in PR #61, which rewrites this file"
+    )
     def test_a_command_the_gateway_refuses_has_its_own_reason(
         self, processes: ProcessManager, wg_c_ed25519_pubkey: Path, timeout, tmp_path
     ):

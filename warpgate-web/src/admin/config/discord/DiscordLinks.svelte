@@ -65,8 +65,7 @@
     <OnboardingHint>
         Link a person's Discord account to their Warpgate user. Only linked
         accounts can approve or deny requests from Discord, with the linked
-        user's permissions, and only for the targets the settings allow. People
-        cannot link themselves.
+        user's permissions. People cannot link themselves.
     </OnboardingHint>
 
     <PermissionGate

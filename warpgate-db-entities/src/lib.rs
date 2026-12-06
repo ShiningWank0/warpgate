@@ -34,6 +34,7 @@ macro_rules! with_every_entity {
             PublicKeyCredential,
             Recording,
             RegisteredCommand,
+            RequestableRole,
             Role,
             RoleCommand,
             SecretBackend,

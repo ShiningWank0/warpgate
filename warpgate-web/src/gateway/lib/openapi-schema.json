@@ -1015,6 +1015,26 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such requestable role for this user",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The user already holds the role",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1104,80 +1124,6 @@
         "operationId": "get_my_ticket_request"
       }
     },
-    "/ticket-requests/{id}/activate": {
-      "post": {
-        "parameters": [
-          {
-            "name": "id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "path",
-            "required": true,
-            "deprecated": false,
-            "explode": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivatedTicketModel"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": ""
-          },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The requester may no longer request the target (a role was removed\nafter approval, ...); the approval cannot be used.",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "TokenSecurityScheme": []
-          },
-          {
-            "CookieSecurityScheme": []
-          },
-          {
-            "ClusterSecurityScheme": []
-          }
-        ],
-        "operationId": "activate_ticket_request"
-      }
-    },
     "/my-tickets": {
       "get": {
         "responses": {
@@ -1246,8 +1192,9 @@
         "operationId": "delete_my_ticket"
       }
     },
-    "/ticket-request-targets": {
+    "/ticket-request-roles": {
       "get": {
+        "summary": "Roles the user may request: those an administrator made requestable,\nwhose requirement they meet and that they do not hold",
         "responses": {
           "200": {
             "description": "",
@@ -1256,14 +1203,11 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/TicketRequestTarget"
+                    "$ref": "#/components/schemas/TicketRequestRole"
                   }
                 }
               }
             }
-          },
-          "401": {
-            "description": ""
           },
           "403": {
             "description": "",
@@ -1287,7 +1231,7 @@
             "ClusterSecurityScheme": []
           }
         ],
-        "operationId": "get_ticket_request_targets"
+        "operationId": "get_ticket_request_roles"
       }
     },
     "/web-ssh/sessions": {
@@ -1576,7 +1520,7 @@
     },
     "/agent/targets": {
       "get": {
-        "summary": "Targets this agent may request: those its roles grant, except targets\nclosed to ticket requests.",
+        "summary": "Targets this agent's roles grant now, including roles granted for a\nlimited time by an approved request.",
         "responses": {
           "200": {
             "description": "",
@@ -1586,6 +1530,32 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/AgentTarget"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AgentTokenSecurityScheme": []
+          }
+        ],
+        "operationId": "agent_list_targets"
+      }
+    },
+    "/agent/requestable-roles": {
+      "get": {
+        "summary": "Roles this agent may request: those an administrator made\nrequestable, whose requirement it meets and that it does not hold.",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentRequestableRole"
                   }
                 }
               }
@@ -1607,7 +1577,7 @@
             "AgentTokenSecurityScheme": []
           }
         ],
-        "operationId": "agent_list_targets"
+        "operationId": "agent_list_requestable_roles"
       }
     },
     "/agent/ticket-requests": {
@@ -1636,7 +1606,7 @@
         "operationId": "agent_list_ticket_requests"
       },
       "post": {
-        "summary": "Ask for a time-boxed ticket to one target.",
+        "summary": "Ask for a role for a limited time. Once a human approves, the role\nworks with this agent's own credentials until the grant ends.",
         "requestBody": {
           "content": {
             "application/json; charset=utf-8": {
@@ -1669,7 +1639,17 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "No such requestable role for this agent.",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent already holds the role.",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -1731,82 +1711,6 @@
           }
         ],
         "operationId": "agent_get_ticket_request"
-      }
-    },
-    "/agent/ticket-requests/{id}/activate": {
-      "post": {
-        "summary": "Turn an approved request into a ticket. The ticket secret is returned\nonce and the ticket's lifetime starts now.",
-        "parameters": [
-          {
-            "name": "id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "in": "path",
-            "required": true,
-            "deprecated": false,
-            "explode": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/AgentTicket"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The requester may no longer request the target (a role was removed\nafter approval, ...); the approval cannot be used.",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "AgentTokenSecurityScheme": []
-          }
-        ],
-        "operationId": "agent_activate_ticket_request"
       }
     },
     "/agent/reports": {
@@ -2011,48 +1915,6 @@
   },
   "components": {
     "schemas": {
-      "ActivatedTicketModel": {
-        "type": "object",
-        "title": "ActivatedTicketModel",
-        "required": [
-          "request",
-          "target"
-        ],
-        "properties": {
-          "request": {
-            "$ref": "#/components/schemas/TicketRequest"
-          },
-          "target": {
-            "$ref": "#/components/schemas/ActivatedTicketTargetInfo"
-          },
-          "secret": {
-            "type": "string"
-          }
-        }
-      },
-      "ActivatedTicketTargetInfo": {
-        "type": "object",
-        "title": "ActivatedTicketTargetInfo",
-        "description": "Just the slim view of fields that the UI needs to show connection instructions\nsince the user might not have full role based access to the target",
-        "required": [
-          "name",
-          "kind"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TargetKind"
-          },
-          "external_host": {
-            "type": "string"
-          },
-          "default_database_name": {
-            "type": "string"
-          }
-        }
-      },
       "AdminPermissions": {
         "type": "object",
         "title": "AdminPermissions",
@@ -2270,13 +2132,34 @@
           "denied"
         ]
       },
+      "AgentRequestableRole": {
+        "type": "object",
+        "title": "AgentRequestableRole",
+        "description": "A role this agent may request.",
+        "required": [
+          "name",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Longest grant a request may ask for, if limited."
+          }
+        }
+      },
       "AgentTarget": {
         "type": "object",
         "title": "AgentTarget",
         "required": [
           "name",
-          "kind",
-          "requires_approval"
+          "kind"
         ],
         "properties": {
           "name": {
@@ -2284,44 +2167,6 @@
           },
           "kind": {
             "$ref": "#/components/schemas/TargetKind"
-          },
-          "max_duration_seconds": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Longest duration a request for this target may ask for, if limited."
-          },
-          "requires_approval": {
-            "type": "boolean",
-            "description": "Whether a human has to approve requests for this target."
-          }
-        }
-      },
-      "AgentTicket": {
-        "type": "object",
-        "title": "AgentTicket",
-        "required": [
-          "request",
-          "target_kind",
-          "secret"
-        ],
-        "properties": {
-          "request": {
-            "$ref": "#/components/schemas/AgentTicketRequest"
-          },
-          "target_kind": {
-            "$ref": "#/components/schemas/TargetKind"
-          },
-          "secret": {
-            "type": "string",
-            "description": "The ticket secret. Shown once; keep it out of logs and process arguments."
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "uses_left": {
-            "type": "integer",
-            "format": "int16"
           }
         }
       },
@@ -2330,7 +2175,6 @@
         "title": "AgentTicketRequest",
         "required": [
           "id",
-          "target",
           "status",
           "reason",
           "created"
@@ -2340,8 +2184,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "role": {
+            "type": "string",
+            "description": "The role asked for."
+          },
           "target": {
-            "type": "string"
+            "type": "string",
+            "description": "Set instead of `role` on requests for a target, filed before requests\nasked for a role."
           },
           "status": {
             "$ref": "#/components/schemas/AgentRequestStatus"
@@ -2366,6 +2215,11 @@
           },
           "denied_via": {
             "$ref": "#/components/schemas/AgentDeniedVia"
+          },
+          "grant_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the grant from an approved request ends. The role works with\nthe agent's own credentials until then."
           }
         }
       },
@@ -2511,19 +2365,18 @@
         "type": "object",
         "title": "CreateAgentTicketRequest",
         "required": [
-          "target",
-          "duration_seconds",
+          "role",
           "reason"
         ],
         "properties": {
-          "target": {
+          "role": {
             "type": "string",
-            "description": "Target name."
+            "description": "Name of a requestable role (see `/agent/requestable-roles`)."
           },
           "duration_seconds": {
             "type": "integer",
             "format": "int64",
-            "description": "Requested ticket lifetime, capped by the target's and the global maximum."
+            "description": "How long the role is wanted, capped by the role's and the global\nmaximum. The configured default, or else the maximum, when unset."
           },
           "reason": {
             "type": "string",
@@ -2535,18 +2388,17 @@
         "type": "object",
         "title": "CreateTicketRequestBody",
         "required": [
-          "target_name"
+          "role_name"
         ],
         "properties": {
-          "target_name": {
-            "type": "string"
+          "role_name": {
+            "type": "string",
+            "description": "The role asked for (see `/ticket-request-roles`)"
           },
           "duration_seconds": {
             "type": "integer",
-            "format": "int64"
-          },
-          "permanent": {
-            "type": "boolean"
+            "format": "int64",
+            "description": "The configured default, or else the maximum, when unset"
           },
           "description": {
             "type": "string"
@@ -2593,16 +2445,13 @@
         "title": "CreatedRequest",
         "required": [
           "request",
-          "target"
+          "role_name"
         ],
         "properties": {
           "request": {
             "$ref": "#/components/schemas/TicketRequest"
           },
-          "target": {
-            "$ref": "#/components/schemas/ActivatedTicketTargetInfo"
-          },
-          "auto_approved_ticket_secret": {
+          "role_name": {
             "type": "string"
           }
         }
@@ -3599,7 +3448,6 @@
         "required": [
           "id",
           "user_id",
-          "target_id",
           "permanent",
           "description",
           "status",
@@ -3615,6 +3463,10 @@
             "format": "uuid"
           },
           "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role_id": {
             "type": "string",
             "format": "uuid"
           },
@@ -3670,8 +3522,6 @@
         "required": [
           "id",
           "user_id",
-          "target_id",
-          "target_name",
           "permanent",
           "description",
           "status",
@@ -3686,12 +3536,26 @@
             "type": "string",
             "format": "uuid"
           },
-          "target_id": {
+          "role_id": {
             "type": "string",
             "format": "uuid"
           },
+          "role_name": {
+            "type": "string",
+            "description": "Empty if the role has been deleted"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Set instead of the role on requests for a target, filed before\nrequests asked for a role"
+          },
           "target_name": {
             "type": "string"
+          },
+          "grant_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the grant from an approved request ends"
           },
           "requested_duration_seconds": {
             "type": "integer",
@@ -3739,21 +3603,14 @@
           }
         }
       },
-      "TicketRequestStatus": {
-        "type": "string",
-        "enum": [
-          "Pending",
-          "Approved",
-          "Denied"
-        ]
-      },
-      "TicketRequestTarget": {
+      "TicketRequestRole": {
         "type": "object",
-        "title": "TicketRequestTarget",
+        "title": "TicketRequestRole",
+        "description": "A role the user may request",
         "required": [
           "id",
           "name",
-          "kind"
+          "description"
         ],
         "properties": {
           "id": {
@@ -3763,14 +3620,23 @@
           "name": {
             "type": "string"
           },
-          "kind": {
-            "$ref": "#/components/schemas/TargetKind"
+          "description": {
+            "type": "string"
           },
-          "ticket_max_duration_seconds": {
+          "max_duration_seconds": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Longest grant a request may ask for, if limited"
           }
         }
+      },
+      "TicketRequestStatus": {
+        "type": "string",
+        "enum": [
+          "Pending",
+          "Approved",
+          "Denied"
+        ]
       },
       "TokenAndSecret": {
         "type": "object",
