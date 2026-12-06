@@ -412,9 +412,13 @@ mod tests {
         .await
         .unwrap();
 
-        migrate_database_down(&db, 2).await.unwrap();
+        // Down through this migration (and the ones after it), then up again
+        let steps = (Migrator::migrations().len() - Before::migrations().len())
+            .try_into()
+            .unwrap();
+        migrate_database_down(&db, steps).await.unwrap();
         assert_eq!(count(&db, "SELECT COUNT(*) FROM ticket_requests").await, 2);
-        migrate_database_up(&db, 2).await.unwrap();
+        migrate_database_up(&db, steps).await.unwrap();
         db.close().await.unwrap();
     }
 }

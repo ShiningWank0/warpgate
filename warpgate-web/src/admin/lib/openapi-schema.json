@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.1-78-g8d3f2e8e-modified"
+    "version": "v0.31.1-fork.1-101-g9d73f7e8-modified"
   },
   "servers": [
     {
