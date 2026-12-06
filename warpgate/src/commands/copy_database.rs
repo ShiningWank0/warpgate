@@ -34,6 +34,7 @@ macro_rules! with_every_table_in_order {
             CertificateRevocation,
             ProviderSync,
             RegisteredCommand,
+            RecordingKey,
             // Referencing the tables above
             Ticket,
             UserSession,

@@ -163,21 +163,42 @@ async fn serve_recording_file(
         .access(recording, file)
         .await
         .map_err(InternalServerError)?;
-
-    if let Some(url) = access
+    // An encrypted file is served as it is stored, for download: a tar
+    // archive of age segments that only the owner's private key reads
+    let encrypted = recording.encryption.is_some();
+    let content_type = if encrypted {
+        "application/x-tar"
+    } else {
+        file.mime_type()
+    };
+    let response = if let Some(url) = access
         .external_access_url()
         .await
         .map_err(InternalServerError)?
     {
-        Ok(Redirect::temporary(url).into_response())
+        return Ok(Redirect::temporary(url).into_response());
     } else if let Some(path) = access.local_path() {
-        Ok(static_req
+        static_req
             .create_response(path, false, false)?
-            .with_content_type(file.mime_type())
-            .into_response())
+            .with_content_type(content_type)
+            .into_response()
     } else {
-        stream_recording_file(&access, file, range.as_ref()).await
-    }
+        stream_recording_file(&access, content_type, range.as_ref()).await?
+    };
+    Ok(if encrypted {
+        response
+            .with_header(
+                poem::http::header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}.{}.tar\"",
+                    recording.id,
+                    file.filename()
+                ),
+            )
+            .into_response()
+    } else {
+        response
+    })
 }
 
 /// The first and last byte positions the header asks for in a file of `total`
@@ -207,7 +228,7 @@ fn resolve_range(range: &Range, total: u64) -> Option<(u64, u64)> {
 /// offset (`rangeStream.ts`), reading a 416 as the end of the recording.
 async fn stream_recording_file(
     access: &FileAccess,
-    file: RecordingFile,
+    content_type: &str,
     range: Option<&Range>,
 ) -> poem::Result<poem::Response> {
     let total = access
@@ -223,7 +244,7 @@ async fn stream_recording_file(
     let Some(range) = range else {
         let reader = access.open_read().await.map_err(InternalServerError)?;
         return Ok(poem::Response::builder()
-            .content_type(file.mime_type())
+            .content_type(content_type)
             .header("accept-ranges", "bytes")
             .header("content-length", total.to_string())
             .body(poem::Body::from_async_read(reader)));
@@ -244,7 +265,7 @@ async fn stream_recording_file(
 
     Ok(poem::Response::builder()
         .status(poem::http::StatusCode::PARTIAL_CONTENT)
-        .content_type(file.mime_type())
+        .content_type(content_type)
         .header("accept-ranges", "bytes")
         .header("content-length", len.to_string())
         .header("content-range", format!("bytes {start}-{last}/{total}"))
@@ -256,13 +277,22 @@ async fn stream_recording_file(
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum LiveStreamMessage {
-    /// Sent first: whether the session is currently being recorded on this node.
-    Start { live: bool },
+    /// Sent first: whether the session is currently being recorded on this
+    /// node, and whether the stream starts now rather than where a file
+    /// fetched separately ends (encrypted recordings: their files cannot be
+    /// read, so a viewer sees only what is recorded after it joins).
+    Start {
+        live: bool,
+        #[serde(rename = "fromJoin", skip_serializing_if = "std::ops::Not::not")]
+        from_join: bool,
+    },
     /// One raw recording item plus its end byte offset in `data.ndjson`.
     Data {
         data: serde_json::Value,
         offset: u64,
     },
+    /// The viewer fell behind and items were skipped (live from join only).
+    Gap,
     /// The recording ended.
     End,
 }
@@ -421,9 +451,48 @@ async fn serve_live_stream(
     }
 }
 
+/// Relay a recording live broadcast into a socket from the moment the viewer
+/// joined: for encrypted recordings, whose files are never read. Everything
+/// comes from memory; a viewer that falls behind gets a gap.
+async fn serve_live_stream_from_join(
+    mut sink: SplitSink<WebSocketStream, Message>,
+    mut source: SplitStream<WebSocketStream>,
+    mut receiver: broadcast::Receiver<LiveChunk>,
+) -> anyhow::Result<()> {
+    loop {
+        let message = tokio::select! {
+            item = receiver.recv() => match item {
+                Ok(LiveChunk { offset, data }) => LiveStreamMessage::Data {
+                    data: serde_json::from_slice(&data)?,
+                    offset,
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => LiveStreamMessage::Gap,
+                Err(broadcast::error::RecvError::Closed) => LiveStreamMessage::End,
+            },
+            // Pump the recv stream to detect disconnection
+            frame = source.next() => match frame {
+                None | Some(Err(_)) => return Ok(()),
+                Some(Ok(_)) => continue,
+            },
+        };
+        if !send_message(&mut sink, &message).await? || matches!(message, LiveStreamMessage::End) {
+            return Ok(());
+        }
+    }
+}
+
+/// Where a live view's history comes from
+enum LiveSource {
+    /// The local scratch file of a plain recording, which the viewer
+    /// fetched separately up to some point
+    Scratch(std::path::PathBuf),
+    /// Nothing: an encrypted recording, viewed from the moment of joining
+    FromJoin,
+}
+
 fn live_stream_response(
     ws: WebSocket,
-    live: Option<(broadcast::Receiver<LiveChunk>, std::path::PathBuf)>,
+    live: Option<(broadcast::Receiver<LiveChunk>, LiveSource)>,
 ) -> impl IntoResponse {
     ws.on_upgrade(move |socket| async move {
         let (mut sink, source) = socket.split();
@@ -431,13 +500,22 @@ fn live_stream_response(
         sink.send(Message::Text(serde_json::to_string(
             &LiveStreamMessage::Start {
                 live: live.is_some(),
+                from_join: matches!(live, Some((_, LiveSource::FromJoin))),
             },
         )?))
         .await?;
 
-        if let Some((receiver, path)) = live {
+        if let Some((receiver, history)) = live {
             tokio::spawn(async move {
-                if let Err(error) = serve_live_stream(sink, source, receiver, &path).await {
+                let result = match history {
+                    LiveSource::Scratch(path) => {
+                        serve_live_stream(sink, source, receiver, &path).await
+                    }
+                    LiveSource::FromJoin => {
+                        serve_live_stream_from_join(sink, source, receiver).await
+                    }
+                };
+                if let Err(error) = result {
                     error!(%error, "Livestream error:");
                 }
             });
@@ -462,6 +540,9 @@ pub async fn api_get_recording_stream(
     proxy_or_serve_websocket(&ctx, req, ws, owner, async move |ws| {
         let recordings = &ctx.services().recordings;
         let live = match recordings.subscribe_live(&id).await {
+            Some(receiver) if recording.encryption.is_some() => {
+                Some((receiver, LiveSource::FromJoin))
+            }
             Some(receiver) => {
                 // An in-progress recording is always a local file on the owner
                 // node (S3 uploads stream from a local scratch), and only the
@@ -475,7 +556,7 @@ pub async fn api_get_recording_stream(
                         "in-progress recording has no local file",
                     ))
                 })?;
-                Some((receiver, path.to_owned()))
+                Some((receiver, LiveSource::Scratch(path.to_owned())))
             }
             None => None,
         };

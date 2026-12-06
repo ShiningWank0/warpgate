@@ -19,7 +19,7 @@ from .approval_util import (
     wait_for_pending_approval,
 )
 from .conftest import ProcessManager, WarpgateProcess
-from .util import wait_port
+from .util import seed_ticket, wait_port
 
 
 class Test:
@@ -185,11 +185,7 @@ class Test:
                     ),
                 ),
             )
-            ticket = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=http_target.name, username=user.username
-                )
-            ).secret
+            ticket = seed_ticket(api, target_name=http_target.name, username=user.username).secret
 
         session = aiohttp.ClientSession()
         headers = {"Host": f"localhost:{shared_wg.http_port}"}

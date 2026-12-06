@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sea_orm::{ActiveModelTrait, DatabaseConnection};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait};
 use serde::Serialize;
 use time::OffsetDateTime;
 use tokio::sync::{Mutex, broadcast};
@@ -13,9 +13,11 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use warpgate_common::helpers::fs::secure_directory;
 use warpgate_common::{GlobalParams, NodeId, TargetSessionId};
-use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Recording::{self, RecordingKind};
+use warpgate_db_entities::{Parameters, RecordingKey};
 mod desktop;
+pub mod encryption;
+mod segments;
 mod storage;
 mod terminal;
 mod traffic;
@@ -48,7 +50,7 @@ pub enum RecordingFile {
 }
 
 impl RecordingFile {
-    const fn filename(self) -> &'static str {
+    pub const fn filename(self) -> &'static str {
         match self {
             Self::NDJsonData => "data.ndjson",
             Self::TcpDumpData => "data.tcpdump",
@@ -90,6 +92,12 @@ pub enum Error {
     #[error("Writer is closed")]
     Closed,
 
+    #[error("Recording encryption: {0}")]
+    Encryption(#[from] encryption::EncryptionError),
+
+    #[error("Recording segments: {0}")]
+    Segments(&'static str),
+
     #[error("Invalid recording path")]
     InvalidPath,
 
@@ -111,6 +119,8 @@ pub struct RecordingWriterOpener {
     shutdown: CancellationToken,
     shutdown_tracker: TaskTracker,
     completion: Arc<RecordingCompletion>,
+    /// The same for every file of the recording
+    protection: encryption::Protection,
 }
 
 impl RecordingWriterOpener {
@@ -143,12 +153,14 @@ impl RecordingWriterOpener {
 
         RawRecordingWriter::new(
             sink,
+            file.filename(),
             live,
             WriterShutdown {
                 token: self.shutdown.clone(),
                 tracker: self.shutdown_tracker.clone(),
             },
             self.completion.register_writer().await,
+            &self.protection,
         )
         .await
     }
@@ -211,15 +223,34 @@ impl SessionRecordings {
         Ok(Parameters::Entity::get(&self.db).await?.recordings_enable)
     }
 
+    /// Whether a recording that failed to start must refuse its session:
+    /// with encryption on (or its setting unreadable) always, and whenever
+    /// the failure is the encryption's. With encryption off, the protocols
+    /// that record on a best-effort basis (desktop, Kubernetes) go on
+    /// unrecorded as before
+    pub async fn refuses_session(&self, error: &Error) -> bool {
+        matches!(error, Error::Encryption(_))
+            || Parameters::Entity::get(&self.db)
+                .await
+                .map_or(true, |p| p.recordings_encryption_enable)
+    }
+
     /// `None` when recording is disabled.
     pub async fn start<T, M>(&self, id: &TargetSessionId, metadata: M) -> Result<Option<T>>
     where
         T: Recorder,
         M: Serialize + Debug,
     {
-        if !self.enabled().await? {
+        let parameters = Parameters::Entity::get(&self.db).await?;
+        if !parameters.recordings_enable {
             return Ok(None);
         }
+        // Decided before anything is created: with encryption on and no
+        // usable key, the recording (and so its session) is refused here
+        let protection = encryption::Protection::resolve(
+            parameters.recordings_encryption_enable,
+            &RecordingKey::Entity::find().all(&self.db).await?,
+        )?;
         let storage = self.storage().await?;
 
         // A fresh name per start gives a recording's files a single writer
@@ -251,6 +282,7 @@ impl SessionRecordings {
                 metadata: Set(serde_json::to_string(&metadata)?),
                 generation: Set(RECORDING_GENERATION),
                 node_id: Set(Some(self.node_id)),
+                encryption: Set(protection.describe()),
                 ..Default::default()
             }
             .insert(&self.db)
@@ -266,6 +298,7 @@ impl SessionRecordings {
             params: self.params.clone(),
             shutdown: self.shutdown.clone(),
             shutdown_tracker: self.shutdown_tracker.clone(),
+            protection,
         };
 
         // Held until every file is open, so a recorder that fails or is cancelled

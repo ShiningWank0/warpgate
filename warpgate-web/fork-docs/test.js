@@ -32,8 +32,8 @@ test('the page and its data import only static modules', () => {
             'fork-i18n/lookup': '{ translateMarkdown }',
             snarkdown: 'snarkdown',
             svelte: '{ tick }',
-            './docs/protocolInfo': '{ protocolInfo }',
-            './docs/sections': '{ protocolSections }',
+            './docs/protocolInfo': '{ protocolInfo, topicInfo }',
+            './docs/sections': '{ protocolSections, topicSections }',
         },
         // The enum of protocol kinds only, never the API client
         [sections]: { 'gateway/lib/api': '{ TargetKind }' },
@@ -89,15 +89,23 @@ test('the page takes only the section to scroll to', () => {
     assert.doesNotMatch(route[1], /props/)
 })
 
-test('{@html} is fed only by the bundled protocol notes', () => {
+test('{@html} is fed only by the bundled notes', () => {
     const source = read(page)
     assert.deepEqual(
         [...source.matchAll(/\{@html ([^}]+)\}/g)].map(m => m[1]),
         ['section.html'],
     )
+    // Every html is the bundled notes, rendered by one function
     assert.match(
         source,
-        /html: snarkdown\(\s*translateMarkdown\(protocolInfo\[section\.kind\] \?\? '', __t\)/,
+        /function render\(markdown: string\): string \{\s*return snarkdown\(\s*translateMarkdown\(markdown, __t\)/,
+    )
+    assert.deepEqual(
+        [...source.matchAll(/html: ([^\n]+)/g)].map(m => m[1]),
+        [
+            "render(protocolInfo[section.kind] ?? ''),",
+            "render(topicInfo[section.slug] ?? ''),",
+        ],
     )
     // The notes are plain text: no ${...} that could take a value in
     assert.doesNotMatch(read(notes), /\$\{/)

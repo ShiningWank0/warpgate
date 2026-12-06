@@ -43,6 +43,11 @@ pub struct Model {
     /// session's node wrote
     #[oai(skip)]
     pub node_id: Option<NodeId>,
+    /// What the recording's files were encrypted to, as JSON
+    /// (`warpgate_core::recordings::encryption::RecordingEncryption`). `None`:
+    /// the files are plaintext
+    #[sea_orm(column_type = "Text", nullable)]
+    pub encryption: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter)]

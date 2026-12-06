@@ -16,7 +16,7 @@ import requests
 import yaml
 
 from .api_client import admin_client, sdk
-from .util import alloc_port, poll, wait_port
+from .util import seed_ticket, alloc_port, poll, wait_port
 
 
 def target_request(name, port, token="upstream-token", impersonation=sdk.KubernetesImpersonation.OFF):
@@ -53,10 +53,9 @@ def ticket_setup(shared_wg, echo_server_port):
 
 
 def create_ticket(setup, **kwargs):
+    """A ticket as an earlier version made it (see `util.seed_ticket`)"""
     api, user, target = setup
-    return api.create_ticket(sdk.CreateTicketRequest(
-        username=user.username, target_name=target.name, **kwargs,
-    ))
+    return seed_ticket(api, username=user.username, target_name=target.name, **kwargs)
 
 
 def bearer_request(wg, token, path, **kwargs):

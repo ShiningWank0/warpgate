@@ -1,0 +1,4 @@
+# A test key, made by a test for this sample only. It is public:
+# never register its recipient for real recordings.
+# recipient: age1a4e6nxugerphm9waf63txqp5hkctsn4yfh9xgtc9hghcv8wfsfqst5ma26
+AGE-SECRET-KEY-177QGTWKH0L88KZ8V26VFDTLH2XMC6TS4QTKWEA9UK6W037Z76AFQW9F74F

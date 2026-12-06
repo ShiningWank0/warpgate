@@ -26,7 +26,7 @@ from typing import List, Optional
 
 from deepmerge import always_merger
 
-from .util import _wait_timeout, alloc_port, port_owners, wait_port
+from .util import NODE_CONFIGS, _wait_timeout, alloc_port, port_owners, wait_port
 from .test_http_common import echo_server_port  # noqa
 
 
@@ -1176,6 +1176,7 @@ class ProcessManager:
             rdp_port,
         ):
             port_owners[port] = p
+        NODE_CONFIGS[http_port] = config_path
         return WarpgateProcess(
             process=p,
             config_path=config_path,

@@ -15,6 +15,8 @@ use uuid::Uuid;
 use warpgate_common::try_block;
 use warpgate_db_entities::Recording;
 
+use super::encryption::Protection;
+use super::segments::SegmentedArchive;
 use super::storage::RecordingSink;
 use super::{Error, LiveMap, Result};
 
@@ -52,13 +54,27 @@ pub struct RawRecordingWriter {
 }
 
 impl RawRecordingWriter {
+    /// With an encrypted `protection`, the archive's first entry is written
+    /// before this returns, so a key the library refuses or a sink that
+    /// cannot be written fails the recording's start
     pub(crate) async fn new(
         mut sink: RecordingSink,
+        file_name: &'static str,
         live: Option<LiveMap>,
         shutdown: WriterShutdown,
         ticket: WriterTicket,
+        protection: &Protection,
     ) -> Result<Self> {
         let recording_id = ticket.recording_id();
+        let mut output = match protection.keys() {
+            None => Output::Plain,
+            Some(keys) => {
+                let (archive, first) = SegmentedArchive::start(keys.clone(), file_name)?;
+                sink.write_all(&Bytes::from(first)).await?;
+                sink.flush().await?;
+                Output::Encrypted(archive)
+            }
+        };
         let (sender, mut receiver) = mpsc::channel::<Bytes>(RECORDING_QUEUE_CAPACITY);
         let (drop_signal, mut drop_receiver) = mpsc::channel(1);
         let WriterShutdown { token, tracker } = shutdown;
@@ -87,6 +103,7 @@ impl RawRecordingWriter {
             try_block!(async {
                 let mut last_flush = Instant::now();
                 loop {
+                    output.tick(&mut sink).await?;
                     if last_flush.elapsed() > Duration::from_secs(5) {
                         last_flush = Instant::now();
                         sink.flush().await?;
@@ -94,7 +111,7 @@ impl RawRecordingWriter {
                     tokio::select! {
                         data = receiver.recv() => match data {
                             Some(bytes) => {
-                                sink.write_all(&bytes).await?;
+                                output.write(&mut sink, bytes).await?;
                             }
                             None => break,
                         },
@@ -105,8 +122,12 @@ impl RawRecordingWriter {
 
                 // Drain receiver in case writer was shut down
                 while let Ok(bytes) = receiver.try_recv() {
-                    sink.write_all(&bytes).await?;
+                    output.write(&mut sink, bytes).await?;
                 }
+                // Only a file written in full is closed: after a failed write
+                // an encrypted file stays without its open segment and the
+                // archive's end, and reads as truncated rather than complete
+                output.finish(&mut sink).await?;
                 Ok::<(), anyhow::Error>(())
             } catch (error: anyhow::Error) {
                 written = false;
@@ -151,6 +172,59 @@ impl Drop for RawRecordingWriter {
     fn drop(&mut self) {
         let signal = std::mem::replace(&mut self.drop_signal, mpsc::channel(1).0);
         tokio::spawn(async move { signal.send(()).await });
+    }
+}
+
+/// What the writer task puts in the sink: the items as they are, or an
+/// archive of encrypted segments of them ([`SegmentedArchive`]). Items are
+/// handled whole, one at a time, so segments end at item boundaries.
+/// After [`Self::finish`] it is `Closed` and writes nothing more, so nothing
+/// can follow an encrypted archive's end, plain or otherwise.
+enum Output {
+    Plain,
+    Encrypted(SegmentedArchive),
+    Closed,
+}
+
+impl Output {
+    async fn write(&mut self, sink: &mut RecordingSink, item: Bytes) -> Result<()> {
+        match self {
+            Self::Plain => sink.write_all(&item).await,
+            Self::Encrypted(archive) => {
+                let entry = archive.write_item(&item, Instant::now())?;
+                Self::put(sink, entry).await
+            }
+            Self::Closed => Err(Error::Closed),
+        }
+    }
+
+    /// Closes a segment whose time is up
+    async fn tick(&mut self, sink: &mut RecordingSink) -> Result<()> {
+        match self {
+            Self::Plain => Ok(()),
+            Self::Encrypted(archive) => {
+                let entry = archive.tick(Instant::now())?;
+                Self::put(sink, entry).await
+            }
+            Self::Closed => Err(Error::Closed),
+        }
+    }
+
+    async fn finish(&mut self, sink: &mut RecordingSink) -> Result<()> {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Plain | Self::Closed => Ok(()),
+            Self::Encrypted(archive) => Self::put(sink, archive.finish()?).await,
+        }
+    }
+
+    /// A closed segment's entry, flushed at once so that an abrupt stop
+    /// leaves it whole
+    async fn put(sink: &mut RecordingSink, entry: Vec<u8>) -> Result<()> {
+        if entry.is_empty() {
+            return Ok(());
+        }
+        sink.write_all(&Bytes::from(entry)).await?;
+        sink.flush().await
     }
 }
 
@@ -267,3 +341,53 @@ mod completion {
 }
 
 pub use completion::{RecordingCompletion, WriterShutdown, WriterTicket};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::recordings::encryption::test_keys::{identity, stored};
+
+    /// Once finished, an output writes nothing more: no plaintext after an
+    /// encrypted archive's end, and nothing after a plain file's end
+    #[tokio::test]
+    async fn a_finished_output_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let protection = Protection::resolve(true, &[stored(&identity(), "one")]).unwrap();
+        let (archive, first) =
+            SegmentedArchive::start(protection.keys().unwrap().clone(), "data.ndjson").unwrap();
+        for (name, mut output, start) in [
+            ("encrypted", Output::Encrypted(archive), first),
+            ("plain", Output::Plain, vec![]),
+        ] {
+            let path = dir.path().join(name);
+            let mut sink = RecordingSink::Disk(
+                tokio::fs::File::options()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                    .await
+                    .unwrap(),
+            );
+            sink.write_all(&Bytes::from(start)).await.unwrap();
+            output
+                .write(&mut sink, Bytes::from_static(b"before\n"))
+                .await
+                .unwrap();
+            output.finish(&mut sink).await.unwrap();
+            sink.flush().await.unwrap();
+            let finished = std::fs::read(&path).unwrap();
+
+            assert!(matches!(
+                output
+                    .write(&mut sink, Bytes::from_static(b"after\n"))
+                    .await,
+                Err(Error::Closed)
+            ));
+            assert!(matches!(output.tick(&mut sink).await, Err(Error::Closed)));
+            output.finish(&mut sink).await.unwrap();
+            sink.flush().await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), finished, "{name}");
+        }
+    }
+}

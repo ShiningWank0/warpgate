@@ -412,10 +412,11 @@ mod tests {
         .await
         .unwrap();
 
-        // Down through this migration (and the ones after it), then up again
-        let steps = (Migrator::migrations().len() - Before::migrations().len())
-            .try_into()
-            .unwrap();
+        // Down through this migration and every one after it, then up again
+        let steps = <u32 as TryFrom<usize>>::try_from(
+            Migrator::migrations().len() - Before::migrations().len(),
+        )
+        .unwrap();
         migrate_database_down(&db, steps).await.unwrap();
         assert_eq!(count(&db, "SELECT COUNT(*) FROM ticket_requests").await, 2);
         migrate_database_up(&db, steps).await.unwrap();

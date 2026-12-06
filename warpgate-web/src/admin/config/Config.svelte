@@ -57,6 +57,10 @@
             asyncComponent: () =>
                 import('./masked-secrets/MaskedSecrets.svelte'),
         }),
+        '/recording-encryption': wrap({
+            asyncComponent: () =>
+                import('./recording-keys/RecordingKeys.svelte'),
+        }),
     }
 
     useSidebar(() => [
@@ -67,6 +71,10 @@
         {
             title: 'Recordings',
             href: '/config/parameters/recordings',
+        },
+        {
+            title: 'Recording encryption',
+            href: '/config/recording-encryption',
         },
         {
             title: 'UI',

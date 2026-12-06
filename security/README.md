@@ -30,7 +30,7 @@
 | Kani | 登録コマンド: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
 | Kani | 登録コマンド: 定義の各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
 | Kani | 登録コマンド: 使える文字はどれも、sh・bash・zsh・dash・fish・csh で特別な意味を持たない。各要素を単一引用符で囲んで空白でつないだ行をシェルが読むと、確かめた argv そのものに戻る。空の要素を含む argv からは行を作らない（Kani は 2 バイトの要素 2 個で行の形を 1 バイトずつ確かめ、ほかの形の読み戻しは乱数の Rust のテスト） |
-| SQLite | エージェントは SSH 公開鍵でだけログインでき、パスワードなどほかの認証情報ではログインできない。有効期限のない認証情報も、使える認証情報の上限（2 つ）に数える |
+| SQLite | エージェントは SSH で登録済みの公開鍵だけでログインでき、人に 2 つ目の要素が要る設定でも要らない。パスワード・ワンタイムコード・ほかの認証情報、Web、公開鍵を受け付けない入口ではログインできない。無効にした入口は人と同じく効く。人のログインは変わらない。有効期限のない認証情報も、使える認証情報の上限（2 つ）に数える |
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
 | 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
@@ -41,6 +41,9 @@
 | Kani | 端末エミュレータに渡すバイト列の制限: どの状態・どのバイトでも、パニックせず、制御シーケンスの数値の引数は 1024 以下、文字列シーケンスの本体は 1024 バイト以下に収まり、1 バイトの入力に対する出力は 5 バイト以内。それ以外のバイトは変えずに渡す |
 | Kani | シークレットのマスク: 照合器（`Masker`）は、登録した値の中のバイトをすべて伏せて連なりごとにマーカーを 1 つ出し、ほかのバイトはそのまま順に送る。保留は最長の値の長さまでで、終わりには残らない（照合表・保留・出力を固定長の配列に置き換え、値を固定した 3 組と 4 バイトの全入力で検証） |
 | Rust | シークレットのマスク: 照合表（`Patterns`）を含む照合全体が、2 文字で 3 バイトまでの値 1〜2 個、5 バイトまでの全入力、2 つに分けるすべての位置で定義どおり。乱数の値・入力・分割でも同じ |
+| Kani | 録画の暗号化: 暗号化を有効にしていれば、録画が平文になることはない。鍵が 1〜2 個ですべて有効なときだけ暗号化し、鍵がない・多すぎる・無効な鍵があるときは録画（とセッション）を拒否する。無効にしていれば従来どおり平文 |
+| SQLite | 録画の暗号化: ローカルと S3 のどのファイルも、登録したどちらの鍵でも、書いた内容そのものに復号できる。セッション中も終了後も、ディスクのファイルと S3 に送ったパートに、書いた内容の 16 バイトの並びが現れない。鍵がなければ録画の行もファイルも作らない。サービスの停止（SIGTERM と同じ経路）ですべてのファイルを最後まで書く |
+| ソース検査 | 録画の暗号化: ゲートウェイのコードが名指しする age クレートの API は、X25519 の公開鍵あてに暗号化するものだけ |
 
 ```mermaid
 flowchart LR
@@ -71,6 +74,7 @@ flowchart LR
 
 | 判定 | 判定する場所 | 確認方法 |
 | --- | --- | --- |
+| ターゲットへのチケットを新しく作らない（管理 API の作成は誰に対しても 403 で、`TicketCreationRefused1` を残す。プログラムのコードはチケットの行を組み立てず、挿入もしない） | `warpgate-admin/src/api/tickets_list.rs` の `api_create_ticket`。コードの検査は `security/no_ticket_insert.py`（CI の `No ticket is written by program code`） | ソースの検査とそのテスト、e2e（`test_ticket_creation_refused.py`）。以前の版のターゲットへの申請は承認できない（SQLite、`security_invariant_a_request_for_a_target_never_becomes_a_ticket`） |
 | チケットの使用（期限、残回数、1回の消費） | `warpgate-common/src/ticket_policy.rs` の `decide_redemption` を行ロック下で呼ぶ | Kani、SQLite、e2e |
 | 短期専用モード（有限期限、残り1回、上限以内の寿命） | 同上（`max_ttl`） | Kani、SQLite、e2e |
 | 短期専用モードで Web SSH を無効化 | `warpgate-web-ssh/src/manager.rs` | なし（テストなし） |
@@ -84,7 +88,7 @@ flowchart LR
 | 申請できるロールの設定の変更 | `warpgate-admin/src/api/requestable_roles.rs`（`AccessRolesAssign` 権限、監査イベント `RequestableRoleChanged1`） | e2e。証明の範囲外 |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
-| エージェントのログイン（SSH 公開鍵だけ。ほかは人と同じ規則） | `warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
+| エージェントのログイン（SSH の登録済み公開鍵だけ。2 つ目の要素なし。無効にした入口は効く） | `warpgate-common/src/auth/policy.rs` の `AgentKeyPolicy`、`warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
 | `warpgate-agent` の ssh 設定（ホスト鍵の固定、鍵エージェントと転送なし、接続の共有） | `warpgate-agent/src/ssh.rs` の `render_config`、`prepare_control_dir` | Rust（手元の OpenSSH の `ssh -G` で読ませる）、e2e |
 | Slack・Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数で行う | Kani、Rust、模擬 Slack・模擬 Discord |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
@@ -112,6 +116,11 @@ flowchart LR
 | 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
 | 登録した値のマスク（SSH の出力、録画、ログで、どのバイトを送り、保留し、置き換えるか） | `warpgate-common/src/secret_mask.rs` の `Masker` と照合表 `Patterns`。`warpgate-core/src/secret_masking.rs`、`warpgate-protocol-ssh/src/output_mask.rs` から使う | Kani（`Masker`）、Rust（`Patterns` を含む全数テストとプロパティテスト）、e2e（`test_secret_masking.py`） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
+| 録画を平文・暗号化・拒否のどれにするか | `warpgate-common/src/recording_gate.rs` の `decide`。`warpgate-core/src/recordings/encryption.rs` の `Protection::resolve` が、登録した鍵と設定で呼ぶ | Kani（`recording_gate`）、Rust。下の「録画の暗号化」を参照 |
+| 暗号化した録画の書き込み（平文をディスクに書かない、セグメントに区切って tar にまとめる、停止時に最後まで書く） | `warpgate-core/src/recordings/writer.rs`、`segments.rs` の `SegmentedArchive`、`encryption.rs` の `EncryptingStream` | SQLite（復号した結果、ディスクと S3 の中身、停止）、Rust（セグメントの区切り、強制終了の後、手順）。証明の範囲外 |
+| 録画を始められないときにセッションを拒否する | `warpgate-core/src/recordings/mod.rs` の `refuses_session` と、各プロトコルの録画の開始 | SQLite（コアの拒否）。各プロトコルの拒否の配線はテストなし |
+| ゲートウェイのコードが使う age の API | `security/recording_crypto_names.py` | ソース検査と、その規則自体のテスト |
+| プログラムのコードがチケットを書き込まないこと | `security/no_ticket_insert.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
 | 利用者ごとに「無効」にした入り口（どの認証情報の組み合わせでも、チケットでも API トークンでも入れない。無効にしていない入り口は今までどおり） | `warpgate-common/src/auth/entry_point_policy.rs` の `gate`。ログインは `policy.rs` の `EntryPointPolicy`（`get_credential_policy` が MFA を含む全体の外側に置く）、チケットは `validate_ticket`、API トークンは `user_for_api_token`（HTTP）と Kubernetes の `authenticate_kubernetes_user` が、`refused_at_entry_point` を通して同じ `gate` を呼ぶ | Kani（`entry_point_policy`）、Rust（`policy.rs` で 6 種類の認証情報の全部分集合 × 全プロトコル × 4 種類のポリシー）、e2e |
 
@@ -124,7 +133,8 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 [無効にした入り口の判定](../warpgate-common/src/auth/entry_point_policy.rs)、
 [チケット申請の判定](../warpgate-common/src/ticket_request_policy.rs)、
 [エージェントの判定](../warpgate-common/src/agent_policy.rs)、
-[Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs) を、
+[Discord で決定できるかの判定](../warpgate-common/src/chat_approval_policy.rs)、
+[録画の暗号化の判定](../warpgate-common/src/recording_gate.rs) を、
 コピーせずにそのまま読み込みます。各ハーネスの前提は次のとおりです。
 
 | ハーネス | 入力の範囲と前提 |
@@ -141,6 +151,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `registered_commands` | ロールは 3 個までの真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv の引数番号は 0〜2（2 以上はどれも範囲外として同じに振る舞う）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。コマンド行は 2 バイトの要素 2 個（中身は任意のバイト）で、行が `'e1' 'e2'` の形にちょうどなることを確かめる。長さを任意にすると 5 分の上限を超えたため形は固定し、空の要素は別のハーネスで扱う。文字の判定は 256 通りすべて。文字列の解析と型の検査は範囲外（Rust のテストで確認）。シェルが単一引用符の中身をそのまま読むことは前提。専用のジョブ（`KANI_SUITE=commands`）で 1 本ずつ実行し、最悪の合計はハーネス 7 本 + 変異 15 件で 110 分（ジョブの上限は 115 分） |
 | `entry_point_policy` | 7 つの入り口それぞれを無効にするかどうかの全組み合わせ（128 通り）、全部の入り口、奥のポリシーの 3 種類の答え（通す・追加を求める・拒否）。奥のポリシーの答えは任意なので、認証情報・MFA・アカウントのポリシーがどうであっても成り立つ。設定の文字列から入り口への対応は範囲外で、Rust のテストで 7 つすべてを確かめる。専用のジョブ（`KANI_SUITE=entry`）で 1 本ずつ実行し、最悪の合計はハーネス 2 本 + 変異 5 件で 35 分（ジョブの上限は 50 分） |
 | `secret_mask` | `secret_mask.rs` の `Masker` の `push`・`feed`・`release`・`finish` をそのまま使う。照合表は固定した値から素朴に作った表（「値の先頭になる最長の末尾」）をコードに書いた定数、保留は 4 枠の固定長の配列、出力は 1 バイトかマーカーを 1 つずつ表す固定長の配列に置き換える。値は 2 文字で 3 バイトまでの 2 個を 3 組（`aba`+`b`、`aab`+`ba`、`abb`+`ba`）に固定し、入力は 3 文字の 4 バイトの全値を 1 バイトずつ流す（登録があるとき `push` は区切りに関係なく 1 バイトずつ処理する。分割は Rust のテストで確かめる）。Warpgate で使う照合表 `Patterns`（`Vec` と失敗リンク）と `VecDeque`・`Vec` は範囲外で、Rust の全数テスト（値 1〜2 個・5 バイトまでの全入力・2 つに分けるすべての位置）とプロパティテストで確かめる。専用のジョブ（`KANI_SUITE=mask`）で 1 本ずつ実行し、最悪の合計はハーネス 3 本 + 変異 5 件で 40 分（ジョブの上限は 60 分） |
+| `recording_gate` | 暗号化の設定（真偽値）、0〜4 個の鍵（上限 2 個を 2 つ超えるまで）、各鍵が有効かどうかの全組み合わせ。鍵の文字列が age の公開鍵として正しいかどうか（`valid`）は任意の答えとして扱い、判定はその答えに対して成り立つ。鍵の解析そのもの、録画の書き込み、各プロトコルの拒否は範囲外（Rust のテスト、下の「録画の暗号化」）。専用のジョブ（`KANI_SUITE=recording`）で 1 本ずつ実行し、最悪の合計はハーネス 2 本 + 変異 5 件で 35 分（ジョブの上限は 50 分） |
 
 上の `sftp_audit` 以外の既定のジョブの 7 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。
@@ -347,4 +358,77 @@ clippy の `disallowed_methods` ではなくソースを読む検査にしたの
 ```sh
 python3 -m unittest discover -s security -p 'test_no_process_launch.py'
 python3 security/no_process_launch.py
+```
+
+## 録画の暗号化
+
+録画の暗号化（[`docs/recording-encryption.md`](../docs/recording-encryption.md)）のうち、Kani で証明するのは、
+録画を平文・暗号化・拒否のどれにするかの判定（[`recording_gate.rs`](../warpgate-common/src/recording_gate.rs) の `decide`）だけです。
+専用のジョブ（`KANI_SUITE=recording`）で、設定の有無、4 個までの鍵の数、各鍵が有効かどうかのすべての組み合わせについて、
+次のことを証明します。判定を 1 行ずつ壊した変異は、どれも証明で検出されます。
+
+- 暗号化を有効にしていれば、平文にはならない。
+- 暗号化するのは、鍵が 1〜2 個で、すべて有効なときだけ。それ以外は理由（鍵がない、多すぎる、無効な鍵がある）つきで拒否する。
+- 無効な鍵が 1 つあれば、どの位置にあっても拒否する。
+- 暗号化を無効にしていれば、従来どおり平文。
+
+ほかはすべてテストだけで確かめます（証明の範囲外）。
+
+- 書き込み（[`writer.rs`](../warpgate-core/src/recordings/writer.rs)、[`segments.rs`](../warpgate-core/src/recordings/segments.rs)、[`encryption.rs`](../warpgate-core/src/recordings/encryption.rs)）: SQLite のテストで、
+  ローカルと S3（模擬）の両方について、各ファイル（age のセグメントの tar）が登録したどちらの鍵でも書いた内容そのものに復号できること、
+  セッション中と終了後のディスクのファイルと S3 に送ったパートに、書いた内容の 16 バイトの並びが 1 つも現れないこと、
+  端末の録画で入力した文字がディスクに現れないこと、鍵がなければ録画の行もファイルも作らないこと、
+  保存先に書けなければ録画を始めないこと、サービスの停止（SIGTERM と同じ経路）ですべてのファイルを最後まで書くこと、
+  鍵の変更が後で始まる録画から効くこと、ライブ表示がディスクを読まずにメモリから送ることを確かめます。
+  検査の仕組みそのものが平文を見つけられることも、暗号化しない録画で確かめます。
+- セグメント: 復号したセグメントを順につなぐと書いた内容と 1 バイトも違わないこと、セグメントを閉じるのが書き込みの区切りであること、
+  最初の書き込みから 1 分たったときと 1 MiB に達したときに閉じること、tar の項目の名前が 8 桁の番号の順であることを確かめます。
+- 途中で止まったファイル: 強制終了で残る形（閉じたセグメントだけで tar の終わりがないもの、最後の項目が途中で切れたもの）でも、
+  閉じたセグメントはすべて読め、失うのは開いていたセグメントだけであることを確かめます。
+- 公開した見本（`tests/recording-encryption-sample`）: 見本の鍵で復号してつないだ結果が `data.ndjson` と一致すること、
+  途中で切れた見本が閉じたセグメントの分（先頭 162521 バイト）を返すこと、ほかの鍵では読めないことを確かめます。
+  文書の手順（`tar -xf` で展開し、名前の順に復号してつなぐ）も、システムの `tar` で展開し、`age` コマンドの代わりに
+  クレートで復号して確かめます。`age` コマンドそのものでは確かめていません。
+- 公開鍵の受け付け: 正規形の X25519 の `age1…` だけを受け付け、耐量子の鍵、タグの鍵、SSH の鍵、秘密鍵、形を変えたものを拒否することを確かめます。
+- 各プロトコルで、録画を始められないときにセッションを拒否する配線（SSH、Web SSH、RDP、VNC、Web デスクトップ、Kubernetes）にはテストがありません。
+- 暗号そのもの（age の形式と鍵の扱い）は `age` クレート 0.13.0 に任せ、このリポジトリでは検証しません。
+
+ゲートウェイが age クレートのほかの機能（パスフレーズ、X25519 の秘密鍵、SSH の鍵、プラグイン、復号）を使わないことは、
+[`recording_crypto_names.py`](recording_crypto_names.py) で確かめます。テスト以外のコードで、age クレートの名前を通して書いた
+要素が、許した 7 つ（`Encryptor`、`Encryptor::with_recipients`、`EncryptError`、`Recipient`、`x25519::Recipient`、
+`x25519::Recipient::from_str`、`stream::StreamWriter`）以外なら失敗します。モジュールの import、`*` の import、
+別名の import、`with_user_passphrase`、`legacy`(X25519 の受け手を使えるようにする機能)以外の機能を有効にした依存、正確な版に固定していない依存も失敗にします。
+テストとの区別は `no_process_launch.py` と同じです。
+
+```sh
+python3 -m unittest discover -s security -p 'test_recording_crypto_names.py'
+python3 security/recording_crypto_names.py
+```
+
+オフラインで録画を読むツール（`warpgate-recording-tool`）は、録画の中身を手元の端末に制御として送らないことを
+Rust のテストで確かめます（制御シーケンスを取り除くこと、制御文字と見えない書式文字を印にすること、
+画面の文字だけを描くこと、入力の形を厳しく確かめること）。端末エミュレータの前には、ゲートウェイと同じ
+`TerminalInputBounds` を置きます。
+
+## チケットを書き込まない
+
+ターゲットへのチケットはもう発行しません。期限付きのアクセスは、期限まで付与するロールです。
+管理 API の作成（`POST /tickets`）はどの管理者にも 403 を返して `TicketCreationRefused1` を残し、
+行を書き込むコードはありません。[`no_ticket_insert.py`](no_ticket_insert.py) は
+リポジトリ直下のすべてのクレート（`vendor/` を除く）の Rust ソースを読み、次のものがあれば失敗します。
+
+- `Ticket::ActiveModel`（まとめた import の `Ticket::{ActiveModel, ...}` も含む）
+- `Ticket::Entity::insert`・`insert_many`、`into_table(...Ticket...)`
+- チケットのモジュールの glob import（`Ticket::*`）と別名（`Ticket as T`）。上の 2 つを隠せるため
+- `tickets` 表への挿入の SQL（文字列の `INSERT INTO tickets`、`into_table("tickets")`）
+
+テストのコード（`tests/`・`benches/`・`examples/`、ビルドスクリプト、`#[cfg(test)]` の要素とモジュール）は
+対象外です。テストは、以前の版で作ったチケットが今どう動くかを確かめるために行を書き込みます
+（e2e は `tests/util.py` の `seed_ticket` で SQLite に直接書きます）。`warpgate copy-database` は
+すべての表の既存の行を別の DB に写す汎用の関数で、表の名前を書かないので検出されず、新しい
+付与も作りません。既存のチケットの読み出し、使用、削除はこれまでどおりです。
+
+```sh
+python3 -m unittest discover -s security -p 'test_no_ticket_insert.py'
+python3 security/no_ticket_insert.py
 ```

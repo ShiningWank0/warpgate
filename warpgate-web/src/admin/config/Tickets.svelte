@@ -79,21 +79,11 @@
 
     <div class="page-summary-bar">
         <h1>tickets</h1>
-        <a
-            class="btn btn-primary ms-auto"
-            href="/manage/tickets/create"
-            class:disabled={!$adminPermissions.ticketsCreate}
-            use:link
-        >
-            Create a ticket
-        </a>
     </div>
 
     <OnboardingHint>
-        Tickets are narrow credential that grant a user temporary access to a
-        specific target that they might not normally have access to. Tickets
-        also bypass other authentication credentials, allowing programmatic
-        access. <br>
+        Tickets issued by earlier versions. New tickets cannot be created: grant
+        a role until a set time instead. <br>
         If enabled in <em>Config</em>, users can also request tickets
         themselves.
     </OnboardingHint>

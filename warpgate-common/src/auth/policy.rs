@@ -30,6 +30,27 @@ pub struct AllCredentialsPolicy {
     pub supported_credential_types: HashSet<CredentialKind>,
 }
 
+/// The whole login policy of an agent account: a registered SSH public key
+/// on the SSH listener, alone. No second factor is asked for, and nothing
+/// else is accepted anywhere: every other protocol is refused.
+pub struct AgentKeyPolicy;
+
+impl CredentialPolicy for AgentKeyPolicy {
+    fn is_sufficient(
+        &self,
+        protocol: Protocol,
+        valid_credentials: &HashSet<CredentialKind>,
+    ) -> CredentialPolicyResponse {
+        if protocol != Protocol::Ssh {
+            CredentialPolicyResponse::Refused
+        } else if valid_credentials.contains(&CredentialKind::PublicKey) {
+            CredentialPolicyResponse::Ok
+        } else {
+            CredentialPolicyResponse::Need(HashSet::from([CredentialKind::PublicKey]))
+        }
+    }
+}
+
 pub struct PerProtocolCredentialPolicy {
     pub protocols: HashMap<Protocol, Box<dyn CredentialPolicy + Send + Sync>>,
     pub default: Box<dyn CredentialPolicy + Send + Sync>,

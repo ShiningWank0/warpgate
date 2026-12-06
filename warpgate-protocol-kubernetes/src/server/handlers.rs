@@ -574,6 +574,10 @@ async fn _handle_normal_request_inner(
         return Err(WarpgateError::UserSessionEnded);
     }
 
+    // With recordings encrypted, a request whose recording cannot start is
+    // refused before it reaches the cluster.
+    session.prepare_api_recording(&services.recordings).await?;
+
     // A kubelet `/run` must be audited once it is sent, even if no answer
     // arrives, so the guard is created before the send.
     let pending_run = classify_node_run(method, api_path, req.uri().query())
@@ -747,6 +751,14 @@ async fn _handle_websocket_request_inner(
             .start::<TerminalRecorder, _>(&session.id(), metadata)
             .await
         {
+            Err(e) if services.recordings.refuses_session(&e).await => {
+                error!("Session recording failed, refusing the stream: {}", e);
+                return Ok(poem::Error::from_string(
+                    "Session recording failed",
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .into_response());
+            }
             Err(e) => {
                 error!("Failed to start recording: {}", e);
             }

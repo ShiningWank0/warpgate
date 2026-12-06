@@ -824,7 +824,7 @@ async fn legacy_request(db: &DatabaseConnection, user_id: UserId) -> Uuid {
 }
 
 #[tokio::test]
-async fn a_request_for_a_target_is_never_approved() {
+async fn security_invariant_a_request_for_a_target_never_becomes_a_ticket() {
     let db = db().await;
     enable(&db, None).await;
     let alice = requester(&db, "alice").await;

@@ -171,26 +171,74 @@ def open_wg_sqlite_db(config_path):
     return sqlite3.connect(db_file, timeout=5)
 
 
-def create_ticket(url, username, target_name):
-    session = requests.Session()
-    session.verify = False
-    response = session.post(
-        f"{url}/@warpgate/api/auth/login",
-        json={
-            "username": "admin",
-            "password": "123",
-        },
-    )
-    assert response.status_code // 100 == 2
-    response = session.post(
-        f"{url}/@warpgate/admin/api/tickets",
-        json={
-            "username": username,
-            "target_name": target_name,
-        },
-    )
-    assert response.status_code == 201
-    return response.json()["secret"]
+#: Each started node's config file by its HTTP port, so that a test holding
+#: only an admin API client can reach the node's database
+NODE_CONFIGS: dict = {}
+
+
+def _node_config(node):
+    """The config path of a WarpgateProcess, or of the node an admin API
+    client talks to"""
+    if hasattr(node, "config_path"):
+        return node.config_path
+    from urllib.parse import urlparse
+
+    return NODE_CONFIGS[urlparse(node.api_client.configuration.host).port]
+
+
+def seed_ticket(
+    node,
+    username,
+    target_name,
+    number_of_uses=None,
+    expiry=None,
+    description="",
+    origin="admin_issued",
+):
+    """A ticket for a target, written straight into the node's SQLite database.
+
+    Warpgate no longer creates tickets for a target (POST /tickets refuses, and
+    no program code writes one). Rows written here stand for tickets made by an
+    earlier version, so the tests can check what such a ticket still does.
+    The columns are written as Warpgate stores them: ids as 16-byte blobs,
+    times as RFC 3339 text. Returns an object with `secret` and `ticket.id`,
+    like the create operation used to. `node` is the WarpgateProcess or an
+    admin API client of it."""
+    import hashlib
+    import secrets
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import UUID, uuid4
+
+    def stored_time(value: datetime) -> str:
+        return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    secret = secrets.token_urlsafe(32)
+    ticket_id = uuid4()
+    with open_wg_sqlite_db(_node_config(node)) as db:
+        user = db.execute(
+            "SELECT id FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        target = db.execute(
+            "SELECT id FROM targets WHERE name = ?", (target_name,)
+        ).fetchone()
+        assert user and target, (username, target_name)
+        db.execute(
+            "INSERT INTO tickets (id, secret_hash, user_id, description, target_id,"
+            " uses_left, expiry, created, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                ticket_id.bytes,
+                hashlib.sha256(secret.encode()).hexdigest(),
+                user[0],
+                description,
+                target[0],
+                number_of_uses,
+                stored_time(expiry) if expiry is not None else None,
+                stored_time(datetime.now(timezone.utc)),
+                origin,
+            ),
+        )
+    return SimpleNamespace(secret=secret, ticket=SimpleNamespace(id=str(UUID(bytes=ticket_id.bytes))))
 
 
 def post_declaring_length(

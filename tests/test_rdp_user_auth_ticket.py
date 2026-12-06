@@ -5,7 +5,7 @@ import pytest
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess, wait_rdp_session_authorized
 from .rdp_client import full_connect, have_xfreerdp
-from .util import wait_port
+from .util import seed_ticket, wait_port
 
 pytestmark = pytest.mark.skipif(
     not have_xfreerdp(), reason="FreeRDP (xfreerdp) is not installed"
@@ -53,12 +53,7 @@ class Test:
             )
             api.add_target_role(target.id, role.id)
 
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=target.name,
-                    username=user.username,
-                )
-            ).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username).secret
 
             # A ticket is presented as the RDP username; the password is unused.
             full_connect(

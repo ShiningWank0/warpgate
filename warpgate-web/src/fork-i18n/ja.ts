@@ -177,24 +177,13 @@ const ja: Record<string, string> = {
     Network: 'ネットワーク',
     'Secret backends': 'シークレットバックエンド',
     'Masked secrets': 'マスクするシークレット',
+    'Recording encryption': '録画の暗号化',
     'LDAP servers': 'LDAP サーバー',
     // admin/config/CreateAdminRole.svelte
     'create admin role': '管理者ロールを作成',
     // admin/config/CreateRole.svelte
     'add a role': 'ロールを追加',
     'Create role': 'ロールを作成',
-    // admin/config/CreateTicket.svelte
-    'ticket created': 'チケットを作成しました',
-    "The secret is only shown once - you won't be able to see it again.":
-        'シークレットは一度だけ表示されます。再び表示することはできません。',
-    Done: '完了',
-    'create an access ticket': 'アクセスチケットを作成',
-    'Authorize as user': '許可するユーザー',
-    Target: 'ターゲット',
-    'Optional description': '説明（任意）',
-    'Expiry (optional)': '有効期限（任意）',
-    'Number of uses (optional)': '使用回数（任意）',
-    'Create ticket': 'チケットを作成',
     // admin/config/CreateUser.svelte
     'You have no permission to create users.':
         'ユーザーを作成する権限がありません。',
@@ -274,6 +263,7 @@ const ja: Record<string, string> = {
         'グローバルパラメーターを編集する権限がありません。',
     'Default auth policy for new users': '新規ユーザーのデフォルト認証ポリシー',
     // admin/config/ReplaceKeyFlow.svelte
+    Done: '完了',
     'Replace key': '鍵を入れ替える',
     'The target now uses the new key.':
         'ターゲットは新しい鍵を使うようになりました。',
@@ -337,9 +327,8 @@ const ja: Record<string, string> = {
     'No known hosts': '既知のホストなし',
     // admin/config/Tickets.svelte
     tickets: 'チケット',
-    'Create a ticket': 'チケットを作成',
-    'Tickets are narrow credential that grant a user temporary access to a specific target that they might not normally have access to. Tickets also bypass other authentication credentials, allowing programmatic access.':
-        'チケットは、通常はアクセスできない特定のターゲットへの一時的なアクセスをユーザーに付与する、範囲を限定した認証情報です。チケットは他の認証情報も不要にするため、プログラムからのアクセスが可能になります。',
+    'Tickets issued by earlier versions. New tickets cannot be created: grant a role until a set time instead.':
+        '以前の版で発行したチケットです。新しいチケットは作成できません。代わりに期限付きでロールを付与してください。',
     'If enabled in': 'ユーザー自身によるチケットの申請は、',
     ', users can also request tickets themselves.':
         'で有効にすると利用できます。',
@@ -371,8 +360,8 @@ const ja: Record<string, string> = {
         '処理済みのチケット申請がここに表示されます',
     // admin/config/agents/Agent.svelte
     Agent: 'エージェント',
-    'SSH key login only, no web sign-in, no admin roles':
-        'SSH 鍵でのログインのみ、Web ログイン不可、管理者ロールなし',
+    'SSH key alone, no second factor, no web sign-in, no admin roles':
+        'SSH 鍵だけでログイン、2 つ目の要素なし、Web ログイン不可、管理者ロールなし',
     General: '一般',
     'Allowed source networks': '許可する送信元ネットワーク',
     'for example 100.64.0.0/10': '例：100.64.0.0/10',
@@ -627,6 +616,8 @@ const ja: Record<string, string> = {
     network: 'ネットワーク',
     'Global bandwidth limit': '全体の帯域幅制限',
     // admin/config/parameters/Recordings.svelte
+    'New recordings are encrypted.': '新しい録画は暗号化します。',
+    'Recordings are not encrypted.': '録画は暗号化していません。',
     recordings: '録画',
     'Record sessions': 'セッションを録画',
     Storage: 'ストレージ',
@@ -783,6 +774,29 @@ const ja: Record<string, string> = {
     'Register a password or token to keep it out of session output':
         'パスワードやトークンを登録すると、セッションの出力に表示されなくなります',
     'Delete this masked secret?': 'このマスクするシークレットを削除しますか？',
+    // admin/config/recording-keys/RecordingKeys.svelte
+    'recording encryption': '録画の暗号化',
+    'New recordings are encrypted to these public keys. Warpgate cannot read them; download the files and decrypt them with your own key.':
+        '新しい録画は、これらの公開鍵あてに暗号化します。Warpgate は録画を読めません。ファイルをダウンロードし、ご自身の鍵で復号してください。',
+    'How it works': '仕組み',
+    'You have no permission to manage recording encryption.':
+        '録画の暗号化を管理する権限がありません。',
+    key: '個の鍵',
+    keys: '個の鍵',
+    'New recordings are encrypted to {0} {1}.':
+        '新しい録画は {0} {1}あてに暗号化します。',
+    'Recordings are not encrypted: no key is registered.':
+        '録画は暗号化していません：鍵が登録されていません。',
+    'Recordings are not encrypted: encryption is off.':
+        '録画は暗号化していません：暗号化が無効です。',
+    'Encrypt new recordings': '新しい録画を暗号化する',
+    Keys: '鍵',
+    added: '追加',
+    'Key type': '鍵の種類',
+    'Public key (age1…)': '公開鍵（age1…）',
+    'Add a key': '鍵を追加',
+    'Remove the key "{0}"? Recordings encrypted to it stay readable only with its private key.':
+        '鍵「{0}」を削除しますか？この鍵あてに暗号化した録画は、引き続きこの鍵の秘密鍵でだけ読めます。',
     // admin/config/target-groups/CreateTargetGroup.svelte
     'add a target group': 'ターゲットグループを追加',
     Color: '色',
@@ -1233,10 +1247,20 @@ const ja: Record<string, string> = {
     // admin/log-viewer/ResourceChangeEntry.svelte
     set: '設定',
     changed: '変更',
+    // admin/player/LiveDesktopFromJoin.svelte, LiveTerminalFromJoin.svelte
+    'live from now': '開いた時点からのライブ',
+    'live from now (some updates skipped)':
+        '開いた時点からのライブ（一部の更新を飛ばしました）',
+    'live from now (some output skipped)':
+        '開いた時点からのライブ（一部の出力を飛ばしました）',
+    'not live': 'ライブではありません',
+    ended: '終了',
+    connecting: '接続中',
     // admin/player/PlayerToolbar.svelte
     Live: 'ライブ',
     'Go live': 'ライブ表示に切り替え',
     // admin/status/AgentReport.svelte
+    Target: 'ターゲット',
     'You have no permission to view agent reports.':
         'エージェントレポートを閲覧する権限がありません。',
     unknown: '不明',
@@ -1351,6 +1375,13 @@ const ja: Record<string, string> = {
     disabled: '無効',
     enabled: '有効',
     'Detected client IP': '検出されたクライアント IP',
+    // admin/status/EncryptedRecording.svelte
+    Encrypted: '暗号化済み',
+    'How to read it': '読み方',
+    'Download {0} (.tar)': '{0} をダウンロード（.tar）',
+    'Traffic (tcpdump)': '通信（tcpdump）',
+    Data: 'データ',
+    Index: 'インデックス',
     // admin/status/Recording.svelte
     'session recording': 'セッション録画',
     'Download tcpdump file': 'tcpdump ファイルをダウンロード',
@@ -1580,8 +1611,8 @@ const ja: Record<string, string> = {
     'Tokens let you manage Warpgate programmatically via its API':
         'トークンを使うと、API 経由で Warpgate をプログラムから管理できます',
     // gateway/App.svelte, gateway/Docs.svelte
+    Sections: 'セクション',
     Documentation: 'ドキュメント',
-    Protocols: 'プロトコル',
     Admin: '管理画面',
     '{0} authentication request': '{0} 認証リクエスト',
     // gateway/AuthorizeTerminal.svelte
@@ -1901,6 +1932,69 @@ const ja: Record<string, string> = {
     'Heavy role': '重いロール',
     'Always on with any command or unmasked secrets':
         '任意のコマンドかマスクなしの間は常にオン',
+    // gateway/docs/protocolInfo.ts: recording-encryption
+    'What is encrypted': '暗号化するもの',
+    'With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.':
+        '暗号化を有効にすると、新しい録画のファイル（端末、ポートフォワードの通信、デスクトップ、Kubernetes）はすべて、登録した各鍵あてに暗号化した age のファイルを tar にまとめた形で保存します。どちらの秘密鍵でも読めます。',
+    'Warpgate holds only the public keys and cannot read a finished recording. What is encrypted is what would have been written: secret masking happens first.':
+        'Warpgate が持つのは公開鍵だけなので、書き終えた録画を読めません。暗号化するのは、書くはずだった内容です。シークレットのマスクは暗号化の前に行います。',
+    "The audit log, other logs and the session list are not encrypted. A recording's description (for a port forward, its host and port) stays readable.":
+        '監査ログ、ほかのログ、セッションの一覧は暗号化しません。録画の説明（ポートフォワードでは宛先のホストとポート）は読めるままです。',
+    'With no key registered, or encryption off, recordings are written unencrypted as before.':
+        '鍵が登録されていないとき、または暗号化が無効のときは、これまでどおり暗号化せずに録画します。',
+    'Administrators register up to two public keys under Config → Recording encryption; the second is a spare in case a private key is lost.':
+        '管理者は「設定 → Recording encryption」で公開鍵を 2 つまで登録します。2 つ目は、秘密鍵をなくしたときの予備です。',
+    'The key type is age X25519: public keys look like `age1…`. Post-quantum, SSH and other key types are refused.':
+        '鍵の種類は age の X25519 で、公開鍵は `age1…` の形です。耐量子の鍵、SSH の鍵、ほかの種類の鍵は受け付けません。',
+    'This key type is not post-quantum. A post-quantum key type is planned.':
+        'この種類の鍵は耐量子ではありません。耐量子の鍵の種類は、今後追加する予定です。',
+    'Create the key pair away from Warpgate with your own age tool, and register only the public key. The current official `age-keygen` makes post-quantum keys by default; `age-keygen -pq=false -o key.txt` makes an X25519 key pair.':
+        '鍵の組は、お使いの age のツールで Warpgate の外で作り、公開鍵だけを登録してください。今の公式の `age-keygen` は、既定では耐量子の鍵を作ります。X25519 の鍵の組は `age-keygen -pq=false -o key.txt` で作ります。',
+    "The fingerprint is the SHA-256 of the public key text: `printf %s 'age1…' | sha256sum`. Each recording keeps the fingerprints it was encrypted to.":
+        "フィンガープリントは公開鍵の文字列の SHA-256 です：`printf %s 'age1…' | sha256sum`。録画ごとに、暗号化した鍵のフィンガープリントを残します。",
+    'A recording keeps the keys it started with. A key change applies to recordings started later: in an SSH session, a channel opened after the change uses the new keys.':
+        '録画は、始まったときの鍵を最後まで使います。鍵の変更は、その後に始まる録画から効きます。SSH のセッションでは、変更の後に開いたチャンネルが新しい鍵を使います。',
+    'Every change to the keys or to the switch is in the audit log.':
+        '鍵と有効・無効の変更は、すべて監査ログに残ります。',
+    'Never recorded in the clear': '平文では録画しない',
+    'With encryption on, a session whose recording cannot start encrypted (no key, a bad key, storage that cannot be written) is refused.':
+        '暗号化が有効なとき、暗号化した録画を始められないセッション（鍵がない、鍵が壊れている、保存先に書けないなど）は拒否します。',
+    'SSH and Web SSH also end a session whose recording fails to write later.':
+        'SSH と Web SSH では、録画の書き込みが後で失敗したときも、そのセッションを終えます。',
+    'Known limit: RDP, VNC, web desktop and Kubernetes keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.':
+        '既知の制限：RDP、VNC、Web デスクトップ、Kubernetes では、後で書き込みに失敗したとき、暗号化しないときと同じく、録画せずにセッションを続けます。平文を書くことはありません。',
+    'Live view': 'ライブ表示',
+    'A running encrypted recording can be watched from the moment you open it. Nothing earlier is shown: a terminal starts blank.':
+        '録画中の暗号化した録画は、開いた時点から見られます。それより前は表示しません。端末は空の画面から始まります。',
+    'A finished encrypted recording cannot be played in the admin UI. Download its files and decrypt them yourself.':
+        '終わった暗号化の録画は、管理画面では再生できません。ファイルをダウンロードして、ご自身で復号してください。',
+    'Reading a recording': '録画の読み方',
+    "Each file downloads from the recording's page as one tar archive, named after the recording and the file (for example `ID.data.ndjson.tar`). It holds the file in segments of about a minute, `data.ndjson.00000001.age`, `data.ndjson.00000002.age` and so on, each an age file. The first one is empty.":
+        '録画のページから、ファイルごとに 1 つの tar をダウンロードします。名前は録画とファイルの名前です（例：`ID.data.ndjson.tar`）。中身は、ファイルをおよそ 1 分ごとに区切ったセグメント `data.ndjson.00000001.age`、`data.ndjson.00000002.age` …で、それぞれが age のファイルです。最初のセグメントは空です。',
+    'On your own machine, unpack it into an empty folder: `mkdir data && tar -xf ID.data.ndjson.tar -C data`.':
+        'ご自身のマシンで、空のフォルダーに展開します：`mkdir data && tar -xf ID.data.ndjson.tar -C data`。',
+    'Decrypt the segments in order with your key and join them into one file: `for f in data/*.age; do age -d -i key.txt "$f" || break; done > data.ndjson`.':
+        'セグメントを順にご自身の鍵で復号し、1 つのファイルにつなぎます：`for f in data/*.age; do age -d -i key.txt "$f" || break; done > data.ndjson`。',
+    'If a segment does not decrypt, the loop stops there and age prints the error. Everything before that segment is complete.':
+        '復号できないセグメントがあると、そこでループが止まり、age がエラーを出します。そのセグメントより前の部分は完全です。',
+    '`warpgate-recording text data.ndjson` prints a terminal recording as plain text, with control sequences removed. `warpgate-recording replay data.ndjson` replays it with the original timing. Both read decrypted files only (several in order, if given) and never handle a key.':
+        '`warpgate-recording text data.ndjson` は、端末の録画を制御シーケンスを取り除いた文字だけで表示します。`warpgate-recording replay data.ndjson` は、録画の時間どおりに再生します。どちらも復号したファイルだけを読み（複数渡せば順につなぎます）、鍵は扱いません。',
+    'Build the command from the Warpgate source: `cargo build --release -p warpgate-recording-tool`.':
+        'このコマンドは Warpgate のソースからビルドします：`cargo build --release -p warpgate-recording-tool`。',
+    'A traffic recording decrypts to a pcap file for Wireshark.':
+        '通信の録画は、復号すると Wireshark で読める pcap ファイルになります。',
+    'If Warpgate stops abruptly': 'Warpgate が急に止まったとき',
+    'Each segment is written as soon as it is closed: after about a minute, or sooner once it reaches 1 MiB on a busy file. A normal end or a service stop writes the last segment and ends the archive.':
+        'セグメントは、閉じたときにすぐ書きます。閉じるのはおよそ 1 分ごとで、通信の多いファイルでは 1 MiB に達したときにも閉じます。録画が普通に終わったときとサービスを止めたときは、最後のセグメントまで書いて tar を閉じます。',
+    'If the process is killed, the segment still open is lost: up to about a minute of each file. tar may report an unexpected end of the archive; the complete segments unpack and decrypt as usual.':
+        'プロセスが強制終了したときは、閉じていなかったセグメント（各ファイルの最後のおよそ 1 分）を失います。tar が途中で終わっているというエラーを出すことがありますが、完全なセグメントはいつもどおり展開して復号できます。',
+    'Before turning it on': '有効にする前に',
+    'The encryption library (Rust `age` 0.13) labels itself beta.':
+        '暗号化のライブラリ（Rust の `age` 0.13）は自身をベータ版としています。',
+    'The official age v1.4.0 warns about any use of keys that are not post-quantum, including these.':
+        '公式の age v1.4.0 は、耐量子でない鍵を使うと警告を出します。この鍵も対象です。',
+    'Check that your own tool decrypts the sample files in `tests/recording-encryption-sample` of the Warpgate source before turning encryption on.':
+        '暗号化を有効にする前に、Warpgate のソースの `tests/recording-encryption-sample` にある見本のファイルを、お使いのツールで復号できることを確かめてください。',
 }
 
 export default ja

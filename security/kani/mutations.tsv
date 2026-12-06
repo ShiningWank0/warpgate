@@ -81,3 +81,8 @@ registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_c
 registered_commands::access_is_the_union_of_the_roles	warpgate-common/src/role_command_policy.rs	        return None;	        return Some(CombinedAccess { any_command: false, secrets_masked: true });
 registered_commands::without_any_command_only_registered_exec_runs	warpgate-common/src/role_command_policy.rs	any_command || is_exec	true
 registered_commands::without_any_command_only_registered_exec_runs	warpgate-common/src/role_command_policy.rs	any_command || registered_for_user	registered_for_user
+recording_gate	warpgate-common/src/recording_gate.rs	    if !encryption_on {	    if encryption_on {
+recording_gate	warpgate-common/src/recording_gate.rs	    if keys.is_empty() {	    if false {
+recording_gate	warpgate-common/src/recording_gate.rs	    if keys.len() > MAX_RECORDING_KEYS {	    if keys.len() > MAX_RECORDING_KEYS + 1 {
+recording_gate	warpgate-common/src/recording_gate.rs	        if !valid(key) {	        if false {
+recording_gate::one_invalid_key_refuses_wherever_it_is	warpgate-common/src/recording_gate.rs	    for key in keys {	    for key in keys.iter().take(1) {

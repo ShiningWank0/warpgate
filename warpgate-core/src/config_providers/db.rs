@@ -10,9 +10,10 @@ use time::OffsetDateTime;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
-    AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential, CredentialKind,
-    CredentialPolicy, EntryPointPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy,
-    SsoIdentity, StoredCredential, StoredCredentialFingerprint, StoredCredentialKind,
+    AgentKeyPolicy, AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential,
+    CredentialKind, CredentialPolicy, DisabledEntryPoints, EntryPointPolicy, MfaEnforcementPolicy,
+    PerProtocolCredentialPolicy, SsoIdentity, StoredCredential, StoredCredentialFingerprint,
+    StoredCredentialKind,
 };
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
@@ -538,6 +539,22 @@ async fn record_sso_subject(
     }
 }
 
+/// The entry-point gate, outermost, so that nothing inside (MFA included)
+/// can let a login through an entry point the user may not use.
+fn gate_entry_points(
+    disabled: DisabledEntryPoints,
+    policy: Box<dyn CredentialPolicy + Sync + Send>,
+) -> Box<dyn CredentialPolicy + Sync + Send> {
+    if disabled.is_empty() {
+        policy
+    } else {
+        Box::new(EntryPointPolicy {
+            disabled,
+            inner: policy,
+        })
+    }
+}
+
 impl ConfigProvider for DatabaseConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError> {
         let db = &self.db;
@@ -644,23 +661,30 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         }
 
-        let user_model_is_agent = user_model.is_agent;
+        let user_is_agent = user_model.is_agent;
         let user = user_model.load_details(db).await?;
+        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
+            Default::default,
+            UserRequireCredentialsPolicy::disabled_entry_points,
+        );
+
+        // An agent cannot answer a second factor, so none is asked of it: its
+        // registered key alone logs it in on SSH, and nothing else ever does.
+        // People's per-protocol requirements and enforced MFA do not apply to
+        // it; disabled entry points do, as for a person.
+        if user_is_agent {
+            return Ok(Some(gate_entry_points(
+                disabled_entry_points,
+                Box::new(AgentKeyPolicy),
+            )));
+        }
 
         let mut available_credential_types = user
             .credentials
             .iter()
             .map(UserAuthCredential::kind)
             .collect::<HashSet<_>>();
-        if user_model_is_agent {
-            // Everything below (per-protocol requirements, enforced MFA,
-            // disabled entry points) applies to an agent as to a person, but
-            // an agent satisfies it with a public key only: no password, OTP,
-            // SSO or in-browser approval.
-            available_credential_types.retain(|kind| *kind == CredentialKind::PublicKey);
-        } else {
-            available_credential_types.insert(CredentialKind::WebUserApproval);
-        }
+        available_credential_types.insert(CredentialKind::WebUserApproval);
 
         let supported_credential_types = supported_credential_types
             .iter()
@@ -683,11 +707,6 @@ impl ConfigProvider for DatabaseConfigProvider {
                 supported_credential_types.clone()
             },
         }) as Box<dyn CredentialPolicy + Sync + Send>;
-
-        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
-            Default::default,
-            UserRequireCredentialsPolicy::disabled_entry_points,
-        );
 
         let policy = if let Some(req) = user.credential_policy.clone() {
             let mut policy = PerProtocolCredentialPolicy {
@@ -761,16 +780,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             })
         };
 
-        // Outermost, so that nothing inside (MFA included) can let a login
-        // through an entry point the user may not use
-        if disabled_entry_points.is_empty() {
-            Ok(Some(policy))
-        } else {
-            Ok(Some(Box::new(EntryPointPolicy {
-                disabled: disabled_entry_points,
-                inner: policy,
-            })))
-        }
+        Ok(Some(gate_entry_points(disabled_entry_points, policy)))
     }
 
     async fn username_for_sso_credential(
