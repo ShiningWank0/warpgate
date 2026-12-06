@@ -62,7 +62,7 @@ impl From<Refusal> for EncryptionError {
 }
 
 /// The name a kind is shown by
-pub fn kind_name(kind: RecordingKeyKind) -> &'static str {
+pub const fn kind_name(kind: RecordingKeyKind) -> &'static str {
     match kind {
         RecordingKeyKind::AgePqMlkem768X25519 => "age post-quantum (ML-KEM-768 + X25519)",
     }
@@ -165,7 +165,10 @@ impl Protection {
             Decision::Refuse(refusal) => Err(refusal.into()),
             Decision::Encrypt => {
                 let keys: Vec<ParsedKey> = parsed.into_iter().filter_map(Result::ok).collect();
-                let kind = keys[0].kind;
+                let Some(kind) = keys.first().map(|key| key.kind) else {
+                    // The gate encrypts only with at least one valid key
+                    return Err(EncryptionError::NoKey);
+                };
                 if keys.iter().any(|k| k.kind != kind) {
                     // One kind at a time: a file is encrypted to keys of one kind
                     return Err(EncryptionError::InvalidKey);
@@ -179,7 +182,7 @@ impl Protection {
         }
     }
 
-    pub fn keys(&self) -> Option<&Arc<KeySet>> {
+    pub const fn keys(&self) -> Option<&Arc<KeySet>> {
         match &self.0 {
             Inner::Plain => None,
             Inner::Encrypted(keys) => Some(keys),
