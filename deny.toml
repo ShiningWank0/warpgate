@@ -53,6 +53,7 @@ ignore = [
     "RUSTSEC-2026-0542", # humantime is unmaintained - dependency-free, and config files on disk use its duration grammar
     "RUSTSEC-2026-0441", # pin-utils is unmaintained - only used by ironrdp
     "RUSTSEC-2026-0543", # chrono is unmaintained - used by poem, oauth2, pgwire, oidc, sea-orm...
+    "RUSTSEC-2026-0374", # basic-toml is unmaintained - build-time only, via age's i18n proc-macros
 
     "RUSTSEC-2026-0574", # heapless unsound, used by gix only
     "RUSTSEC-2026-0575", # heapless unsound, used by gix only
