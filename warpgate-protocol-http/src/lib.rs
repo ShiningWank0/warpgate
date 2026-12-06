@@ -27,7 +27,7 @@ use poem::web::Data;
 use poem::{Endpoint, EndpointExt, FromRequest, IntoEndpoint, IntoResponse, Route, Server};
 use poem_openapi::OpenApiService;
 use tokio::sync::Mutex;
-use tracing::{Instrument, warn};
+use tracing::Instrument;
 use warpgate_admin::admin_api_app;
 use warpgate_common::ListenEndpoint;
 use warpgate_common::version::warpgate_version;
@@ -58,7 +58,9 @@ use crate::middleware::{
     CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware, limit_request_body,
 };
 use crate::session::SessionStore;
-use crate::session_storage::SharedSessionStorage;
+use crate::session_storage::{
+    SESSION_CLEANUP_INTERVAL, SharedSessionStorage, spawn_session_cleanup,
+};
 
 /// Where the admin API sits under `/@warpgate`
 const ADMIN_API_MOUNT: &str = "/admin/api";
@@ -338,24 +340,13 @@ impl ProtocolServer for HTTPProtocolServer {
             // before routing and fail the same way a handler does.
             .around(render_errors);
 
-        tokio::spawn(async move {
-            loop {
-                let live = {
-                    let mut store = session_store.lock().await;
-                    store.vacuum(session_max_age);
-                    store.live_session_ids()
-                };
-                // Before the sweep below, so a session whose only traffic is a
-                // long-lived connection doesn't age out of its stored row.
-                if let Err(error) = session_storage.touch(&live).await {
-                    warn!(%error, "Failed to refresh active HTTP sessions");
-                }
-                if let Err(error) = session_storage.gc(cookie_max_age).await {
-                    warn!(%error, "Failed to expire stored HTTP sessions");
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            }
-        });
+        spawn_session_cleanup(
+            &session_store,
+            session_storage,
+            session_max_age,
+            cookie_max_age,
+            SESSION_CLEANUP_INTERVAL,
+        );
 
         // Bind the socket now (errors here are non-fatal to the supervisor); the
         // returned future drives the accept loop (errors there restart the listener).

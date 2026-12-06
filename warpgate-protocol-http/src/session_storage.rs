@@ -12,12 +12,13 @@ use sea_orm::{
 };
 use serde_json::Value;
 use time::OffsetDateTime;
-use tracing::error;
+use tracing::{error, warn};
 use warpgate_common::{UserSessionId, WarpgateError};
 use warpgate_db_entities::{HttpSession, UserSession, begin_write};
 
 use crate::SsoLoginState;
 use crate::common::SessionExt;
+use crate::session::SessionStore;
 use crate::session::SESSION_ID_SESSION_KEY;
 
 /// The database-backed [`SessionStorage`] behind poem's session middleware:
@@ -272,6 +273,40 @@ impl SharedSessionStorage {
         session.renew();
         Ok(())
     }
+}
+
+/// How often [`spawn_session_cleanup`] runs.
+pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Every `interval`, expires idle entries of `session_store`, keeps the stored
+/// rows of the sessions it is serving from ageing out, and removes expired
+/// stored rows.
+pub fn spawn_session_cleanup(
+    session_store: &Arc<tokio::sync::Mutex<SessionStore>>,
+    session_storage: SharedSessionStorage,
+    session_max_age: Duration,
+    cookie_max_age: Duration,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    let session_store = session_store.clone();
+    tokio::spawn(async move {
+        loop {
+            let live = {
+                let mut store = session_store.lock().await;
+                store.vacuum(session_max_age);
+                store.live_session_ids()
+            };
+            // Before the sweep below, so a session whose only traffic is a
+            // long-lived connection doesn't age out of its stored row.
+            if let Err(error) = session_storage.touch(&live).await {
+                warn!(%error, "Failed to refresh active HTTP sessions");
+            }
+            if let Err(error) = session_storage.gc(cookie_max_age).await {
+                warn!(%error, "Failed to expire stored HTTP sessions");
+            }
+            tokio::time::sleep(interval).await;
+        }
+    })
 }
 
 impl SessionStorage for SharedSessionStorage {
