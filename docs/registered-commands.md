@@ -128,6 +128,10 @@ Warpgate は exec、シェル、端末、サブシステム、転送の要求の
 
 「任意のコマンド」がなければ、通るのは登録したコマンドの exec だけです。
 
+ブラウザの端末（Web SSH）はシェルなので、「任意のコマンド」が要ります。セッションを
+作るときと端末を開くたびに確かめ、なければ断って `SshCommandDenied1`
+（`requested_by` は `web-ssh`）を残します。
+
 チケットで入ったセッションは、そのターゲットを含むロールを持っていればそのロールに
 従い、持っていなければ今までどおり任意のコマンドを実行できます（チケットを
 期限付きのロールの付与にする変更で置き換える予定です）。
@@ -189,7 +193,7 @@ warpgate: refused: command_not_available: No such command is available to you on
   決まった書式以外の要求は、ターゲットに届きません。
 - 値は引用符の中の 1 つの要素にとどまり、`-` で始まらないので、別の引数や
   オプションにはなりません。`;` `|` `&&` `$()` 引用符は型で拒否します。
-- 「任意のコマンド」のないロールだけを持つ利用者は、シェル・端末・SFTP・転送を
+- 「任意のコマンド」のないロールだけを持つ利用者は、シェル・端末（ブラウザの端末を含む）・SFTP・転送を
   使えません。
 
 守れないこと:
@@ -225,6 +229,7 @@ warpgate: refused: command_not_available: No such command is available to you on
 | どの型も、使える文字以外を含む値を受け付けない | Rust のプロパティテスト |
 | 要求の書式、型の検査、`;` `|` `&&` `$()` 改行 NUL 引用符 長さ 大文字小文字 パスの脱出 | Rust のテスト（全数とプロパティテスト）。文字列の処理は Kani の範囲外 |
 | 拒否の理由の行、監査の記録、シェルの拒否、「任意のコマンド」での実行 | e2e（`tests/test_registered_commands.py`） |
+| ブラウザの端末は「任意のコマンド」がなければ開かない | Rust、e2e（`tests/test_web_ssh.py`） |
 
 Kani は `security/kani/registered_commands.rs` が `warpgate-named-ops/src/decision.rs` と
 `warpgate-common/src/role_command_policy.rs` をそのまま読み込みます。専用のジョブ

@@ -18,6 +18,7 @@ use warpgate_protocol_ssh::{
 };
 use warpgate_web_clients_common::{ManagedSession, Sheddable, WebSession};
 
+use crate::access::TerminalAccess;
 use crate::protocol::ServerMessage;
 
 /// Terminal output ring: the byte stream is droppable, so an idle/slow client's backlog is
@@ -45,6 +46,9 @@ pub struct WebSshSession {
     target_session_id: OnceLock<TargetSessionId>,
     recordings: Arc<SessionRecordings>,
     channel_audits: Arc<Mutex<HashMap<Uuid, ChannelAudit>>>,
+    /// Checked before every terminal: the user's roles must still give
+    /// "any command" on the target
+    terminal_access: TerminalAccess,
     /// `ssh.shell_command_detection`
     shell_command_detection: bool,
     pending_host_key: Arc<Mutex<Option<PendingHostKey>>>,
@@ -57,6 +61,7 @@ impl WebSshSession {
         user_id: UserId,
         target_name: String,
         target_kind: TargetKind,
+        terminal_access: TerminalAccess,
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         cancel: CancellationToken,
         command_tx: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
@@ -79,6 +84,7 @@ impl WebSshSession {
             target_session_id: OnceLock::new(),
             recordings,
             channel_audits: Arc::new(Mutex::new(HashMap::new())),
+            terminal_access,
             shell_command_detection,
             pending_host_key: Arc::new(Mutex::new(None)),
         }
@@ -166,6 +172,13 @@ impl WebSshSession {
             warn!(session=%self.id(), "Too many open channels");
             self.push(ServerMessage::Error {
                 message: "Too many open channels".into(),
+            })
+            .await;
+            return None;
+        }
+        if let Err(reason) = self.terminal_access.check(Some(self.id())).await {
+            self.push(ServerMessage::Error {
+                message: format!("Terminal refused: {reason}"),
             })
             .await;
             return None;
