@@ -1,17 +1,21 @@
 //! The bot against a local mock of Discord's REST API and Gateway. Nothing
 //! here talks to Discord.
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use poem::listener::{Acceptor, Listener, TcpListener as PoemListener};
 use poem::web::{Data, Json, Path};
-use poem::{EndpointExt, Route, handler, patch, post};
+use poem::{EndpointExt, Route, get, handler, patch, post};
 use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
@@ -26,6 +30,7 @@ use warpgate_db_entities::{
     DiscordUserLink, LogEntry, RequestableRole, Role, TicketRequest, User, UserAdminRoleAssignment,
 };
 
+use crate::net::{Net, ProxyAddr, TestNet};
 use crate::{Bot, Settings, http, notify};
 
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
@@ -103,6 +108,12 @@ async fn followup(
     Json(json!({"id": "1"}))
 }
 
+/// The Gateway URL Discord hands out, as the real one looks
+#[handler]
+async fn gateway_bot() -> Json<Value> {
+    Json(json!({"url": format!("wss://{GATEWAY_HOST}"), "shards": 1}))
+}
+
 async fn mock_rest() -> (Url, Calls) {
     let calls: Calls = Arc::default();
     let acceptor = PoemListener::bind("127.0.0.1:0")
@@ -119,6 +130,7 @@ async fn mock_rest() -> (Url, Calls) {
         )
         .at("/api/v10/interactions/:i/:t/callback", post(callback))
         .at("/api/v10/webhooks/:a/:t", post(followup))
+        .at("/api/v10/gateway/bot", get(gateway_bot))
         .data(calls.clone());
     tokio::spawn(poem::Server::new_with_acceptor(acceptor).run(app));
     (
@@ -131,12 +143,28 @@ async fn mock_rest() -> (Url, Calls) {
 /// the test pushes. Returns the URL, the Identify payload it got and the
 /// sender for events.
 async fn mock_gateway() -> (String, Arc<Mutex<Option<Value>>>, mpsc::Sender<Value>) {
+    let (url, identify, tx, _) = mock_gateway_resuming_at(None).await;
+    (url, identify, tx)
+}
+
+/// [`mock_gateway`] that hands out `resume_url` in READY (its own URL when
+/// `None`) and also returns the Resume payloads it got.
+async fn mock_gateway_resuming_at(
+    resume_url: Option<String>,
+) -> (
+    String,
+    Arc<Mutex<Option<Value>>>,
+    mpsc::Sender<Value>,
+    Arc<Mutex<Vec<Value>>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let identify = Arc::new(Mutex::new(None));
+    let resumes = Arc::new(Mutex::new(vec![]));
     let (tx, mut rx) = mpsc::channel::<Value>(16);
     let seen = identify.clone();
-    let resume_url = url.clone();
+    let resumed = resumes.clone();
+    let resume_url = resume_url.unwrap_or_else(|| url.clone());
     tokio::spawn(async move {
         // One connection at a time; when it closes, the next is accepted
         loop {
@@ -165,6 +193,7 @@ async fn mock_gateway() -> (String, Arc<Mutex<Option<Value>>>, mpsc::Sender<Valu
                             Some(1) => {
                                 ws.send(Message::text(json!({"op": 11}).to_string())).await.unwrap();
                             }
+                            Some(6) => resumed.lock().await.push(value["d"].clone()),
                             _ => {}
                         }
                     }
@@ -181,7 +210,7 @@ async fn mock_gateway() -> (String, Arc<Mutex<Option<Value>>>, mpsc::Sender<Valu
             }
         }
     });
-    (url, identify, tx)
+    (url, identify, tx, resumes)
 }
 
 async fn db() -> DatabaseConnection {
@@ -349,6 +378,10 @@ fn discord_config() -> DiscordConfig {
 
 /// A bot reading its settings from a live configuration, as in the gateway.
 fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<Bot> {
+    bot_with_net(db, rest, discord, &Net::default())
+}
+
+fn bot_with_net(db: &DatabaseConnection, rest: Url, discord: DiscordConfig, net: &Net) -> Arc<Bot> {
     let started = Settings::from_config(&discord, None).unwrap();
     let store = WarpgateConfigStore {
         discord,
@@ -356,7 +389,7 @@ fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<B
     };
     Arc::new(Bot {
         db: db.clone(),
-        http: http::DiscordHttp::new(Secret::new(TOKEN.into()), rest).unwrap(),
+        http: http::DiscordHttp::new(Secret::new(TOKEN.into()), rest, net).unwrap(),
         config: Arc::new(Mutex::new(WarpgateConfig { store })),
         started,
         bot_user_id: RwLock::new(None),
@@ -549,7 +582,12 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 8);
 
     let (gateway_url, identify, events) = mock_gateway().await;
-    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(gateway_url),
+        Net::default(),
+    );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
             break;
@@ -843,7 +881,12 @@ async fn japanese_posts_and_refusals() {
     assert!(thread_names.contains(&json!(format!("申請 {eligible}"))));
 
     let (gateway_url, _identify, events) = mock_gateway().await;
-    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(gateway_url),
+        Net::default(),
+    );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
             break;
@@ -1416,6 +1459,7 @@ async fn a_silent_gateway_is_left_and_reconnected() {
         intents: 1,
         allow_plaintext: true,
         hello_timeout: Duration::from_millis(200),
+        net: Net::default(),
     };
     let (tx, _rx) = mpsc::channel(4);
     let run = tokio::spawn(async move {
@@ -1461,6 +1505,27 @@ fn settings_are_checked() {
     config.admin_url = Some("http://insecure.example.invalid".into());
     assert!(Settings::from_config(&config, None).is_err());
     config.admin_url = None;
+    assert_eq!(Settings::from_config(&config, None).unwrap().proxy, None);
+    config.proxy = Some("http://127.0.0.1:3128".into());
+    assert_eq!(
+        Settings::from_config(&config, None).unwrap().proxy,
+        ProxyAddr::parse("http://127.0.0.1:3128")
+    );
+    for bad in [
+        "socks5://127.0.0.1:1080",
+        "http://u:p@proxy:3128",
+        "https://proxy:3128",
+    ] {
+        config.proxy = Some(bad.into());
+        assert_eq!(
+            Settings::from_config(&config, None)
+                .unwrap_err()
+                .to_string(),
+            "discord.proxy must be http://host:port, without credentials or a path",
+            "{bad}"
+        );
+    }
+    config.proxy = None;
     // Ignored now: any value loads
     config.chat_approval.max_duration = Duration::from_secs(8 * 24 * 3600);
     assert!(Settings::from_config(&config, None).is_ok());
@@ -1714,7 +1779,12 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     );
 
     let (gateway_url, _identify, events) = mock_gateway().await;
-    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(gateway_url),
+        Net::default(),
+    );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
             break;
@@ -1972,4 +2042,320 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
     let all = parts.join("\n");
     assert!(all.contains("制限なし：ロールのターゲットで任意のコマンドを実行できます。"));
     assert!(!all.contains("cmd\\-"));
+}
+
+// --- Through a proxy ----------------------------------------------------------
+//
+// The bot is given Discord's real host names; a fake CONNECT proxy tunnels
+// them to TLS fronts of the mocks above, using a test CA (`net::TestNet`,
+// which exists only under `cfg(test)`). Direct connections to those names
+// land on a "trap" listener, so any connection that bypasses the proxy is
+// counted.
+
+const GATEWAY_HOST: &str = "gateway.discord.gg";
+const RESUME_HOST: &str = "gateway-us-east1-b.discord.gg";
+
+struct Tls {
+    server: Arc<rustls::ServerConfig>,
+    client: Arc<rustls::ClientConfig>,
+}
+
+fn tls() -> Tls {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::from_ca_cert_pem(&ca.pem(), ca_key).unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf = rcgen::CertificateParams::new(vec![
+        "discord.com".to_string(),
+        GATEWAY_HOST.to_string(),
+        RESUME_HOST.to_string(),
+    ])
+    .unwrap()
+    .signed_by(&leaf_key, &issuer)
+    .unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut server = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        )
+        .unwrap();
+    server.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Tls {
+        server: Arc::new(server),
+        client: Arc::new(client),
+    }
+}
+
+/// Terminates TLS and passes the plaintext on to `backend`.
+async fn tls_front(tls: &Tls, backend: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls.server.clone());
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut upstream = TcpStream::connect(backend).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            });
+        }
+    });
+    addr
+}
+
+#[derive(Default)]
+struct FakeProxy {
+    /// `host:port` of every CONNECT seen.
+    connects: Mutex<Vec<String>>,
+}
+
+impl FakeProxy {
+    async fn saw(&self, authority: &str) -> bool {
+        self.connects.lock().await.iter().any(|a| a == authority)
+    }
+}
+
+/// A CONNECT proxy. With `routes`, tunnels each host name to its address;
+/// without, refuses everything with 403.
+async fn fake_proxy(routes: Option<HashMap<String, SocketAddr>>) -> (ProxyAddr, Arc<FakeProxy>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(FakeProxy::default());
+    let seen = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let routes = routes.clone();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let mut parts = head.split(' ');
+                assert_eq!(parts.next(), Some("CONNECT"), "{head}");
+                let authority = parts.next().unwrap().to_string();
+                seen.connects.lock().await.push(authority.clone());
+                let host = authority.rsplit_once(':').unwrap().0;
+                let Some(target) = routes.as_ref().and_then(|r| r.get(host)) else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                        .await;
+                    return;
+                };
+                let mut upstream = TcpStream::connect(target).await.unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            });
+        }
+    });
+    (
+        ProxyAddr {
+            host: "127.0.0.1".into(),
+            port,
+        },
+        state,
+    )
+}
+
+/// Counts connections made to it; stands in for "Discord, reached directly".
+async fn trap() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    (addr, count)
+}
+
+/// Every Discord host name a direct connection could go to, sent to `trap`
+fn trapped_net(tls: &Tls, proxy: ProxyAddr, trap: SocketAddr) -> Net {
+    Net {
+        proxy: Some(proxy),
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            direct: ["discord.com", GATEWAY_HOST, RESUME_HOST]
+                .into_iter()
+                .map(|h| (h.to_string(), trap))
+                .collect(),
+        }),
+    }
+}
+
+fn api_base() -> Url {
+    Url::parse(http::API_BASE).unwrap()
+}
+
+fn local_addr(url: &str) -> SocketAddr {
+    let url = Url::parse(url).unwrap();
+    format!("{}:{}", url.host_str().unwrap(), url.port().unwrap())
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rest_gateway_and_resume_go_through_the_proxy() {
+    let tls = tls();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let (gateway, identify, events, resumes) =
+        mock_gateway_resuming_at(Some(format!("wss://{RESUME_HOST}"))).await;
+    let rest_front = tls_front(&tls, local_addr(rest.as_str())).await;
+    let gateway_front = tls_front(&tls, local_addr(&gateway)).await;
+    let (trap_addr, trapped) = trap().await;
+    let (proxy, proxied) = fake_proxy(Some(HashMap::from([
+        ("discord.com".to_string(), rest_front),
+        (GATEWAY_HOST.to_string(), gateway_front),
+        (RESUME_HOST.to_string(), gateway_front),
+    ])))
+    .await;
+    let net = trapped_net(&tls, proxy.clone(), trap_addr);
+    let mut config = discord_config();
+    config.proxy = Some(proxy.url());
+    let bot = bot_with_net(&db, api_base(), config, &net);
+
+    // REST: a request is posted to its channel
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    assert!(
+        calls
+            .lock()
+            .await
+            .iter()
+            .any(|(m, p, _)| m == "POST" && p == &format!("channels/{CHANNEL}/messages"))
+    );
+
+    // Gateway: its URL comes from REST, then Identify through the tunnel
+    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), None, net);
+    eventually("Identify", || {
+        let identify = identify.clone();
+        async move { identify.lock().await.is_some() }
+    })
+    .await;
+    assert_eq!(identify.lock().await.as_ref().unwrap()["token"], TOKEN);
+
+    // Reconnect (op 7): the resume goes to the URL from READY, also through the proxy
+    events.send(json!({"op": 7, "d": null})).await.unwrap();
+    eventually("Resume", || {
+        let resumes = resumes.clone();
+        async move { !resumes.lock().await.is_empty() }
+    })
+    .await;
+    assert_eq!(resumes.lock().await[0]["session_id"], "s1");
+
+    for authority in [
+        "discord.com:443".to_string(),
+        format!("{GATEWAY_HOST}:443"),
+        format!("{RESUME_HOST}:443"),
+    ] {
+        assert!(proxied.saw(&authority).await, "{authority}");
+    }
+    assert_eq!(trapped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_refusing_proxy_leads_to_no_direct_connection() {
+    let tls = tls();
+    let db = db().await;
+    let (trap_addr, trapped) = trap().await;
+    let (proxy, proxied) = fake_proxy(None).await;
+    let net = trapped_net(&tls, proxy.clone(), trap_addr);
+    let mut config = discord_config();
+    config.proxy = Some(proxy.url());
+    let bot = bot_with_net(&db, api_base(), config, &net);
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    let _ = notify::deliver_due(&bot).await;
+    // The Gateway at a fixed URL, so that it is tried without REST
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(format!("wss://{GATEWAY_HOST}")),
+        net,
+    );
+    eventually("refused CONNECTs to REST and the Gateway", || {
+        let proxied = proxied.clone();
+        async move {
+            proxied.saw("discord.com:443").await
+                && proxied.saw(&format!("{GATEWAY_HOST}:443")).await
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(trapped.load(Ordering::SeqCst), 0);
+    // The post stays queued for a retry
+    let queued = DiscordOutbox::Entity::find().all(&db).await.unwrap();
+    assert!(!queued.is_empty());
+    assert!(queued.iter().all(|o| o.delivered_at.is_none()));
+}
+
+#[tokio::test]
+async fn a_proxy_that_is_down_leads_to_no_direct_connection() {
+    let tls = tls();
+    let db = db().await;
+    let (trap_addr, trapped) = trap().await;
+    let down = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let proxy = ProxyAddr {
+        host: "127.0.0.1".into(),
+        port: down,
+    };
+    let net = trapped_net(&tls, proxy.clone(), trap_addr);
+    let mut config = discord_config();
+    config.proxy = Some(proxy.url());
+    let bot = bot_with_net(&db, api_base(), config, &net);
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    let _ = notify::deliver_due(&bot).await;
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(format!("wss://{GATEWAY_HOST}")),
+        net,
+    );
+    // Two Gateway attempts at least (the first retry waits up to a second)
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(trapped.load(Ordering::SeqCst), 0);
+    let queued = DiscordOutbox::Entity::find().all(&db).await.unwrap();
+    assert!(!queued.is_empty());
+    assert!(queued.iter().all(|o| o.delivered_at.is_none()));
 }

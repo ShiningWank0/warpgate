@@ -16,6 +16,8 @@ use tracing::{debug, error, info, warn};
 use url::Url;
 use warpgate_common::Secret;
 
+use crate::net::Net;
+
 const OP_DISPATCH: u64 = 0;
 const OP_HEARTBEAT: u64 = 1;
 const OP_IDENTIFY: u64 = 2;
@@ -83,6 +85,8 @@ pub struct Gateway {
     pub allow_plaintext: bool,
     /// How long to wait for the connection to open and for Hello.
     pub hello_timeout: Duration,
+    /// Directly or through the proxy (`discord.proxy`)
+    pub net: Net,
 }
 
 /// Discord sends Hello right after the connection opens.
@@ -186,22 +190,51 @@ impl Gateway {
         )
     }
 
+    /// Opens the WebSocket: through the proxy when one is set (and then
+    /// only through it), otherwise as `connect_async` does.
+    async fn open(
+        &self,
+        url: &Url,
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio_tungstenite::tungstenite::Error,
+    > {
+        let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+            return Err(tokio_tungstenite::tungstenite::Error::Url(
+                tokio_tungstenite::tungstenite::error::UrlError::NoHostName,
+            ));
+        };
+        let stream = match self.net.tunnel(host, port).await {
+            Ok(Some(stream)) => stream,
+            Ok(None) => return Ok(tokio_tungstenite::connect_async(url.as_str()).await?.0),
+            Err(error) => {
+                warn!(%error, "Could not connect to the Discord Gateway through the proxy");
+                return Err(std::io::Error::other(error).into());
+            }
+        };
+        let (ws, _) = tokio_tungstenite::client_async_tls_with_config(
+            url.as_str(),
+            stream,
+            None,
+            self.net.connector(),
+        )
+        .await?;
+        Ok(ws)
+    }
+
     async fn connection(
         &self,
         url: &Url,
         session: &mut Session,
         events: &mpsc::Sender<Event>,
     ) -> Result<Outcome, tokio_tungstenite::tungstenite::Error> {
-        let Ok(connected) = tokio::time::timeout(
-            self.hello_timeout,
-            tokio_tungstenite::connect_async(url.as_str()),
-        )
-        .await
-        else {
+        let Ok(connected) = tokio::time::timeout(self.hello_timeout, self.open(url)).await else {
             warn!(timeout = ?self.hello_timeout, "Discord Gateway did not complete the connection; reconnecting");
             return Ok(Outcome::Reconnect);
         };
-        let (ws, _) = connected?;
+        let ws = connected?;
         let (mut tx, mut rx) = ws.split();
 
         // Hello comes first; a server that stays silent is left for another

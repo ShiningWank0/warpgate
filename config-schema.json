@@ -50,6 +50,7 @@
           "vulnerabilities": null,
           "work_logs": null
         },
+        "proxy": null,
         "record_thread_comments": false
       }
     },
@@ -454,6 +455,14 @@
             "vulnerabilities": null,
             "work_logs": null
           }
+        },
+        "proxy": {
+          "description": "An HTTP proxy, such as `http://127.0.0.1:3128`, through which every\nconnection to Discord (REST API and Gateway) is opened with CONNECT.\nWhen set there is no direct connection, also not when the proxy fails.\nWhen unset Warpgate connects directly; proxy environment variables are\nnever used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "record_thread_comments": {
           "description": "Open a thread under each request and report message and keep what\npeople write there in Warpgate. Needs the privileged Message Content\nintent enabled for the bot in the Discord developer portal.",

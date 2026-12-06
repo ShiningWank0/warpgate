@@ -188,6 +188,7 @@ discord:
   #   work_logs: false                 # チャンネルはそのままで止める
   # alert_events: [SshChannelDenied1, AgentRequestRefused1, ...]   # 既定の一覧を変える場合
   record_thread_comments: true         # Message Content Intent が必要
+  # proxy: http://127.0.0.1:3128       # 下の「プロキシ経由で動かす」を参照
   language: ja                         # bot が表示する言語。en(既定)か ja
 ```
 
@@ -199,7 +200,7 @@ discord:
 - 英語のままのもの:監査ログのイベント名と項目、Warpgate のログ、ボタンの custom_id、記録として残る値(Discord から却下した申請の理由 `Denied from Discord` など)、ターゲット名・ユーザー名・ID などの名前。
 - 設定を読み直した後に投稿するメッセージと返答から、新しい言語になります。投稿済みのメッセージの文は書き換えません(決定時にボタンを外すだけです)。
 
-`discord:` の変更は、Warpgate が設定ファイルを読み直した時点から、再起動なしで効きます。ボタンの判定は押された時点の設定で行い、通知の投稿先もその時点の設定に従います。トークンや `record_thread_comments`(Gateway の Intent が変わる)が変わると、Gateway に接続し直します。
+`discord:` の変更は、Warpgate が設定ファイルを読み直した時点から、再起動なしで効きます。ボタンの判定は押された時点の設定で行い、通知の投稿先もその時点の設定に従います。トークン、`record_thread_comments`(Gateway の Intent が変わる)、`proxy` が変わると、Discord に接続し直します。
 
 同じ設定は管理画面でも変えられます(次の節)。
 
@@ -211,7 +212,7 @@ discord:
   - 管理画面で保存した値があれば、それが効きます。
   - 保存していない設定は、設定ファイルの値(ファイルに書いていなければ既定値)が効きます。
   - 画面には、設定ごとに値の出どころ(「保存済み」か「設定ファイル」)を表示します。「設定ファイルに戻す」で保存した値を消すと、ファイルの値に戻ります。
-  - 管理画面で変えられる設定:`enabled`、`language`、`channels.*`、`posts.*`、`alert_events`、`record_thread_comments`、`admin_url`。以前保存した `chat_approval.*` の値は無視します。
+  - 管理画面で変えられる設定:`enabled`、`language`、`channels.*`、`posts.*`、`alert_events`、`record_thread_comments`、`proxy`、`admin_url`。以前保存した `chat_approval.*` の値は無視します。
   - 種類のスイッチ(「アラートを投稿」など)は、効いている状態(オンかオフか)を表示します。スイッチを保存していなければ、チャンネルの有無で決まる状態を表示します。
 - **トークン**(bot トークン)
   - 効くのは、管理画面で保存したもの、なければ設定ファイルの `secret://` 参照、なければ環境変数の順です。
@@ -219,7 +220,7 @@ discord:
   - `WARPGATE_ENCRYPTION_KEY` を設定していなければ、管理画面で保存したトークンは、他の資格情報と同じく暗号化せずにデータベースに保存されます。
   - 書き込み専用です。管理 API も画面も、トークンを返しません。返すのは「設定されているか」と「出どころ」(保存済み・設定ファイル・環境変数・未設定)だけです。ログにも監査ログにも出しません。
 - **反映**
-  - 保存すると、再起動なしで効きます。トークンや接続のしかたに関わる設定(`record_thread_comments`)が変わると、接続し直します。
+  - 保存すると、再起動なしで効きます。トークンや接続のしかたに関わる設定(`record_thread_comments`、`proxy`)が変わると、接続し直します。
   - 接続し直したときや止めたときは、前の接続が処理中のボタンでは何も決定しません(申請は保留のままです)。
   - 他のノードは、数秒以内に新しい値に切り替わります。
   - 効いている設定が使えないとき(形式の誤り、トークンがないなど)は、連携を止め、理由を画面に表示します。弱い確認に切り替えて動き続けることはしません。
@@ -250,6 +251,36 @@ discord:
 - 本文(4000 文字まで)
 
 bot 自身の発言、他の bot や Webhook の発言、それ以外のチャンネルの発言は記録しません。報告への発言は、管理画面の報告の詳細画面に表示されます。申請への発言は、管理 API(`GET /discord/comments?kind=ticket_request&ref_id=<申請 ID>`)で読めます。
+
+## 8. プロキシ経由で動かす
+
+Warpgate を動かすマシンから直接インターネットに出られないようにし、通信先を絞った HTTP プロキシだけを通す構成にできます。Slack 連携の `slack.proxy` と同じ働きです。
+
+```yaml
+discord:
+  proxy: http://127.0.0.1:3128
+```
+
+- `proxy` を書くと、REST API も Gateway の WebSocket(Resume の接続を含む)も、**すべて** このプロキシに `CONNECT` で接続を頼みます。プロキシが断ったり止まっていたりしても、直接の接続には切り替えません(失敗としてログに出し、間を空けて再試行します)。
+- TLS は Warpgate と Discord の間で結びます。プロキシは中身を見ません。証明書の確認も、プロキシがないときと同じです。
+- 書かなければ直接接続します。`HTTPS_PROXY` などの環境変数は、どちらの場合も使いません。
+  - 以前の版は、REST の接続にだけ、これらの環境変数のプロキシを使っていました(HTTP クライアントの既定の動き)。今の版は使いません。環境変数でプロキシを指定していた場合は、`proxy` に書いてください。
+- 書けるのは `http://ホスト:ポート` だけです(認証情報、パス、`https://`、`socks5://` は不可)。
+- 管理画面の「Discord settings」の「Proxy」でも変えられます。
+
+プロキシで許可する必要がある接続先は次のとおりです。すべてポート 443 です(`https://` と `wss://` の既定のポート。Discord の文書にポート番号の記載はありません)。
+
+| 接続先 | 用途 |
+| --- | --- |
+| `discord.com` | REST API(`https://discord.com/api/v10/`)。投稿・編集・スレッド作成、ボタンへの応答(interaction callback、followup)、Gateway の URL の取得(`GET /gateway/bot`)[^api-base][^callback] |
+| `gateway.discord.gg` | Gateway の WebSocket(最初の接続)[^get-gateway] |
+| Resume 用のホスト(下記) | Gateway の WebSocket(切れた後の Resume)[^resume] |
+
+- Gateway の URL は固定ではありません。bot は接続のたびに `GET /gateway/bot` で受け取ります。Discord の文書の例は `wss://gateway.discord.gg/` で、この値は呼ぶたびに同じとは限らないと書かれています。[^get-gateway]
+- Resume の接続先は、Discord が接続の最初(READY)に渡す `resume_gateway_url` です。Discord の文書は、ホスト名の形を示していません。[^resume]
+  - **推測(文書による確認なし)**:`gateway-us-east1-b.discord.gg` のような、`discord.gg` 配下の地域ごとのホスト名になると考えています。正規表現で書くなら `^gateway(-[a-z0-9-]+)?\.discord\.gg$` が候補です。
+  - Resume の接続先が許可されていないと、Resume の接続は失敗し続けます。今の版は、そのとき `gateway.discord.gg` からの接続に戻らないので、Gateway は止まったままになります(ボタンとスレッドの発言の記録が止まります。通知の投稿は REST なので続きます)。プロキシのログに拒否されたホスト名が出たら、それを許可に加えてください。
+- bot は画像などの CDN(`cdn.discordapp.com` など)には接続しません。
 
 ## 動作の詳細
 
@@ -292,4 +323,8 @@ bot 自身の発言、他の bot や Webhook の発言、それ以外のチャ�
 [^gateway]: 接続、心拍、Resume、送信の上限。<https://docs.discord.com/developers/events/gateway>
 [^close-codes]: 再接続してはいけない切断コード(4004、4010〜4014)。<https://docs.discord.com/developers/topics/opcodes-and-status-codes#gateway-gateway-close-event-codes>
 [^reply]: 返信は `message_reference` に返信先のメッセージ ID を入れて送る。返信を送るには、Send Messages に加えて Read Message History の権限が要る。<https://docs.discord.com/developers/resources/message#create-message>
+[^api-base]: REST API の基点は `https://discord.com/api`(版を付けて `/api/v10`)。<https://docs.discord.com/developers/reference>(2026-12-06 に確認)
+[^callback]: ボタンへの応答の URL は `https://discord.com/api/v10/interactions/<id>/<token>/callback`。<https://docs.discord.com/developers/interactions/receiving-and-responding>(2026-12-06 に確認)
+[^get-gateway]: Get Gateway / Get Gateway Bot の例は `wss://gateway.discord.gg/`。Get Gateway Bot の値は呼ぶたびに同じとは限らない。<https://docs.discord.com/developers/events/gateway>(2026-12-06 に確認)
+[^resume]: `resume_gateway_url` は Resume に使う WebSocket の URL で、READY で受け取る。使わないと切断が増える。ホスト名の形の記載はない。<https://docs.discord.com/developers/events/gateway>(2026-12-06 に確認)
 [^message-limit]: メッセージの本文は 2000 文字まで。<https://docs.discord.com/developers/resources/message#create-message>
