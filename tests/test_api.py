@@ -1416,6 +1416,35 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="get_recording_encryption",
+        permission="config_edit",
+        call=lambda api, r: api.get_recording_encryption_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="set_recording_encryption",
+        permission="config_edit",
+        call=lambda api, r: api.set_recording_encryption_with_http_info(
+            sdk.SetRecordingEncryptionRequest(enabled=False)
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="create_recording_key",
+        permission="config_edit",
+        # Not a key: refused without storing anything
+        call=lambda api, r: api.create_recording_key_with_http_info(
+            sdk.CreateRecordingKeyRequest(kind="age-x25519", label="k", public_key="not-a-key")
+        ),
+        expected_statuses={400},
+    ),
+    AdminApiTestCase(
+        id="delete_recording_key",
+        permission="config_edit",
+        call=lambda api, r: api.delete_recording_key_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),

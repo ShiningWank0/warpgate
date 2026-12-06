@@ -173,7 +173,7 @@ class Test:
 
         files = [
             path
-            for path in (wg.config_path.parent / "data/recordings").rglob("*")
+            for path in (wg.config_path.parent / "recordings").rglob("*")
             if path.is_file()
         ]
         assert files, "no recording files on disk"
