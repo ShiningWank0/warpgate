@@ -985,22 +985,12 @@ const ja: Record<string, string> = {
     'Allow insecure SSH algorithms (e.g. for older network devices)':
         '安全でない SSH アルゴリズムを許可（古いネットワーク機器向けなど）',
     'Allowed channels': '許可するチャネル',
-    'What users may open through this target. The gateway refuses anything switched off here before it reaches the target, and logs the refusal. Commands inside an allowed shell or exec are for the target to restrict.':
-        'ユーザーがこのターゲット経由で開けるものです。ここでオフにしたものは、ターゲットに届く前にゲートウェイが拒否し、その拒否をログに記録します。許可したシェルや exec の中で実行されるコマンドの制限は、ターゲット側で行ってください。',
+    'What users may open through this target. The gateway refuses anything switched off here before it reaches the target, and logs the refusal. Which commands may run is set on each role.':
+        'ユーザーがこのターゲット経由で開けるものです。ここでオフにしたものは、ターゲットに届く前にゲートウェイが拒否し、その拒否をログに記録します。実行できるコマンドは、ロールごとに設定します。',
     'Exec only, no forwarding': 'exec のみ（フォワーディングなし）',
     'Allow everything': 'すべて許可',
     'Restricted: request types Warpgate cannot classify are refused too. Web SSH and the target selection menu need an interactive shell and a terminal.':
         '制限モード：Warpgate が分類できない種類のリクエストも拒否されます。Web ターミナルとターゲット選択メニューには、対話型シェルとターミナルが必要です。',
-    'Named operations': '名前付きオペレーション',
-    'For agents: every exec request must be an operation from the catalog, with typed arguments. See docs/named-operations.md.':
-        'エージェント向け：すべての exec リクエストは、型付きの引数を持つカタログ内のオペレーションでなければなりません。docs/named-operations.md を参照してください。',
-    'Only allow operations from a catalog':
-        'カタログ内のオペレーションのみ許可',
-    'Named operations need the "Exec only, no forwarding" channel policy. Until it is set, every exec request is refused.':
-        '名前付きオペレーションには「exec のみ（フォワーディングなし）」のチャネルポリシーが必要です。設定されるまで、すべての exec リクエストは拒否されます。',
-    Catalog: 'カタログ',
-    'Change operations allowed to run (names)':
-        '実行を許可する変更系オペレーション（名前）',
     'Command execution (exec)': 'コマンド実行（exec）',
     'Interactive shell': '対話型シェル',
     'Terminal (PTY) allocation': 'ターミナル（PTY）の割り当て',
@@ -1884,6 +1874,21 @@ const ja: Record<string, string> = {
     ',': '、',
     '?': '？',
     ').': '）。',
+    commands: 'コマンド',
+    Program: 'プログラム',
+    Arguments: '引数',
+    'Parameters (one name = type per line)': 'パラメータ（1 行に 名前 = 型）',
+    'Roles without "any command" may run only these, as "name key=value". Warpgate checks each request and sends the exact command line to the target.':
+        '「任意のコマンド」のないロールが実行できるのは、これらのコマンドだけです（「名前 key=value」の形）。Warpgate がリクエストを確かめ、決まったコマンドラインをターゲットに送ります。',
+    'No commands registered': '登録されたコマンドはありません',
+    'New command': '新しいコマンド',
+    Add: '追加',
+    "Any command on this role's targets":
+        'このロールのターゲットで任意のコマンド',
+    'No commands registered. Without any, this role allows nothing on its targets.':
+        '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
+    'Do not mask secrets in output': '出力の秘密情報をマスクしない',
+    'Save commands': 'コマンドを保存',
 }
 
 export default ja

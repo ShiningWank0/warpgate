@@ -9,6 +9,7 @@ pub mod auth;
 mod auth_state_store;
 pub mod chat_settings;
 pub mod cluster;
+pub mod command_access;
 mod config_providers;
 pub mod consts;
 mod credential_encryption;

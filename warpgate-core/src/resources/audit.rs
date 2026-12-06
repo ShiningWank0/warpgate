@@ -519,6 +519,8 @@ mod tests {
             description: String::new(),
             is_default: false,
             provider: None,
+            any_command: false,
+            secrets_unmasked: false,
         };
         let update = || Unaudited::updated(role.clone(), role.clone());
 

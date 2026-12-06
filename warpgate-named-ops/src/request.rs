@@ -5,7 +5,7 @@
 //! other control bytes are refused, so nothing in a request can be read the
 //! way a shell would read it.
 
-use crate::catalog::{is_operation_name, is_param_name};
+use crate::command::{is_command_name, is_param_name};
 
 /// Longest request accepted
 pub const MAX_REQUEST_LEN: usize = 2048;
@@ -14,7 +14,7 @@ pub const MAX_ARGUMENTS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request<'a> {
-    pub operation: &'a str,
+    pub command: &'a str,
     pub arguments: Vec<(&'a str, &'a str)>,
 }
 
@@ -26,7 +26,7 @@ pub enum FormatError {
     ForbiddenByte,
     /// Leading, trailing or repeated spaces
     Spacing,
-    BadOperationName,
+    BadCommandName,
     /// A token that is not `key=value` with a valid key and a non-empty value
     BadArgument,
     TooManyArguments,
@@ -48,9 +48,9 @@ pub fn parse(request: &[u8]) -> Result<Request<'_>, FormatError> {
     if text.split(' ').any(str::is_empty) {
         return Err(FormatError::Spacing);
     }
-    let operation = tokens.next().ok_or(FormatError::Empty)?;
-    if !is_operation_name(operation) {
-        return Err(FormatError::BadOperationName);
+    let command = tokens.next().ok_or(FormatError::Empty)?;
+    if !is_command_name(command) {
+        return Err(FormatError::BadCommandName);
     }
     let mut arguments = vec![];
     for token in tokens {
@@ -63,10 +63,7 @@ pub fn parse(request: &[u8]) -> Result<Request<'_>, FormatError> {
         }
         arguments.push((key, value));
     }
-    Ok(Request {
-        operation,
-        arguments,
-    })
+    Ok(Request { command, arguments })
 }
 
 #[cfg(test)]
@@ -78,14 +75,14 @@ mod tests {
         assert_eq!(
             parse(b"unit-logs unit=nginx.service lines=50"),
             Ok(Request {
-                operation: "unit-logs",
+                command: "unit-logs",
                 arguments: vec![("unit", "nginx.service"), ("lines", "50")],
             })
         );
         assert_eq!(
             parse(b"uptime"),
             Ok(Request {
-                operation: "uptime",
+                command: "uptime",
                 arguments: vec![],
             })
         );
@@ -102,8 +99,8 @@ mod tests {
             (b"a\nb=c", FormatError::ForbiddenByte),
             (b"a b=c\0", FormatError::ForbiddenByte),
             (b"a b=\xc3\xa9", FormatError::ForbiddenByte),
-            (b"Uptime", FormatError::BadOperationName),
-            (b"up;time", FormatError::BadOperationName),
+            (b"Uptime", FormatError::BadCommandName),
+            (b"up;time", FormatError::BadCommandName),
             (b"a b", FormatError::BadArgument),
             (b"a b=", FormatError::BadArgument),
             (b"a =c", FormatError::BadArgument),

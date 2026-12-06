@@ -430,6 +430,8 @@ async fn bootstrap_database(
                 name: Set(BUILTIN_ADMIN_USERNAME.to_string()),
                 description: Set("".to_string()),
                 is_default: Set(false),
+                // The built-in administrator keeps unrestricted access
+                any_command: Set(true),
                 ..Default::default()
             }
             .insert(db)

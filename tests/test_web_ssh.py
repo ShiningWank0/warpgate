@@ -16,6 +16,15 @@ from .util import wait_port
 
 def _web_ssh_login(processes, wg_c_ed25519_pubkey, shared_wg, require_approval=False):
     """A password user logged in to the gateway, and an SSH target they may reach."""
+    return _web_ssh_setup(
+        processes, wg_c_ed25519_pubkey, shared_wg, require_approval
+    )[:4]
+
+
+def _web_ssh_setup(
+    processes, wg_c_ed25519_pubkey, shared_wg, require_approval=False, any_command=True
+):
+    """As `_web_ssh_login`, and the role that gives the user the target."""
     ssh_port = processes.start_ssh_server(
         trusted_keys=[wg_c_ed25519_pubkey.read_text()]
     )
@@ -23,7 +32,9 @@ def _web_ssh_login(processes, wg_c_ed25519_pubkey, shared_wg, require_approval=F
 
     url = f"https://localhost:{shared_wg.http_port}"
     with admin_client(url) as api:
-        role = api.create_role(sdk.RoleDataRequest(name=f"role-{uuid4()}"))
+        role = api.create_role(
+            sdk.RoleDataRequest(name=f"role-{uuid4()}"), any_command=any_command
+        )
         user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
         api.create_password_credential(
             user.id, sdk.NewPasswordCredential(password="123")
@@ -58,7 +69,7 @@ def _web_ssh_login(processes, wg_c_ed25519_pubkey, shared_wg, require_approval=F
         json={"username": user.username, "password": "123"},
     )
     assert resp.status_code // 100 == 2
-    return url, http, user, ssh_target
+    return url, http, user, ssh_target, role
 
 
 def _create_session(url, http, target):
@@ -77,6 +88,37 @@ def _open_stream(shared_wg, http, session_id):
         cookie=cookie,
         sslopt={"cert_reqs": ssl.CERT_NONE},
     )
+
+
+def _set_commands(url, role, any_command, commands):
+    with admin_client(url) as api:
+        api.update_role_commands(
+            role.id,
+            sdk.RoleCommandsView(
+                any_command=any_command,
+                secrets_unmasked=False,
+                command_ids=[c.id for c in commands],
+            ),
+        )
+
+
+def _web_ssh_denials(url, username, count, timeout=15):
+    """Web SSH refusals by the user's command permissions, once `count` are logged"""
+    deadline = time.monotonic() + timeout
+    while True:
+        with admin_client(url) as api:
+            reasons = [
+                entry.values.get("reason")
+                for entry in api.get_logs(
+                    sdk.GetLogsRequest(search=username, limit=200)
+                )
+                if (entry.values or {}).get("_type") == "SshCommandDenied1"
+                and entry.values.get("requested_by") == "web-ssh"
+                and entry.values.get("user") == username
+            ]
+        if len(reasons) >= count or time.monotonic() > deadline:
+            return reasons
+        time.sleep(0.5)
 
 
 def _wait_for_phase(ws, phase, deadline):
@@ -296,3 +338,69 @@ class TestWebSsh:
                 break
             time.sleep(0.25)
         assert resp.status_code == 404
+
+    def test_terminal_needs_any_command(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        timeout,
+        shared_wg: WarpgateProcess,
+    ):
+        url, http, user, ssh_target, role = _web_ssh_setup(
+            processes, wg_c_ed25519_pubkey, shared_wg, any_command=False
+        )
+        with admin_client(url) as api:
+            echo = api.create_registered_command(
+                sdk.RegisteredCommandData(
+                    name=f"echo-{uuid4().hex[:8]}",
+                    description="",
+                    program="/bin/echo",
+                    args="hi",
+                    params="",
+                )
+            )
+        _set_commands(url, role, False, [echo])
+
+        # Registered commands only: the browser terminal is a shell, refused
+        # as the channel policy refuses one
+        resp = http.post(
+            f"{url}/@warpgate/api/web-ssh/sessions",
+            json={"target_id": str(ssh_target.id)},
+        )
+        assert resp.status_code == 404, resp.text
+        assert _web_ssh_denials(url, user.username, 1) == ["registered_commands_only"]
+
+        # "Any command": the terminal opens
+        _set_commands(url, role, True, [])
+        session_id = _create_session(url, http, ssh_target)
+        ws = _open_stream(shared_wg, http, session_id)
+        try:
+            deadline = time.time() + timeout
+            _wait_for_phase(ws, "connected", deadline)
+            _run_shell_roundtrip(ws, deadline)
+
+            # Losing "any command": no new terminal in the open session
+            _set_commands(url, role, False, [echo])
+            ws.send(json.dumps({"type": "open_channel", "cols": 80, "rows": 24}))
+            while True:
+                assert time.time() < deadline, "no refusal in time"
+                msg = json.loads(ws.recv())
+                assert msg["type"] != "channel_opened", msg
+                if msg["type"] == "error":
+                    assert "registered_commands_only" in msg["message"], msg
+                    break
+        finally:
+            ws.close()
+
+        # ...and no new session
+        resp = http.post(
+            f"{url}/@warpgate/api/web-ssh/sessions",
+            json={"target_id": str(ssh_target.id)},
+        )
+        assert resp.status_code == 404, resp.text
+        assert _web_ssh_denials(url, user.username, 3) == [
+            "registered_commands_only"
+        ] * 3
+
+        resp = http.delete(f"{url}/@warpgate/api/web-ssh/sessions/{session_id}")
+        assert resp.status_code == 204

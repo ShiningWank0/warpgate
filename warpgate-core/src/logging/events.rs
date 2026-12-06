@@ -492,6 +492,28 @@ pub enum AuditEvent {
         reset: Vec<String>,
         actor_user_id: UserId,
     },
+    /// A registered command was created, changed or deleted
+    RegisteredCommandChanged {
+        /// `created`, `updated` or `deleted`
+        action: &'static str,
+        command_id: Uuid,
+        name: String,
+        /// The definition after the change (before it, for `deleted`)
+        program: String,
+        args: String,
+        params: String,
+        actor_user_id: UserId,
+    },
+    /// What a role allows on its targets was changed
+    RoleCommandsChanged {
+        role_id: RoleId,
+        role_name: String,
+        any_command: bool,
+        secrets_unmasked: bool,
+        /// Names of the registered commands assigned, after the change
+        commands: Vec<String>,
+        actor_user_id: UserId,
+    },
 }
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
@@ -1584,6 +1606,51 @@ impl AuditEvent {
                     actor_user_id = %actor_user_id,
                     related_users = %format_related_ids(&[*actor_user_id]),
                     "Changed chat integration settings"
+                );
+            }
+            Self::RegisteredCommandChanged {
+                action,
+                command_id,
+                name,
+                program,
+                args,
+                params,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "RegisteredCommandChanged1",
+                    action,
+                    command_id = %command_id,
+                    name = %name,
+                    program = %program,
+                    args = %args,
+                    params = %params.replace('\n', "; "),
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    "Registered command changed"
+                );
+            }
+            Self::RoleCommandsChanged {
+                role_id,
+                role_name,
+                any_command,
+                secrets_unmasked,
+                commands,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "RoleCommandsChanged1",
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    any_command,
+                    secrets_unmasked,
+                    commands = %commands.join(","),
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Role command permissions changed"
                 );
             }
         }

@@ -208,15 +208,16 @@ enum Command {
                             `warpgate: refused: <reason>: <sentence>` and this exits 5 (not_allowed) \
                             with that reason:\n  \
                             channel_not_allowed       the target does not allow this kind of request\n  \
-                            operations_unavailable    the target cannot run named operations as set up; \
-                            tell an administrator\n  \
-                            malformed_request         the target only runs named operations: \
-                            -- <operation> key=value ...\n  \
+                            registered_commands_only  your roles allow only registered commands here: \
+                            -- <command> key=value ...\n  \
+                            no_access                 you no longer have access to the target\n  \
+                            check_failed              the gateway could not check the request; retry later\n  \
+                            malformed_request         -- <command> key=value ..., single spaces\n  \
                             request_too_long          the request is too long\n  \
-                            operation_not_available   no such operation for you (unknown, or a change \
-                            operation not allowed)\n  \
+                            command_not_available     no such command for you (unknown, or not assigned \
+                            to your roles)\n  \
                             unknown_argument, duplicate_argument, missing_argument, invalid_value\n  \
-                            \x20                         fix the operation's arguments\n\
+                            \x20                         fix the command's arguments\n\
                             The connection spends the ticket: a retry needs a new request. Exit 12 (ssh) \
                             means ssh could not connect to or authenticate with the gateway.")]
     Ssh {

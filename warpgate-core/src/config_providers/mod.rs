@@ -823,6 +823,8 @@ mod tests {
             description: Set(String::new()),
             is_default: Set(false),
             provider: Set(None),
+            any_command: Set(true),
+            secrets_unmasked: Set(false),
         })
         .exec(&db)
         .await
