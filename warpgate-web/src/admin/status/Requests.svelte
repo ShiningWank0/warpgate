@@ -37,8 +37,15 @@
     import RelativeDate from 'common/RelativeDate.svelte'
     import Fa from 'svelte-fa'
 
+    // `heavy` is decided by the server (marked by hand, any command or
+    // unmasked secrets); a request with several roles would be heavy if any
+    // one is. Any command and unmasked secrets are also shown as facts.
     function isHeavy(ticket: TicketRequest): boolean {
-        return ticket.heavy || ticket.anyCommand || ticket.secretsUnmasked
+        return ticket.heavy
+    }
+
+    function hasFacts(ticket: TicketRequest): boolean {
+        return ticket.anyCommand || ticket.secretsUnmasked
     }
 
     function subject(ticket: TicketRequest): string {
@@ -223,20 +230,16 @@
 </script>
 
 <!-- The same wording as the chat posts (warpgate-common/src/request_weight.rs) -->
-{#snippet heavyMarker(ticket: TicketRequest)}
-    {ticket.heavy && ticket.anyCommand && ticket.secretsUnmasked
-        ? '⚠️ Heavy request: marked heavy, any command, secrets not masked'
-        : ticket.heavy && ticket.anyCommand
-          ? '⚠️ Heavy request: marked heavy, any command'
-          : ticket.heavy && ticket.secretsUnmasked
-            ? '⚠️ Heavy request: marked heavy, secrets not masked'
-            : ticket.heavy
-              ? '⚠️ Heavy request: marked heavy'
-              : ticket.anyCommand && ticket.secretsUnmasked
-                ? '⚠️ Heavy request: any command, secrets not masked'
-                : ticket.anyCommand
-                  ? '⚠️ Heavy request: any command'
-                  : '⚠️ Heavy request: secrets not masked'}
+{#snippet heavyMarker()}
+    ⚠️ Heavy request
+{/snippet}
+
+{#snippet roleFacts(ticket: TicketRequest)}
+    {ticket.anyCommand && ticket.secretsUnmasked
+        ? 'Any command, secrets not masked'
+        : ticket.anyCommand
+          ? 'Any command'
+          : 'Secrets not masked'}
 {/snippet}
 
 <div class="page-summary-bar">
@@ -358,7 +361,12 @@
                         <div>
                             {#if isHeavy(entry.ticket)}
                                 <div class="text-danger fw-bold">
-                                    {@render heavyMarker(entry.ticket)}
+                                    {@render heavyMarker()}
+                                </div>
+                            {/if}
+                            {#if hasFacts(entry.ticket)}
+                                <div class="text-muted small">
+                                    {@render roleFacts(entry.ticket)}
                                 </div>
                             {/if}
                             <div>
@@ -429,8 +437,13 @@
         {#if approvalRequest}
             {#if isHeavy(approvalRequest)}
                 <Alert color="danger" fade={false}>
-                    {@render heavyMarker(approvalRequest)}
+                    {@render heavyMarker()}
                 </Alert>
+            {/if}
+            {#if hasFacts(approvalRequest)}
+                <p class="text-muted">
+                    {@render roleFacts(approvalRequest)}
+                </p>
             {/if}
             <p>
                 {#if approvalRequest.requestedDurationSeconds}

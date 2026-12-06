@@ -81,7 +81,7 @@ pub fn button_value(
 
 /// What an approve button's message showed: its weight, and the digest of
 /// what it showed of the role. A button posted before buttons carried them
-/// showed no marker and has no digest; such a button approves nothing.
+/// showed no weight and has no digest; such a button approves nothing.
 pub type Shown = (RequestWeight, Option<String>);
 
 /// A button's `action_id` and `value`, if they are ours and agree with each

@@ -27,11 +27,12 @@ pub struct TicketRequestDetails {
     pub target_id: Option<TargetId>,
     /// Empty if the target has been deleted
     pub target_name: Option<String>,
-    /// The role allows any command: a heavy request
+    /// The role allows any command (this also makes it heavy)
     pub any_command: bool,
-    /// The role shows secrets unmasked: a heavy request
+    /// The role shows secrets unmasked (this also makes it heavy)
     pub secrets_unmasked: bool,
-    /// The role is marked heavy by an administrator: a heavy request
+    /// The role is heavy: marked by hand, or allowing any command or
+    /// showing secrets unmasked. A heavy request
     pub heavy: bool,
     /// When the grant from an approved request ends
     pub grant_expires_at: Option<OffsetDateTime>,
@@ -126,9 +127,10 @@ mod tests {
 
     use super::*;
 
-    /// The admin request list says, on the row itself, whether a request
-    /// asks for a role that is marked heavy, allows any command or shows
-    /// secrets unmasked.
+    /// The admin request list returns, for the row itself, whether the role
+    /// is heavy (the marker: marked by hand, any command or secrets
+    /// unmasked) and whether it allows any command or shows secrets
+    /// unmasked (facts).
     #[tokio::test]
     async fn the_list_marks_heavy_requests() {
         set_config_migration_values(ConfigMigrationValues::default());
@@ -155,6 +157,7 @@ mod tests {
             ("root", true, false, false),
             ("auditor", false, true, false),
             ("prod", false, false, true),
+            ("root-prod", true, false, true),
         ] {
             let role_id = RoleId(Uuid::new_v4());
             Role::ActiveModel {
@@ -165,7 +168,7 @@ mod tests {
                 provider: Set(None),
                 any_command: Set(any_command),
                 secrets_unmasked: Set(secrets_unmasked),
-                heavy: Set(heavy),
+                marked_heavy: Set(heavy),
             }
             .insert(&db)
             .await
@@ -209,10 +212,12 @@ mod tests {
         assert_eq!(
             flags,
             [
+                // Any command and unmasked secrets make the role heavy
                 ("plain", false, false, false),
-                ("root", true, false, false),
-                ("auditor", false, true, false),
-                ("prod", false, false, true)
+                ("root", true, false, true),
+                ("auditor", false, true, true),
+                ("prod", false, false, true),
+                ("root-prod", true, false, true)
             ]
         );
     }

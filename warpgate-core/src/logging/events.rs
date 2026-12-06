@@ -582,6 +582,8 @@ pub enum AuditEvent {
     RoleHeavyChanged {
         role_id: RoleId,
         role_name: String,
+        /// The administrator's own mark after the change (a role that
+        /// allows any command or shows secrets unmasked is heavy anyway)
         heavy: bool,
         actor_user_id: UserId,
     },

@@ -372,11 +372,7 @@ async fn file_request(
         role_name: role.name.clone(),
         duration_seconds: duration,
         description: audit_text(&request.description, MAX_DESCRIPTION_CHARS),
-        weight: RequestWeight {
-            any_command: role.any_command,
-            secrets_unmasked: role.secrets_unmasked,
-            heavy: role.heavy,
-        },
+        weight: role.weight(),
     }
     .emit();
     info!(
@@ -452,16 +448,12 @@ pub async fn request_subject(
     Ok(RequestSubject::Gone)
 }
 
-/// Whether the request asks for heavy access: a role that allows any
-/// command, or shows secrets unmasked. Requests for a target, and for a
-/// role that is gone, are not heavy.
+/// What the request's role allows, and whether it is heavy
+/// (`Role::Model::weight`). Requests for a target, and for a role that is
+/// gone, are not heavy.
 pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
     match subject {
-        RequestSubject::Role(role) => RequestWeight {
-            any_command: role.any_command,
-            secrets_unmasked: role.secrets_unmasked,
-            heavy: role.heavy,
-        },
+        RequestSubject::Role(role) => role.weight(),
         RequestSubject::Target(_) | RequestSubject::Gone => RequestWeight {
             any_command: false,
             secrets_unmasked: false,

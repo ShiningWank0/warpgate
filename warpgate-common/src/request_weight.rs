@@ -25,8 +25,22 @@ impl RequestWeight {
         heavy: true,
     };
 
+    /// The weight of a role. The only place that decides whether a role is
+    /// heavy: marked heavy by hand, or allowing any command, or showing
+    /// secrets unmasked. Computed, never stored, so no path that writes a
+    /// role can miss it; the stored mark is only the administrator's own.
+    pub const fn of_role(any_command: bool, secrets_unmasked: bool, marked_heavy: bool) -> Self {
+        Self {
+            any_command,
+            secrets_unmasked,
+            heavy: marked_heavy || any_command || secrets_unmasked,
+        }
+    }
+
+    /// Whether the marker is shown. A request with several roles would be
+    /// heavy when any one of them is.
     pub const fn is_heavy(self) -> bool {
-        self.any_command || self.secrets_unmasked || self.heavy
+        self.heavy
     }
 
     /// Whether this weight allows something `shown` did not show. An
@@ -55,37 +69,16 @@ impl RequestWeight {
         })
     }
 
-    /// The marker, or `None` for a request that is not heavy. Fixed text:
-    /// nothing from the request goes into it
-    pub fn marker(self, language: ChatLanguage) -> Option<String> {
+    /// The marker, or `None` for a request that is not heavy. Fixed text
+    /// with no reasons: nothing from the request goes into it
+    pub const fn marker(self, language: ChatLanguage) -> Option<&'static str> {
         if !self.is_heavy() {
             return None;
         }
-        let (head, separator, heavy, any, secrets) = match language {
-            ChatLanguage::En => (
-                "⚠️ Heavy request: ",
-                ", ",
-                "marked heavy",
-                "any command",
-                "secrets not masked",
-            ),
-            ChatLanguage::Ja => (
-                "⚠️ 重い申請：",
-                "・",
-                "重いロールに指定",
-                "任意のコマンド",
-                "シークレットのマスクなし",
-            ),
-        };
-        let parts: Vec<&str> = [
-            (self.heavy, heavy),
-            (self.any_command, any),
-            (self.secrets_unmasked, secrets),
-        ]
-        .into_iter()
-        .filter_map(|(on, text)| on.then_some(text))
-        .collect();
-        Some(format!("{head}{}", parts.join(separator)))
+        Some(match language {
+            ChatLanguage::En => "⚠️ Heavy request",
+            ChatLanguage::Ja => "⚠️ 重い申請",
+        })
     }
 }
 
@@ -119,15 +112,29 @@ mod tests {
         assert!(!any.exceeds(RequestWeight::ALL));
     }
 
+    /// Any command or unmasked secrets make a role heavy whatever its own
+    /// mark; with neither, the mark decides
     #[test]
-    fn only_heavy_requests_are_marked() {
+    fn a_role_is_heavy_when_marked_or_allowing_more() {
+        for any_command in [false, true] {
+            for secrets_unmasked in [false, true] {
+                for marked in [false, true] {
+                    let w = RequestWeight::of_role(any_command, secrets_unmasked, marked);
+                    assert_eq!(w.any_command, any_command);
+                    assert_eq!(w.secrets_unmasked, secrets_unmasked);
+                    assert_eq!(w.heavy, marked || any_command || secrets_unmasked);
+                    assert_eq!(w.marker(ChatLanguage::En).is_some(), w.heavy);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_heavy_roles_are_marked() {
         for language in [ChatLanguage::En, ChatLanguage::Ja] {
-            assert_eq!(RequestWeight::default().marker(language), None);
-            for weight in (1..8).filter_map(RequestWeight::from_code) {
-                assert!(weight.is_heavy());
-                let marker = weight.marker(language).unwrap();
-                assert!(marker.starts_with("⚠️ "));
-                assert!(!marker.contains('\n'));
+            for weight in (0..8).filter_map(RequestWeight::from_code) {
+                assert_eq!(weight.is_heavy(), weight.heavy);
+                assert_eq!(weight.marker(language).is_some(), weight.heavy);
             }
         }
     }
@@ -135,25 +142,12 @@ mod tests {
     #[test]
     fn the_wording_is_fixed() {
         let w = |code| RequestWeight::from_code(code).unwrap();
-        assert_eq!(
-            w(1).marker(ChatLanguage::En).as_deref(),
-            Some("⚠️ Heavy request: any command")
-        );
-        assert_eq!(
-            w(3).marker(ChatLanguage::En).as_deref(),
-            Some("⚠️ Heavy request: any command, secrets not masked")
-        );
-        assert_eq!(
-            w(3).marker(ChatLanguage::Ja).as_deref(),
-            Some("⚠️ 重い申請：任意のコマンド・シークレットのマスクなし")
-        );
-        assert_eq!(
-            w(4).marker(ChatLanguage::En).as_deref(),
-            Some("⚠️ Heavy request: marked heavy")
-        );
-        assert_eq!(
-            w(7).marker(ChatLanguage::Ja).as_deref(),
-            Some("⚠️ 重い申請：重いロールに指定・任意のコマンド・シークレットのマスクなし")
-        );
+        for code in [1, 2, 3] {
+            assert_eq!(w(code).marker(ChatLanguage::En), None);
+        }
+        for code in [4, 5, 6, 7] {
+            assert_eq!(w(code).marker(ChatLanguage::En), Some("⚠️ Heavy request"));
+            assert_eq!(w(code).marker(ChatLanguage::Ja), Some("⚠️ 重い申請"));
+        }
     }
 }

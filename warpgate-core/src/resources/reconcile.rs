@@ -774,7 +774,7 @@ mod tests {
                 provider: sea_orm::Set(None),
                 any_command: sea_orm::Set(true),
                 secrets_unmasked: sea_orm::Set(false),
-                heavy: sea_orm::Set(false),
+                marked_heavy: sea_orm::Set(false),
             },
             &db,
         )

@@ -181,7 +181,7 @@ mod tests {
             provider: Set(None),
             any_command: Set(any_command),
             secrets_unmasked: Set(secrets_unmasked),
-            heavy: Set(false),
+            marked_heavy: Set(false),
         }
         .insert(&f.db)
         .await

@@ -284,7 +284,7 @@ async fn heavy_target(
         provider: Set(None),
         any_command: Set(any_command),
         secrets_unmasked: Set(secrets_unmasked),
-        heavy: Set(false),
+        marked_heavy: Set(false),
     }
     .insert(db)
     .await
@@ -1628,18 +1628,27 @@ fn approvals_are_required_and_switched_on_kinds_need_a_channel() {
     assert_eq!(s.alerts_channel.as_deref(), Some("200"));
 }
 
-/// A request for a role that allows any command or shows secrets unmasked
-/// says so on the post's first line, in the configured language.
+/// A request for a heavy role (marked by hand, or allowing any command or
+/// showing secrets unmasked) says so on the post's first line, in the
+/// configured language, with no reasons.
 #[tokio::test]
 async fn a_heavy_request_says_so_first() {
     let db = db().await;
     let agent = user(&db, "agent-ci", true).await;
     let plain = target(&db, "db-replica").await;
-    let any = heavy_target(&db, "root", true, false).await;
     let both = heavy_target(&db, "break-glass", true, true).await;
+    let marked = target(&db, "prod").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(marked)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.marked_heavy = Set(true);
+    model.update(&db).await.unwrap();
     let plain_request = request(&db, agent, plain, 600, false).await;
-    let any_request = request(&db, agent, any, 600, false).await;
     let both_request = request(&db, agent, both, 600, false).await;
+    let marked_request = request(&db, agent, marked, 600, false).await;
     let rest = Url::parse("http://127.0.0.1:9/").unwrap();
 
     let first_line = |bot: Arc<Bot>, id: Uuid| async move {
@@ -1662,21 +1671,13 @@ async fn a_heavy_request_says_so_first() {
             .await
             .starts_with("**Access request**")
     );
-    assert_eq!(
-        first_line(bot.clone(), any_request).await,
-        "**⚠️ Heavy request: any command**"
-    );
-    assert_eq!(
-        first_line(bot, both_request).await,
-        "**⚠️ Heavy request: any command, secrets not masked**"
-    );
+    for heavy in [both_request, marked_request] {
+        assert_eq!(first_line(bot.clone(), heavy).await, "**⚠️ Heavy request**");
+    }
     let mut ja = discord_config();
     ja.language = ChatLanguage::Ja;
     let bot = bot_with(&db, rest, ja);
-    assert_eq!(
-        first_line(bot, both_request).await,
-        "**⚠️ 重い申請：任意のコマンド・シークレットのマスクなし**"
-    );
+    assert_eq!(first_line(bot, marked_request).await, "**⚠️ 重い申請**");
 }
 
 /// A role made heavier after its request was posted is not granted by a
@@ -1763,9 +1764,10 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         .find(|(m, _, b)| m == "PATCH" && b["components"].is_array())
         .map(|(_, _, b)| b.clone())
         .unwrap();
+    // Unmasked secrets make the role heavy
     assert_eq!(
         edited["content"].as_str().unwrap().lines().next().unwrap(),
-        "**⚠️ Heavy request: secrets not masked**"
+        "**⚠️ Heavy request**"
     );
     assert!(
         edited["content"]
@@ -1786,7 +1788,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         new_id
             .as_str()
             .unwrap()
-            .starts_with(&format!("wg:approve:{id}:2:"))
+            .starts_with(&format!("wg:approve:{id}:6:"))
     );
 
     let mut pressed = press(&db, "9303", APPROVER, "approve", id).await;

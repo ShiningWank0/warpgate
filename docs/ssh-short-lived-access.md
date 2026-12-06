@@ -115,22 +115,26 @@ Approval never shortens a grant the requester already has and never turns a
 standing assignment into a time-limited one. Each decision is audited
 (`TicketApprovalDecided1`, and `TicketRoleGranted1` for the grant).
 
-A request whose role allows any command or shows secrets unmasked is marked
-at the top of its row in the request list and of its Slack and Discord post:
-**⚠️ Heavy request: any command**, **⚠️ Heavy request: secrets not
-masked**, or both. The marker holds at the moment of approval: the approval
-carries the weight that was shown (the admin API takes `any_command` and
-`secrets_unmasked` on the approve call; a chat button carries it in its
-value), and a role that allows more by then is not granted. The admin API
-answers 409; a chat press is told the request changed, and the post is
-updated with the marker so the next press decides. A role that became
-lighter is approved as usual.
+The request list and the Slack and Discord posts show whether the role
+allows any command and whether it shows secrets unmasked. What was shown
+holds at the moment of approval: the approval carries it (the admin API
+takes `any_command` and `secrets_unmasked` on the approve call; a chat
+button carries it in its value), and a role that allows more by then is
+not granted. The admin API answers 409; a chat press is told the request
+changed, and the post is updated so the next press decides. A role that
+became lighter is approved as usual.
 
-An administrator can also mark a role **heavy** (the "Heavy role" switch on
-the role's page, or `PUT /role/{id}/heavy`; audited as
-`RoleHeavyChanged1`). The mark grants nothing: requests for the role carry
-**⚠️ Heavy request: marked heavy** in their Slack and Discord posts, before
-the other parts of the marker.
+A request for a **heavy** role is marked **⚠️ Heavy request** at the top
+of its row in the request list and of its Slack and Discord post, with no
+reasons (the marker listed them before). A role is heavy when it allows any
+command or shows secrets unmasked, or when an administrator marks it (the
+"Heavy role" switch on the role's page, or `PUT /role/{id}/heavy`; audited
+as `RoleHeavyChanged1`). While the role allows any command or shows secrets
+unmasked, the mark cannot be taken off (409; the switch stays on); with
+both off, the administrator's own mark applies again. Whether a role is
+heavy is computed (`RequestWeight::of_role`), not stored, so every path
+that changes a role agrees. The mark grants nothing; the admin API takes
+the `heavy` that was shown and audits it as `shown_heavy`.
 
 A Slack or Discord post also shows what approving would grant: the role's
 targets (split into those new for the requester and those already
@@ -144,7 +148,7 @@ through [secret masking](secret-masking.md) before it leaves Warpgate.
 A chat approve button carries a digest of what its post showed of the role:
 its name and description, target names and which of them the requester
 can reach already, commands and their command lines, any command, secrets
-unmasked and the heavy mark. When the role differs at
+unmasked and whether the role is heavy. When the role differs at
 the moment of the press, nothing is approved: the presser is told the
 request changed, and the post and its reply are rewritten, so the next
 press decides on what is shown. Buttons posted before digests existed are
@@ -165,7 +169,7 @@ characters.
 | --- | --- | --- |
 | `TicketApprovalRequested1` | A request was filed | Request id, requester id and name, whether it is an agent, role, duration, reason, and the role's weight at filing (`any_command`, `secrets_unmasked`, `heavy`) |
 | `TicketRequestRefused1` | A request was refused when it was filed | Requester id and name, whether it is an agent, the role name as asked, duration, reason, and why (`disabled`, `unknown_role`, `not_requestable`, `not_eligible`, `already_held`, `already_pending`, `no_role`, `description_required`, `description_too_long`, `invalid_duration`, `duration_above_maximum`, `no_duration`, `ticket_session`) |
-| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`, `shown_heavy`; the admin interface does not show the heavy mark and records `false`). For an approval from a chat button, also the target names the post showed (`shown_targets`, a JSON list) and its digest (`shown_digest`) |
+| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`, `shown_heavy`; the admin interface passes the `heavy` its list showed). For an approval from a chat button, also the target names the post showed (`shown_targets`, a JSON list) and its digest (`shown_digest`) |
 | `TicketRoleGranted1` | An approval granted the role | Request id (the same as in `TicketApprovalDecided1`), requester, role, and when the grant ends |
 
 The requester is told less than `TicketRequestRefused1` records: an

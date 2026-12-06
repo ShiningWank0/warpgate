@@ -480,7 +480,7 @@ async fn heavy_target(
         provider: Set(None),
         any_command: Set(any_command),
         secrets_unmasked: Set(secrets_unmasked),
-        heavy: Set(false),
+        marked_heavy: Set(false),
     }
     .insert(db)
     .await
@@ -1971,9 +1971,10 @@ fn a_switched_on_kind_needs_its_channel() {
     assert_eq!(crate::check(&c, None), Ok(()));
 }
 
-/// A request for a role that allows any command or shows secrets unmasked
-/// says so in the message's first block and at the start of its
-/// notification text, in the configured language.
+/// A request for a heavy role (marked by hand, or allowing any command or
+/// showing secrets unmasked) says so in the message's first block and at
+/// the start of its notification text, in the configured language, with no
+/// reasons.
 #[tokio::test]
 async fn a_heavy_request_says_so_first() {
     let tls = tls();
@@ -1981,8 +1982,18 @@ async fn a_heavy_request_says_so_first() {
     let agent = user(&db, "agent-ci", true).await;
     let plain = target(&db, "db-replica").await;
     let unmasked = heavy_target(&db, "auditor", false, true).await;
+    let marked = target(&db, "prod").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(marked)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.marked_heavy = Set(true);
+    model.update(&db).await.unwrap();
     let plain_request = request(&db, agent, plain).await;
     let unmasked_request = request(&db, agent, unmasked).await;
+    let marked_request = request(&db, agent, marked).await;
     // Nothing is sent: the client only has to exist
     let net = Net {
         proxy: None,
@@ -2001,24 +2012,20 @@ async fn a_heavy_request_says_so_first() {
     let body = message(bot.clone(), plain_request).await;
     assert_eq!(body["blocks"][0]["type"], "header");
     assert!(!body["text"].as_str().unwrap().contains("Heavy"));
-    let body = message(bot, unmasked_request).await;
-    assert_eq!(
-        body["blocks"][0]["text"]["text"],
-        "⚠️ Heavy request: secrets not masked"
-    );
-    assert!(
-        body["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("⚠️ Heavy request: secrets not masked\n")
-    );
+    for heavy in [unmasked_request, marked_request] {
+        let body = message(bot.clone(), heavy).await;
+        assert_eq!(body["blocks"][0]["text"]["text"], "⚠️ Heavy request");
+        assert!(
+            body["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("⚠️ Heavy request\n")
+        );
+    }
     let mut ja = slack_config(None);
     ja.language = ChatLanguage::Ja;
     let body = message(bot_with(&db, &net, ja), unmasked_request).await;
-    assert_eq!(
-        body["blocks"][0]["text"]["text"],
-        "⚠️ 重い申請：シークレットのマスクなし"
-    );
+    assert_eq!(body["blocks"][0]["text"]["text"], "⚠️ 重い申請");
 }
 
 /// A role made heavier after its request was posted is not granted by a
@@ -2102,19 +2109,17 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert!(answer.contains("the request changed"), "{answer}");
     assert_eq!(status(&db, id).await, TicketRequestStatus::Pending);
 
-    // The message now shows the marker first, and its button the new weight
+    // The message now shows the marker first (any command makes the role
+    // heavy), and its button the new weight
     let updates = fake.calls("chat.update").await;
     let update = &updates.last().unwrap().body;
     assert_eq!(update["ts"], ts.as_str());
-    assert_eq!(
-        update["blocks"][0]["text"]["text"],
-        "⚠️ Heavy request: any command"
-    );
+    assert_eq!(update["blocks"][0]["text"]["text"], "⚠️ Heavy request");
     let new_value = update["blocks"][4]["elements"][0]["value"]
         .as_str()
         .unwrap()
         .to_string();
-    assert!(new_value.starts_with(&format!("wg:approve:{id}:1:")));
+    assert!(new_value.starts_with(&format!("wg:approve:{id}:5:")));
     // The reply in the message's thread was rewritten in place: no
     // second reply, and it now says any command may run
     let replies = fake.replies("chat.postMessage").await;

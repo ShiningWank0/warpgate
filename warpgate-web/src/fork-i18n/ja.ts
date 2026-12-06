@@ -1369,18 +1369,10 @@ const ja: Record<string, string> = {
     Reject: '拒否',
     'requests access to': 'がアクセスを申請：',
     'requests the role': 'がロールを申請：',
-    '⚠️ Heavy request: marked heavy, any command, secrets not masked':
-        '⚠️ 重い申請：重いロールに指定・任意のコマンド・シークレットのマスクなし',
-    '⚠️ Heavy request: marked heavy, any command':
-        '⚠️ 重い申請：重いロールに指定・任意のコマンド',
-    '⚠️ Heavy request: marked heavy, secrets not masked':
-        '⚠️ 重い申請：重いロールに指定・シークレットのマスクなし',
-    '⚠️ Heavy request: marked heavy': '⚠️ 重い申請：重いロールに指定',
-    '⚠️ Heavy request: any command, secrets not masked':
-        '⚠️ 重い申請：任意のコマンド・シークレットのマスクなし',
-    '⚠️ Heavy request: any command': '⚠️ 重い申請：任意のコマンド',
-    '⚠️ Heavy request: secrets not masked':
-        '⚠️ 重い申請：シークレットのマスクなし',
+    '⚠️ Heavy request': '⚠️ 重い申請',
+    'Any command, secrets not masked': '任意のコマンド・シークレットのマスクなし',
+    'Any command': '任意のコマンド',
+    'Secrets not masked': 'シークレットのマスクなし',
     'Permanent ·': '無期限 ·',
     'Grant {0} to {1} for {2}?': '{1} に {0} を {2} の間付与しますか？',
     'Grant {0} to {1}?': '{1} に {0} を付与しますか？',
@@ -1906,6 +1898,8 @@ const ja: Record<string, string> = {
     'Do not mask secrets in output': '出力の秘密情報をマスクしない',
     'Save commands': 'コマンドを保存',
     'Heavy role': '重いロール',
+    'Always on with any command or unmasked secrets':
+        '任意のコマンドかマスクなしの間は常にオン',
 }
 
 export default ja

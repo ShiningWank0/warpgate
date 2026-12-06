@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.1-103-g482c10bb-modified"
+    "version": "v0.31.1-fork.1-105-ge0b4ec2d-modified"
   },
   "servers": [
     {
@@ -7641,6 +7641,16 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "The role allows any command or shows secrets unmasked: it stays\nheavy. Nothing was changed",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -11213,7 +11223,7 @@
         "properties": {
           "heavy": {
             "type": "boolean",
-            "description": "Requests for this role are marked heavy in chat posts"
+            "description": "Requests for this role are marked heavy. Always true while the role\nallows any command or shows secrets unmasked"
           }
         }
       },
@@ -13180,15 +13190,15 @@
           },
           "any_command": {
             "type": "boolean",
-            "description": "The role allows any command: a heavy request"
+            "description": "The role allows any command (this also makes it heavy)"
           },
           "secrets_unmasked": {
             "type": "boolean",
-            "description": "The role shows secrets unmasked: a heavy request"
+            "description": "The role shows secrets unmasked (this also makes it heavy)"
           },
           "heavy": {
             "type": "boolean",
-            "description": "The role is marked heavy by an administrator: a heavy request"
+            "description": "The role is heavy: marked by hand, or allowing any command or\nshowing secrets unmasked. A heavy request"
           },
           "grant_expires_at": {
             "type": "string",

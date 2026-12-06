@@ -696,11 +696,11 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
         ),
         (
             "marked heavy",
-            Box::pin(set_role(&db, id, |m| m.heavy = Set(true))),
+            Box::pin(set_role(&db, id, |m| m.marked_heavy = Set(true))),
         ),
         (
             "heavy mark taken off",
-            Box::pin(set_role(&db, id, |m| m.heavy = Set(false))),
+            Box::pin(set_role(&db, id, |m| m.marked_heavy = Set(false))),
         ),
         (
             "description",

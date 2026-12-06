@@ -61,6 +61,14 @@
                 id: params.id,
                 roleCommandsView: commands,
             })
+            // The heavy switch follows: any command and unmasked secrets
+            // make the role heavy. Only these fields, so unsaved edits stay
+            if (role) {
+                const saved = await api.getRole({ id: params.id })
+                role.anyCommand = saved.anyCommand
+                role.secretsUnmasked = saved.secretsUnmasked
+                role.heavy = saved.heavy
+            }
         } catch (err) {
             commandsError = await stringifyError(err)
         }
@@ -247,13 +255,20 @@
                 <Input
                     id="heavy"
                     type="switch"
-                    disabled={!$adminPermissions.accessRolesEdit}
+                    disabled={!$adminPermissions.accessRolesEdit ||
+                        role.anyCommand ||
+                        role.secretsUnmasked}
                     checked={role.heavy}
                     on:change={e =>
                         setHeavy((e.target as HTMLInputElement).checked)}
                 />
                 <div>Heavy role</div>
             </label>
+            {#if role.anyCommand || role.secretsUnmasked}
+                <small class="text-muted">
+                    Always on with any command or unmasked secrets
+                </small>
+            {/if}
             {#if heavyError}
                 <Alert color="danger">{heavyError}</Alert>
             {/if}

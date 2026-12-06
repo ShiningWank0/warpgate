@@ -2408,6 +2408,43 @@ def test_a_role_is_marked_heavy_and_the_change_audited(
     assert all(c["actor_user_id"] == str(actor.id) for c in changes)
 
 
+def test_any_command_or_unmasked_secrets_keep_a_role_heavy(
+    pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+):
+    """A role is heavy when marked by hand, allows any command or shows
+    secrets unmasked. The mark cannot be taken off while either is on;
+    with both off again, the role is back to its own mark."""
+    _, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    role_id = call("POST", "/admin/api/roles", {"name": f"weighty-{uuid4().hex}"})["id"]
+
+    def set_commands(any_command, secrets_unmasked):
+        call(
+            "PUT",
+            f"/admin/api/role/{role_id}/commands",
+            {"any_command": any_command, "secrets_unmasked": secrets_unmasked, "command_ids": []},
+        )
+
+    def heavy():
+        return call("GET", f"/admin/api/role/{role_id}")["heavy"]
+
+    for marked in (False, True):
+        assert call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": marked}) == {"heavy": marked}
+        for any_command, secrets_unmasked in ((False, False), (True, False), (False, True), (True, True)):
+            set_commands(any_command, secrets_unmasked)
+            assert heavy() is (marked or any_command or secrets_unmasked)
+            if any_command or secrets_unmasked:
+                with pytest.raises(requests.HTTPError) as e:
+                    call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": False})
+                assert e.value.response.status_code == 409
+                assert "stays heavy" in e.value.response.text
+                assert heavy() is True
+        set_commands(False, False)
+        assert heavy() is marked
+    # Both off: the mark can be taken off
+    assert call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": False}) == {"heavy": False}
+    assert heavy() is False
+
+
 def test_admin_changes_to_configuration_are_audited(
     pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
 ):

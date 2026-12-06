@@ -424,7 +424,6 @@ pub async fn compose(
     let mut blocks = vec![];
     // Heavy access is said first, before anything else in the message
     let marker = weight.marker(l);
-    let marker = marker.as_deref();
     if let Some(marker) = marker {
         blocks.push(json!({"type": "section", "text": plain(marker)}));
     }

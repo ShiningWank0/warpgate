@@ -106,7 +106,7 @@ impl ShownRole {
             reachable,
             any_command: role.any_command,
             secrets_unmasked: role.secrets_unmasked,
-            heavy: role.heavy,
+            heavy: role.heavy(),
             commands,
         }
     }
@@ -343,7 +343,7 @@ mod tests {
             provider: None,
             any_command,
             secrets_unmasked: false,
-            heavy: false,
+            marked_heavy: false,
         }
     }
 

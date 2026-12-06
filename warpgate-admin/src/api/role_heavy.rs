@@ -1,7 +1,9 @@
 //! Whether a role is marked heavy (fork addition). A request for a heavy
-//! role carries the heavy marker in its Slack and Discord posts. The mark
-//! grants nothing. Changing it needs the permission to edit roles and is
-//! audited; reading it is part of the role (`GET /role/{id}`).
+//! role carries the heavy marker in its Slack and Discord posts and in the
+//! admin request list. The mark grants nothing. A role that allows any
+//! command or shows secrets unmasked is always heavy, and the mark cannot be
+//! taken off it. Changing the mark needs the permission to edit roles and
+//! is audited; reading it is part of the role (`GET /role/{id}`).
 
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
@@ -15,7 +17,8 @@ use super::AdminContext;
 
 #[derive(Object)]
 struct RoleHeavy {
-    /// Requests for this role are marked heavy in chat posts
+    /// Requests for this role are marked heavy. Always true while the role
+    /// allows any command or shows secrets unmasked
     heavy: bool,
 }
 
@@ -25,6 +28,10 @@ enum HeavyResponse {
     Ok(Json<RoleHeavy>),
     #[oai(status = 404)]
     NotFound,
+    /// The role allows any command or shows secrets unmasked: it stays
+    /// heavy. Nothing was changed
+    #[oai(status = 409)]
+    Conflict(Json<String>),
 }
 
 pub struct Api;
@@ -48,20 +55,27 @@ impl Api {
         let Some(role) = Role::Entity::find_by_id(id.0).one(&txn).await? else {
             return Ok(HeavyResponse::NotFound);
         };
-        let before = role.heavy;
+        if !body.heavy && (role.any_command || role.secrets_unmasked) {
+            return Ok(HeavyResponse::Conflict(Json(
+                "The role allows any command or shows secrets unmasked, so it stays heavy".into(),
+            )));
+        }
+        let before = role.marked_heavy;
         let mut model: Role::ActiveModel = role.into();
-        model.heavy = Set(body.heavy);
+        model.marked_heavy = Set(body.heavy);
         let role = model.update(&txn).await?;
         txn.commit().await?;
-        if before != role.heavy {
+        if before != role.marked_heavy {
             AuditEvent::RoleHeavyChanged {
                 role_id: role.id,
                 role_name: role.name.clone(),
-                heavy: role.heavy,
+                heavy: role.marked_heavy,
                 actor_user_id: admin.auth.user_id(),
             }
             .emit();
         }
-        Ok(HeavyResponse::Ok(Json(RoleHeavy { heavy: role.heavy })))
+        Ok(HeavyResponse::Ok(Json(RoleHeavy {
+            heavy: role.heavy(),
+        })))
     }
 }

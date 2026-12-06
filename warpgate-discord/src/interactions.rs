@@ -43,7 +43,7 @@ pub enum Action {
 
 /// What an approve button's message showed: its weight, and the digest of
 /// what it showed of the role. A button posted before buttons carried them
-/// showed no marker and has no digest; such a button approves nothing.
+/// showed no weight and has no digest; such a button approves nothing.
 pub type Shown = (RequestWeight, Option<String>);
 
 /// `wg:approve:<uuid>:<shown>:<digest>` or `wg:deny:<uuid>`; anything else
