@@ -35,7 +35,7 @@ struct AgentModel {
     description: String,
     /// Source networks the agent may connect from (API and tickets); null = any.
     allowed_ip_ranges: Option<Vec<String>>,
-    /// Unexpired credentials.
+    /// Usable credentials: those without an expiry and those not yet expired.
     live_credentials: u32,
     last_used_at: Option<OffsetDateTime>,
 }
@@ -53,7 +53,8 @@ struct AgentCredentialModel {
     id: Uuid,
     label: String,
     created: OffsetDateTime,
-    expiry: OffsetDateTime,
+    /// Null: the credential does not expire; it is usable until revoked.
+    expiry: Option<OffsetDateTime>,
     expired: bool,
     created_by_user_id: Option<UserId>,
     allowed_source_ranges: Option<Vec<String>>,
@@ -64,8 +65,10 @@ struct AgentCredentialModel {
 #[derive(Object)]
 struct NewAgentCredentialRequest {
     label: String,
-    /// Mandatory, at most `agents.credential_max_lifetime` from now.
-    expiry: OffsetDateTime,
+    /// Optional: omit it for a credential that does not expire (usable until
+    /// revoked). Required, and at most `agents.credential_max_lifetime` from
+    /// now, when the operator set that maximum.
+    expiry: Option<OffsetDateTime>,
     /// Optional CIDR allow-list for this credential (for example the tailnet).
     allowed_source_ranges: Option<Vec<String>>,
 }
@@ -135,7 +138,7 @@ enum DeleteAgentCredentialResponse {
 fn credential_model(model: AgentCredential::Model) -> Result<AgentCredentialModel, WarpgateError> {
     Ok(AgentCredentialModel {
         allowed_source_ranges: credential_source_ranges(&model)?,
-        expired: model.expiry <= OffsetDateTime::now_utc(),
+        expired: !model.is_current(OffsetDateTime::now_utc()),
         id: model.id,
         label: model.label,
         created: model.created,
@@ -160,7 +163,7 @@ async fn agent_model(
         allowed_ip_ranges: config
             .allowed_ip_ranges
             .map(|ranges| ranges.iter().map(|range| range.to_string()).collect()),
-        live_credentials: u32::try_from(credentials.iter().filter(|c| c.expiry > now).count())
+        live_credentials: u32::try_from(credentials.iter().filter(|c| c.is_current(now)).count())
             .unwrap_or(u32::MAX),
         last_used_at: credentials.iter().filter_map(|c| c.last_used_at).max(),
     })
