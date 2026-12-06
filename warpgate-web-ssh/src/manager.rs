@@ -19,6 +19,7 @@ use warpgate_web_clients_common::{
     run_web_client_lifecycle,
 };
 
+use crate::access::TerminalAccess;
 use crate::protocol::ServerMessage;
 use crate::session::{PendingHostKey, WebSshSession};
 
@@ -79,6 +80,17 @@ impl WebSshClientManager {
             );
             return Err(WarpgateError::InvalidTarget);
         }
+        // A shell on a terminal needs "any command" from the user's roles
+        let access = TerminalAccess {
+            db: services.db.clone(),
+            user_id,
+            username: username.clone(),
+            target_id: authorization.target().id,
+            target_name: target_name.clone(),
+        };
+        if access.check(None).await.is_err() {
+            return Err(WarpgateError::InvalidTarget);
+        }
         let target_kind = TargetKind::from(&authorization.target().options);
         let client_masked = warpgate_core::secret_masking::output_masked(
             &services.db,
@@ -108,6 +120,7 @@ impl WebSshClientManager {
             user_id,
             target_name.clone(),
             target_kind,
+            access,
             server_handle,
             cancel,
             command_tx,
