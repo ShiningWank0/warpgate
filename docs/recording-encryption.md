@@ -147,4 +147,8 @@
 
 ## 確かめ方
 
-暗号化するかどうかの判定(`warpgate-common/src/recording_gate.rs`)は Kani で証明します。そのほかはテストで確かめます。詳しくは [security/README.md](../security/README.md) の「録画の暗号化」を参照してください。
+暗号化するかどうかの判定(`warpgate-common/src/recording_gate.rs`)は Kani で証明します。そのほかはテストで確かめます。
+
+CI は、Ubuntu のパッケージの `age` コマンドで、上の「有効にする前に」の手順と「録画を読む」のコマンドをそのまま見本に実行し、同じ結果になることを確かめています(`tests/recording-sample-age.sh`)。
+
+詳しくは [security/README.md](../security/README.md) の「録画の暗号化」を参照してください。
