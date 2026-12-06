@@ -250,7 +250,7 @@ discord:
 - 時刻
 - 本文(4000 文字まで)
 
-bot 自身の発言、他の bot や Webhook の発言、それ以外のチャンネルの発言は記録しません。報告への発言は、管理画面の報告の詳細画面に表示されます。申請への発言は、管理 API(`GET /discord/comments?kind=ticket_request&ref_id=<申請 ID>`)で読めます。
+bot 自身の発言、他の bot や Webhook の発言、それ以外のチャンネルの発言は記録しません。報告への発言は、管理画面の報告の詳細画面に表示されます。申請への発言は、管理 API(`GET /discord/comments?kind=ticket_request&ref_id=<申請 ID>`)で読めます。読むのに要る権限は、それぞれの元と同じです。申請への発言は `ticket_requests_manage`、報告への発言は `sessions_view` の権限が要ります。
 
 ## 8. プロキシ経由で動かす
 

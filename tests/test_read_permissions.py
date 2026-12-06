@@ -61,7 +61,9 @@ ADMIN_READS = {
     ("GET", "/agents/{id}/credentials"): ANY_ADMIN,
     ("GET", "/appearance-marks"): ANY_ADMIN,
     ("GET", "/commands"): ANY_ADMIN,
-    ("GET", "/discord/comments"): "sessions_view",
+    # Ticket request comments here; agent report comments need sessions_view
+    # (test_discord_comments_need_the_permission_of_their_item)
+    ("GET", "/discord/comments"): "ticket_requests_manage",
     ("GET", "/discord/settings"): "config_edit",
     ("GET", "/discord/user-links"): "admin_roles_manage",
     ("GET", "/gitops/export"): "config_edit",
@@ -293,6 +295,19 @@ class World:
         )
         assert r.status_code // 100 == 2, r.text
         self.ticket_request = r.json()["request"]
+        r = self.other_web.post(
+            f"{_api(wg)}/api/ticket-requests",
+            json={
+                "role_name": self.requestable["name"],
+                "duration_seconds": 600,
+                "description": "filed by the other user",
+            },
+        )
+        assert r.status_code // 100 == 2, r.text
+        self.other_ticket_request = r.json()["request"]
+        # Only the other user holds the role that reaches the target
+        _admin(wg, "POST", f"/targets/{self.target['id']}/roles/{self.role['id']}")
+        _admin(wg, "POST", f"/users/{self.other['id']}/roles/{self.role['id']}", json={})
         expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         r = self.other_web.post(
             f"{_api(wg)}/api/profile/api-tokens", json={"label": "read", "expiry": expiry}
@@ -315,6 +330,27 @@ class World:
         )
         assert r.status_code == 201, r.text
         self.report = r.json()
+
+        # Two agents, each with a ticket request of its own
+        self.agent_requests = []
+        second_agent = _admin(
+            wg, "POST", "/agents", json={"username": f"agent-read-{uuid4().hex[:8]}"}
+        )
+        self.second_agent_client = _token_session(
+            _admin(
+                wg,
+                "POST",
+                f"/agents/{second_agent['id']}/credentials",
+                json={"label": "read", "expiry": expiry},
+            )["secret"]
+        )
+        for client in (self.agent_client, self.second_agent_client):
+            r = client.post(
+                f"{_api(wg)}/api/agent/ticket-requests",
+                json={"role": self.requestable["name"], "duration_seconds": 600, "reason": "read"},
+            )
+            assert r.status_code // 100 == 2, r.text
+            self.agent_requests.append(r.json()["id"])
 
         # Administrators: one with every permission, and per permission one
         # with all others
@@ -482,6 +518,33 @@ class TestTicketRequestHistory:
             assert request_id not in listed.text
             assert viewer.get(f"{api}/ticket-requests/{request_id}").status_code == 404
 
+    def test_users_and_agents_see_only_their_own_requests(self, world):
+        api = f"{_api(world.wg)}/api"
+        users = {
+            world.requester_web: world.ticket_request["id"],
+            world.other_web: world.other_ticket_request["id"],
+        }
+        agents = dict(zip((world.agent_client, world.second_agent_client), world.agent_requests))
+        everyone = {**users, **agents}
+        for viewers, prefix in ((users, "/ticket-requests"), (agents, "/agent/ticket-requests")):
+            for viewer, own_id in viewers.items():
+                listed = viewer.get(f"{api}{prefix}")
+                assert listed.status_code == 200, listed.text
+                assert [r["id"] for r in listed.json()] == [own_id]
+                assert viewer.get(f"{api}{prefix}/{own_id}").status_code == 200
+                for other_id in set(everyone.values()) - {own_id}:
+                    r = viewer.get(f"{api}{prefix}/{other_id}")
+                    assert r.status_code == 404, (prefix, r.status_code)
+                    assert other_id not in r.text
+
+    def test_targets_follow_the_viewers_own_roles(self, world):
+        api = f"{_api(world.wg)}/api"
+        name = world.target["name"]
+        assert name in world.other_web.get(f"{api}/targets").text
+        assert name not in world.requester_web.get(f"{api}/targets").text
+        for agent in (world.agent_client, world.second_agent_client):
+            assert name not in agent.get(f"{api}/agent/targets").text
+
     def test_the_admin_history_needs_manage_ticket_requests(self, world):
         url = f"{_api(world.wg)}/admin/api/ticket-requests"
         request_id = world.ticket_request["id"]
@@ -490,6 +553,23 @@ class TestTicketRequestHistory:
         ) == {}
         assert world.lacking["ticket_requests_manage"].get(url).status_code == 403
         assert request_id in world.full_admin.get(url).text
+
+    @pytest.mark.parametrize(
+        "kind,permission",
+        [("ticket_request", "ticket_requests_manage"), ("agent_report", "sessions_view")],
+    )
+    def test_discord_comments_need_the_permission_of_their_item(self, world, kind, permission):
+        ref_id = world.ticket_request["id"] if kind == "ticket_request" else world.report["id"]
+        url = f"{_api(world.wg)}/admin/api/discord/comments"
+
+        def call(session):
+            return session.get(url, params={"kind": kind, "ref_id": ref_id}).status_code
+
+        assert call(world.full_admin) == 200
+        assert world.refused_everyone_without_admin_roles(call) == {}
+        assert call(world.lacking[permission]) == 403
+        other = "sessions_view" if permission == "ticket_requests_manage" else "ticket_requests_manage"
+        assert call(world.lacking[other]) == 200
 
     def test_the_audit_log_needs_an_admin_role(self, world):
         url = f"{_api(world.wg)}/admin/api/logs"
