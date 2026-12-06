@@ -12,13 +12,13 @@ use sea_orm::{
 };
 use serde_json::Value;
 use time::OffsetDateTime;
-use tracing::error;
+use tracing::{error, warn};
 use warpgate_common::{UserSessionId, WarpgateError};
 use warpgate_db_entities::{HttpSession, UserSession, begin_write};
 
 use crate::SsoLoginState;
 use crate::common::SessionExt;
-use crate::session::SESSION_ID_SESSION_KEY;
+use crate::session::{SESSION_ID_SESSION_KEY, SessionStore};
 
 /// The database-backed [`SessionStorage`] behind poem's session middleware:
 /// browser sessions live in `http_sessions`, shared by every node, and a
@@ -272,6 +272,50 @@ impl SharedSessionStorage {
         session.renew();
         Ok(())
     }
+}
+
+/// How often [`spawn_session_cleanup`] runs.
+pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Every `interval`, expires idle entries of `session_store`, keeps the stored
+/// rows of the sessions it is serving from ageing out, and removes expired
+/// stored rows.
+///
+/// Each listener (re)bind creates a new store and calls this. The loop holds
+/// the store only weakly and ends once nothing else uses it, i.e. once the
+/// server that owned it and every connection it accepted are gone. Until
+/// then it keeps serving that store, so a connection opened before a rebind
+/// (a web terminal, say) still has its stored session refreshed.
+pub fn spawn_session_cleanup(
+    session_store: &Arc<tokio::sync::Mutex<SessionStore>>,
+    session_storage: SharedSessionStorage,
+    session_max_age: Duration,
+    cookie_max_age: Duration,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    let session_store = Arc::downgrade(session_store);
+    tokio::spawn(async move {
+        loop {
+            let Some(session_store) = session_store.upgrade() else {
+                return;
+            };
+            let live = {
+                let mut store = session_store.lock().await;
+                store.vacuum(session_max_age);
+                store.live_session_ids()
+            };
+            drop(session_store);
+            // Before the sweep below, so a session whose only traffic is a
+            // long-lived connection doesn't age out of its stored row.
+            if let Err(error) = session_storage.touch(&live).await {
+                warn!(%error, "Failed to refresh active HTTP sessions");
+            }
+            if let Err(error) = session_storage.gc(cookie_max_age).await {
+                warn!(%error, "Failed to expire stored HTTP sessions");
+            }
+            tokio::time::sleep(interval).await;
+        }
+    })
 }
 
 impl SessionStorage for SharedSessionStorage {
@@ -686,5 +730,54 @@ mod tests {
         assert!(s.load_session("stale").await.unwrap().is_none());
         // Recently written → kept.
         assert!(s.load_session("fresh").await.unwrap().is_some());
+    }
+
+    /// Each listener (re)bind makes a new session store and starts a cleanup
+    /// loop for it; the old server, and with it the old store, goes away.
+    /// Rebinding over and over must not leave a growing number of loops: once
+    /// nothing uses an old store any more, its loop ends. A store something
+    /// still uses (e.g. a connection opened before the rebind) keeps its loop.
+    #[tokio::test]
+    async fn rebinding_does_not_pile_up_cleanup_loops() {
+        const INTERVAL: Duration = Duration::from_millis(10);
+        const MAX_AGE: Duration = Duration::from_secs(3600);
+
+        let storage = storage().await;
+        let mut loops = Vec::new();
+        let bind = |loops: &mut Vec<tokio::task::JoinHandle<()>>| {
+            let store = SessionStore::new();
+            loops.push(spawn_session_cleanup(
+                &store,
+                storage.clone(),
+                MAX_AGE,
+                MAX_AGE,
+                INTERVAL,
+            ));
+            store
+        };
+        async fn running(loops: &[tokio::task::JoinHandle<()>]) -> usize {
+            // A few intervals, so a loop whose store is gone has noticed.
+            tokio::time::sleep(INTERVAL * 20).await;
+            loops.iter().filter(|handle| !handle.is_finished()).count()
+        }
+
+        let mut store = bind(&mut loops);
+        for rebind in 1..=5 {
+            store = bind(&mut loops);
+            assert_eq!(running(&loops).await, 1, "after rebind {rebind}");
+        }
+
+        let still_used = store.clone();
+        store = bind(&mut loops);
+        assert_eq!(
+            running(&loops).await,
+            2,
+            "a store still in use lost its loop"
+        );
+        drop(still_used);
+        assert_eq!(running(&loops).await, 1);
+
+        drop(store);
+        assert_eq!(running(&loops).await, 0);
     }
 }
