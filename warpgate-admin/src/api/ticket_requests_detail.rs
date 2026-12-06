@@ -68,15 +68,19 @@ impl Api {
         admin.require(AdminPermission::TicketRequestsManage)?;
 
         let uid = admin_user_id(&admin);
+        // The admin view does not show the heavy mark, and it grants
+        // nothing: it is not compared here
         let shown = RequestWeight {
             any_command: any_command.0,
             secrets_unmasked: secrets_unmasked.0,
+            heavy: false,
         };
         let approved = match approve_ticket_request(
             &admin.services().db,
             id.0,
             uid,
             shown,
+            None,
             TicketRequestDeniedVia::Admin,
         )
         .await

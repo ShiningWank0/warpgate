@@ -18,10 +18,13 @@ use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
+use warpgate_core::secret_masking::mask_str;
+use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole, split_targets};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Ticket, TicketRequest, User,
+    AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Role, Ticket, TicketRequest,
+    User,
 };
 
 use crate::interactions::{approve_custom_id, chat_request};
@@ -34,6 +37,14 @@ pub const KIND_DECISION: &str = "ticket_decision";
 pub const KIND_EXPIRED: &str = "ticket_expired";
 pub const KIND_ALERT: &str = "alert";
 pub const KIND_REPORT: &str = "agent_report";
+/// The reply with a role's targets and commands under a request's message.
+/// Queued once the message is posted; each part posted is kept as a post of
+/// kind `ticket_request_reply.<part>`.
+pub const KIND_REPLY: &str = "ticket_request_reply";
+
+fn reply_kind(part: usize) -> String {
+    format!("{KIND_REPLY}.{part}")
+}
 
 /// Rows committed late (a transaction that started before the last scan) are
 /// still seen: each scan looks this far behind its position. The outbox's
@@ -358,13 +369,254 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
         .map(|base| format!("<{base}#{fragment}>"))
 }
 
+/// Untrusted text as a message shows it: secrets masked, one line, bounded
+pub(crate) fn shown_text(text: &str, max_chars: usize) -> String {
+    inline(&mask_str(text), max_chars)
+}
+
+/// Target names as a message shows them: the first few, then how many more
+fn target_names(l: ChatLanguage, names: &[String]) -> String {
+    let mut shown: Vec<String> = names
+        .iter()
+        .take(POST_TARGETS)
+        .map(|n| shown_text(n, 60))
+        .collect();
+    let more = names.len().saturating_sub(POST_TARGETS);
+    if more > 0 {
+        shown.push(fill(Msg::MoreTargets.text(l), &[("n", &more.to_string())]));
+    }
+    shown.join(", ")
+}
+
+/// What a request's message shows of the requested role, below the
+/// request's own lines: its targets (new for the requester or already
+/// reachable), what may run, and its description. The digest goes into the
+/// approve button.
+pub(crate) struct RoleDetail {
+    pub lines: Vec<String>,
+    pub shown: ShownRole,
+}
+
+pub(crate) async fn role_detail(
+    bot: &Bot,
+    l: ChatLanguage,
+    request: &TicketRequest::Model,
+    role: &Role::Model,
+) -> Result<RoleDetail, sea_orm::DbErr> {
+    let shown = shown_role::load(&bot.db, role).await?;
+    let targets = shown_role::role_targets(&bot.db, role).await?;
+    let reachable =
+        shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
+    let (new, reached) = split_targets(&targets, &reachable);
+    let mut lines = vec![];
+    if targets.is_empty() {
+        lines.push(Msg::NoTargetsLine.text(l).into());
+    }
+    if !new.is_empty() {
+        lines.push(fill(
+            Msg::NewTargetsLine.text(l),
+            &[("targets", &target_names(l, &new))],
+        ));
+    }
+    if !reached.is_empty() {
+        lines.push(fill(
+            Msg::ReachableTargetsLine.text(l),
+            &[("targets", &target_names(l, &reached))],
+        ));
+    }
+    let what = if shown.any_command {
+        Msg::AnyCommand.text(l).to_string()
+    } else if shown.commands.is_empty() {
+        Msg::NoCommands.text(l).to_string()
+    } else {
+        fill(
+            Msg::RegisteredCommands.text(l),
+            &[("n", &shown.commands.len().to_string())],
+        )
+    };
+    let secrets = if shown.secrets_unmasked {
+        Msg::NotMasked
+    } else {
+        Msg::Masked
+    };
+    lines.push(fill(
+        Msg::RunsLine.text(l),
+        &[("what", &what), ("secrets", secrets.text(l))],
+    ));
+    if !role.description.trim().is_empty() {
+        lines.push(fill(
+            Msg::RoleDescriptionLine.text(l),
+            &[("text", &shown_text(&role.description, 200))],
+        ));
+    }
+    Ok(RoleDetail { lines, shown })
+}
+
+/// The blocks of the reply under a request's post: every target of the
+/// role, then the full command lines (or that any command may run). Every
+/// text is masked and made one line; a block may hold several lines.
+pub(crate) fn reply_blocks(l: ChatLanguage, shown: &ShownRole) -> Vec<String> {
+    let mut blocks = vec![fill(
+        Msg::ReplyTargetsTitle.text(l),
+        &[("n", &shown.targets.len().to_string())],
+    )];
+    blocks.extend(
+        shown
+            .targets
+            .iter()
+            .map(|t| format!("• {}", shown_text(t, 200))),
+    );
+    if shown.any_command {
+        blocks.push(Msg::ReplyAnyCommand.text(l).into());
+        return blocks;
+    }
+    let items = shown_role::reply_items(shown);
+    if items.is_empty() {
+        blocks.push(Msg::ReplyNoCommands.text(l).into());
+        return blocks;
+    }
+    blocks.push(Msg::ReplyCommandsTitle.text(l).into());
+    for item in items {
+        blocks.push(match item {
+            ReplyItem::Command { name, line, params } => {
+                let mut block = format!("• {}: {}", shown_text(&name, 100), shown_text(&line, 1000));
+                for param in params {
+                    block.push_str("\n    ");
+                    block.push_str(&shown_text(&param, 300));
+                }
+                block
+            }
+            ReplyItem::Broken { name } => format!(
+                "• {}",
+                fill(Msg::ReplyBroken.text(l), &[("name", &shown_text(&name, 100))])
+            ),
+        });
+    }
+    blocks
+}
+
+/// Room kept in each reply for its title line
+const REPLY_TITLE_CHARS: usize = 300;
+
+/// Characters in a message: Discord allows 2000
+/// (<https://docs.discord.com/developers/resources/message>)
+pub(crate) const REPLY_TEXT_CHARS: usize = 2000;
+
+/// The replies under a request's message, in order: their texts
+pub(crate) fn reply_texts(l: ChatLanguage, request_id: Uuid, shown: &ShownRole) -> Vec<String> {
+    let parts = shown_role::pack(&reply_blocks(l, shown), REPLY_TEXT_CHARS - REPLY_TITLE_CHARS);
+    let count = parts.len().to_string();
+    let id = request_id.to_string();
+    let role = shown_text(&shown.name, 100);
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let n = (i + 1).to_string();
+            let vars = [("id", id.as_str()), ("part", &n), ("parts", &count), ("role", &role)];
+            format!("{}\n{part}", fill(Msg::ReplyTitle.text(l), &vars))
+        })
+        .collect()
+}
+
+/// The body of one reply under the message `post_id`: a reply in the
+/// channel, never in a thread (`message_reference`,
+/// <https://docs.discord.com/developers/resources/message>). Nothing pings,
+/// not even the author of the message replied to.
+pub(crate) fn reply_body(post_id: &str, text: &str) -> Value {
+    json!({
+        "content": text,
+        "allowed_mentions": {"parse": [], "replied_user": false},
+        // SUPPRESS_EMBEDS: no link previews
+        "flags": 4,
+        "message_reference": {"message_id": post_id},
+    })
+}
+
+/// Makes the replies under a request's message show the role as it is now:
+/// parts already posted are edited, missing ones posted, surplus ones
+/// deleted. Every part posted is kept at once, so a retry after a failure
+/// continues where it stopped. Nothing to do for a request without a role.
+pub(crate) async fn sync_replies(
+    bot: &Bot,
+    s: &Settings,
+    post: &DiscordPost::Model,
+) -> Result<(), DeliverError> {
+    let Ok(request_id) = Uuid::parse_str(&post.ref_id) else {
+        return Ok(());
+    };
+    let Some(request) = TicketRequest::Entity::find_by_id(request_id)
+        .one(&bot.db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let texts = match request_subject(&bot.db, &request).await? {
+        RequestSubject::Role(role) => {
+            let shown = shown_role::load(&bot.db, &role).await?;
+            reply_texts(s.language, request_id, &shown)
+        }
+        _ => vec![],
+    };
+    let mut existing: Vec<(usize, DiscordPost::Model)> = DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::RefId.eq(post.ref_id.clone()))
+        .filter(DiscordPost::Column::Kind.starts_with(format!("{KIND_REPLY}.")))
+        .all(&bot.db)
+        .await?
+        .into_iter()
+        .filter_map(|p| {
+            let part = p.kind.strip_prefix(&format!("{KIND_REPLY}."))?.parse().ok()?;
+            Some((part, p))
+        })
+        .collect();
+    existing.sort_by_key(|(part, _)| *part);
+    for (i, text) in texts.iter().enumerate() {
+        let part = i + 1;
+        let body = reply_body(&post.message_id, text);
+        if let Some((_, p)) = existing.iter().find(|(n, _)| *n == part) {
+            bot.http
+                .edit_message(
+                    &p.channel_id,
+                    &p.message_id,
+                    &json!({"content": text, "allowed_mentions": {"parse": []}, "flags": 4}),
+                )
+                .await?;
+            continue;
+        }
+        let message_id = bot.http.create_message(&post.channel_id, &body).await?;
+        DiscordPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(reply_kind(part)),
+            ref_id: Set(post.ref_id.clone()),
+            channel_id: Set(post.channel_id.clone()),
+            message_id: Set(message_id),
+            thread_id: Set(None),
+            created: Set(OffsetDateTime::now_utc()),
+        }
+        .insert(&bot.db)
+        .await?;
+    }
+    for (part, p) in existing {
+        if part > texts.len() {
+            bot.http.delete_message(&p.channel_id, &p.message_id).await?;
+            DiscordPost::Entity::delete_by_id(p.id).exec(&bot.db).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The digest an approve button carries when there is no role to show (a
+/// request for a target, or a role that is gone): it matches no role, and
+/// such a request cannot be approved anyway
+const NO_ROLE_DIGEST: &str = "00000000000000000000000000000000";
+
 /// The requester, whether it is an agent, the subject line and the name of
-/// what is asked for, and whether the request is heavy
+/// what is asked for, how heavy the request is, and the requested role
 async fn names(
     bot: &Bot,
     l: ChatLanguage,
     request: &TicketRequest::Model,
-) -> Result<(String, bool, String, String, RequestWeight), sea_orm::DbErr> {
+) -> Result<(String, bool, String, String, RequestWeight, Option<Role::Model>), sea_orm::DbErr> {
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;
@@ -372,11 +624,11 @@ async fn names(
     let weight = request_weight(&subject);
     let (line, name) = match &subject {
         RequestSubject::Role(role) => {
-            let name = inline(&role.name, 100);
+            let name = shown_text(&role.name, 100);
             (fill(Msg::RoleLine.text(l), &[("role", &name)]), name)
         }
         RequestSubject::Target(target) => {
-            let name = inline(target, 100);
+            let name = shown_text(target, 100);
             (fill(Msg::TargetLine.text(l), &[("target", &name)]), name)
         }
         RequestSubject::Gone if request.role_id.is_some() => {
@@ -391,12 +643,16 @@ async fn names(
     Ok((
         user.as_ref().map_or_else(
             || Msg::DeletedUser.text(l).into(),
-            |u| inline(&u.username, 100),
+            |u| shown_text(&u.username, 100),
         ),
         user.is_some_and(|u| u.is_agent),
         line,
         name,
         weight,
+        match subject {
+            RequestSubject::Role(role) => Some(role),
+            _ => None,
+        },
     ))
 }
 
@@ -449,6 +705,9 @@ pub(crate) async fn refresh_request(bot: &Bot, s: &Settings, request_id: Uuid) {
         {
             warn!("Could not update a Discord message to show a change");
         }
+        if let Err(e) = sync_replies(bot, s, &p).await {
+            warn!(error = %e, "Could not update the reply under a Discord message");
+        }
     }
 }
 
@@ -473,7 +732,15 @@ pub(crate) async fn compose(
             let Some(request) = TicketRequest::Entity::find_by_id(id).one(&bot.db).await? else {
                 return Ok(None);
             };
-            let (user, is_agent, subject_line, target, weight) = names(bot, l, &request).await?;
+            let (user, is_agent, subject_line, target, weight, role) =
+                names(bot, l, &request).await?;
+            let detail = match &role {
+                Some(role) => Some(role_detail(bot, l, &request, role).await?),
+                None => None,
+            };
+            let digest = detail
+                .as_ref()
+                .map_or_else(|| NO_ROLE_DIGEST.to_string(), |d| d.shown.digest());
             let who = if is_agent {
                 fill(Msg::Agent.text(l), &[("user", &user)])
             } else {
@@ -495,15 +762,18 @@ pub(crate) async fn compose(
                     lines.push(fill(Msg::DurationLine.text(l), &[("duration", &duration)]));
                     lines.push(fill(
                         Msg::ReasonLine.text(l),
-                        &[("reason", &inline(&request.description, 300))],
+                        &[("reason", &shown_text(&request.description, 300))],
                     ));
+                    if let Some(detail) = &detail {
+                        lines.extend(detail.lines.iter().cloned());
+                    }
                     lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
                     match check_chat_request(chat_request(Some(s), &request)) {
                         Ok(()) => {
                             components = Some(json!([{
                                 "type": 1,
                                 "components": [
-                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": approve_custom_id(request.id, weight)},
+                                    {"type": 2, "style": 3, "label": Msg::ApproveButton.text(l), "custom_id": approve_custom_id(request.id, weight, &digest)},
                                     {"type": 2, "style": 4, "label": Msg::DenyButton.text(l), "custom_id": format!("wg:deny:{}", request.id)},
                                 ]
                             }]));
@@ -534,7 +804,7 @@ pub(crate) async fn compose(
                             .await?
                             .map_or_else(
                                 || Msg::DeletedDecider.text(l).into(),
-                                |u| inline(&u.username, 100),
+                                |u| shown_text(&u.username, 100),
                             ),
                         None => Msg::AutomaticApproval.text(l).into(),
                     };
@@ -546,8 +816,11 @@ pub(crate) async fn compose(
                     if let Some(reason) = &request.deny_reason {
                         lines.push(fill(
                             Msg::ReasonLine.text(l),
-                            &[("reason", &inline(reason, 300))],
+                            &[("reason", &shown_text(reason, 300))],
                         ));
+                    }
+                    if let Some(detail) = &detail {
+                        lines.extend(detail.lines.iter().cloned());
                     }
                     lines.push(fill(Msg::RequestLine.text(l), &[("id", &id)]));
                 }
@@ -709,7 +982,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum DeliverError {
+pub(crate) enum DeliverError {
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
     #[error(transparent)]
@@ -721,6 +994,18 @@ async fn deliver(
     settings: &Settings,
     item: &DiscordOutbox::Model,
 ) -> Result<(), DeliverError> {
+    if item.kind == KIND_REPLY {
+        // Under each message posted for the request; none yet: nothing to do
+        let posts = DiscordPost::Entity::find()
+            .filter(DiscordPost::Column::Kind.eq(KIND_REQUEST))
+            .filter(DiscordPost::Column::RefId.eq(item.ref_id.clone()))
+            .all(&bot.db)
+            .await?;
+        for post in posts {
+            sync_replies(bot, settings, &post).await?;
+        }
+        return Ok(());
+    }
     let Some(post) = compose(bot, settings, &item.kind, &item.ref_id).await? else {
         debug!(kind = %item.kind, "Nothing to post");
         return Ok(());
@@ -754,6 +1039,15 @@ async fn deliver(
     }
     .insert(&bot.db)
     .await?;
+
+    // The role's targets and commands follow in a reply. Queued, so that it
+    // is retried on its own and never holds up the message or its buttons
+    if item.kind == KIND_REQUEST
+        && let Err(e) = enqueue(&bot.db, KIND_REPLY, &item.ref_id).await
+    {
+        // The message is posted: failing here would post it again
+        warn!(error = %e, "Could not queue the reply under a Discord request message");
+    }
 
     // A decision takes the buttons off the request's message
     if item.kind == KIND_DECISION {

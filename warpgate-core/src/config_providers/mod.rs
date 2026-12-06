@@ -825,6 +825,7 @@ mod tests {
             provider: Set(None),
             any_command: Set(true),
             secrets_unmasked: Set(false),
+            heavy: Set(false),
         })
         .exec(&db)
         .await

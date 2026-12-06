@@ -22,6 +22,9 @@ pub struct Model {
     pub any_command: bool,
     /// Secrets in the output of the role's sessions are not masked
     pub secrets_unmasked: bool,
+    /// Marked heavy by an administrator: a request for this role carries the
+    /// heavy marker in its chat posts
+    pub heavy: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

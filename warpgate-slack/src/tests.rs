@@ -459,6 +459,7 @@ async fn heavy_target(
         provider: Set(None),
         any_command: Set(any_command),
         secrets_unmasked: Set(secrets_unmasked),
+        heavy: Set(false),
     }
     .insert(db)
     .await
@@ -637,6 +638,29 @@ async fn answers(api: &FakeApi, user: &str) -> Vec<String> {
         .collect()
 }
 
+/// The value of the approve button the bot posted or updated last for the
+/// request, if any
+async fn posted_approve_value(api: &FakeApi, request_id: Uuid) -> Option<String> {
+    let prefix = format!("wg:approve:{request_id}:");
+    let mut bodies: Vec<Value> = api
+        .calls("chat.postMessage")
+        .await
+        .into_iter()
+        .map(|c| c.body)
+        .collect();
+    bodies.extend(api.calls("chat.update").await.into_iter().map(|c| c.body));
+    bodies.iter().rev().find_map(|body| {
+        body["blocks"].as_array()?.iter().find_map(|block| {
+            block["elements"].as_array()?.iter().find_map(|e| {
+                e["value"]
+                    .as_str()
+                    .filter(|v| v.starts_with(&prefix))
+                    .map(String::from)
+            })
+        })
+    })
+}
+
 /// Sends a press and waits for the presser's next private answer.
 async fn press_and_answer(api: &FakeApi, conn: &Conn, p: &PressArgs<'_>) -> String {
     press_value_and_answer(api, conn, p, None).await
@@ -651,6 +675,12 @@ async fn press_value_and_answer(
 ) -> String {
     let before = answers(api, p.user).await.len();
     let mut envelope = press(p);
+    // An approve press is on the button the bot posted last for the request
+    let value = match value {
+        Some(value) => Some(value.to_string()),
+        None if p.action == APPROVE_ACTION => posted_approve_value(api, p.request_id).await,
+        None => None,
+    };
     if let Some(value) = value {
         envelope["payload"]["actions"][0]["value"] = json!(value);
     }
@@ -873,13 +903,13 @@ async fn requests_and_buttons_through_the_proxy() {
 
     // Two presses at once decide the request once
     let before = answers(&fake, APPROVER).await.len();
-    conn.send
-        .send(press(&PressArgs {
-            envelope: "e-8",
-            ..ok
-        }))
-        .await
-        .unwrap();
+    let mut approve = press(&PressArgs {
+        envelope: "e-8",
+        ..ok
+    });
+    approve["payload"]["actions"][0]["value"] =
+        json!(posted_approve_value(&fake, eligible).await.unwrap());
+    conn.send.send(approve).await.unwrap();
     conn.send
         .send(press(&PressArgs {
             envelope: "e-9",
@@ -927,6 +957,7 @@ async fn requests_and_buttons_through_the_proxy() {
         own,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
+        None,
         warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
     )
     .await
@@ -1144,12 +1175,27 @@ async fn japanese_posts_updates_and_refusals() {
     assert_eq!(fields[2], "期間：10 分");
     assert!(fields[3].starts_with("理由：check disk"), "{fields:?}");
     assert_eq!(fields[4], format!("申請 ID：{eligible}"));
-    let buttons = &post["blocks"][2]["elements"];
+    let detail: Vec<_> = post["blocks"][2]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        detail,
+        ["ターゲット：なし", "実行できるもの：コマンドなし／シークレット：マスクあり"]
+    );
+    let buttons = &post["blocks"][3]["elements"];
     assert_eq!(buttons[0]["text"]["text"], "承認");
     assert_eq!(buttons[1]["text"]["text"], "却下");
     // IDs and values stay as they are
     assert_eq!(buttons[0]["action_id"], APPROVE_ACTION);
-    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}:0"));
+    assert!(
+        buttons[0]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{eligible}:0:"))
+    );
     let all = post.to_string();
     assert!(all.contains("|Warpgate で開く>"), "{all}");
     for english in ["Requester", "Role:", "Approve\"", "Open in Warpgate"] {
@@ -1978,11 +2024,11 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     let id = request(&db, agent, role).await;
     notify::run_once(&bot).await.unwrap();
     let posted = fake.calls("chat.postMessage").await;
-    let old_value = posted[0].body["blocks"][2]["elements"][0]["value"]
+    let old_value = posted[0].body["blocks"][3]["elements"][0]["value"]
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(old_value, format!("wg:approve:{id}:0"));
+    assert!(old_value.starts_with(&format!("wg:approve:{id}:0:")));
 
     let _socket = crate::start_socket(bot.clone(), net.clone());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
@@ -2040,11 +2086,11 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         update["blocks"][0]["text"]["text"],
         "⚠️ Heavy request: any command"
     );
-    let new_value = update["blocks"][3]["elements"][0]["value"]
+    let new_value = update["blocks"][4]["elements"][0]["value"]
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(new_value, format!("wg:approve:{id}:1"));
+    assert!(new_value.starts_with(&format!("wg:approve:{id}:1:")));
 
     let answer = press_value_and_answer(
         &fake,

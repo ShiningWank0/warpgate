@@ -322,6 +322,7 @@ mod tests {
             provider: Set(None),
             any_command: Set(true),
             secrets_unmasked: Set(unmasked),
+            heavy: Set(false),
         }
         .insert(db)
         .await

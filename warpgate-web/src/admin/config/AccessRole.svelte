@@ -98,6 +98,22 @@
             )
     }
 
+    let heavyError: string | null = $state(null)
+
+    async function setHeavy(heavy: boolean) {
+        if (!role) return
+        heavyError = null
+        try {
+            const saved = await api.updateRoleHeavy({
+                id: params.id,
+                roleHeavy: { heavy },
+            })
+            role.heavy = saved.heavy
+        } catch (err) {
+            heavyError = await stringifyError(err)
+        }
+    }
+
     async function update() {
         if (!role) return
         try {
@@ -224,6 +240,22 @@
                 >
                     Save commands
                 </AsyncButton>
+            {/if}
+
+            <h4 class="mt-4">Requests</h4>
+            <label class="d-flex align-items-center" for="heavy">
+                <Input
+                    id="heavy"
+                    type="switch"
+                    disabled={!$adminPermissions.accessRolesEdit}
+                    checked={role.heavy}
+                    on:change={e =>
+                        setHeavy((e.target as HTMLInputElement).checked)}
+                />
+                <div>Heavy role</div>
+            </label>
+            {#if heavyError}
+                <Alert color="danger">{heavyError}</Alert>
             {/if}
 
             <h4 class="mt-4">Appearance</h4>
