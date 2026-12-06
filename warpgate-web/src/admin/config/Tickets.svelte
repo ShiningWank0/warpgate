@@ -82,8 +82,8 @@
     </div>
 
     <OnboardingHint>
-        Tickets issued by earlier versions. New tickets cannot be created:
-        grant a role until a set time instead. <br>
+        Tickets issued by earlier versions. New tickets cannot be created: grant
+        a role until a set time instead. <br>
         If enabled in <em>Config</em>, users can also request tickets
         themselves.
     </OnboardingHint>
