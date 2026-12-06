@@ -519,11 +519,19 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
 
 /// What a chat post would show of the role now, as its digest
 async fn shown_digest(db: &DatabaseConnection, role: RoleId) -> String {
-    let role = Role::Entity::find_by_id(role).one(db).await.unwrap().unwrap();
+    let role = Role::Entity::find_by_id(role)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
     crate::shown_role::load(db, &role).await.unwrap().digest()
 }
 
-async fn set_role(db: &DatabaseConnection, role: RoleId, change: impl FnOnce(&mut Role::ActiveModel)) {
+async fn set_role(
+    db: &DatabaseConnection,
+    role: RoleId,
+    change: impl FnOnce(&mut Role::ActiveModel),
+) {
     let mut model = Role::Entity::find_by_id(role)
         .one(db)
         .await
@@ -542,7 +550,7 @@ async fn add_command(db: &DatabaseConnection, role: RoleId, name: &str, args: &s
         description: Set(String::new()),
         program: Set("/usr/bin/systemctl".into()),
         args: Set(args.into()),
-        params: Set("unit unit".into()),
+        params: Set("unit = unit".into()),
     }
     .insert(db)
     .await
@@ -556,6 +564,9 @@ async fn add_command(db: &DatabaseConnection, role: RoleId, name: &str, args: &s
     .unwrap();
     id
 }
+
+/// One change to a role, run when awaited
+type Change<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
 
 /// An approver decides only on what the post in front of them showed of
 /// the role: when anything shown has changed since (a target added, renamed
@@ -590,62 +601,113 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
     };
 
     let id = ops.id;
-    let mut changes: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>)> = vec![
-        ("target added", Box::pin(async {
-            let t = targets::create(&db, Actor::Admin, &target("db", json!({"ssh": {"host": "test.invalid"}})))
+    let mut changes: Vec<(&str, Change<'_>)> = vec![
+        (
+            "target added",
+            Box::pin(async {
+                let t = targets::create(
+                    &db,
+                    Actor::Admin,
+                    &target("db", json!({"ssh": {"host": "test.invalid"}})),
+                )
                 .await
                 .unwrap()
                 .skip_audit();
-            TargetRoleAssignment::ActiveModel { target_id: Set(t.id), role_id: Set(id) }
+                TargetRoleAssignment::ActiveModel {
+                    target_id: Set(t.id),
+                    role_id: Set(id),
+                }
                 .insert(&db)
                 .await
                 .unwrap();
-        })),
-        ("target renamed", Box::pin(async {
-            let mut t = Target::Entity::find_by_id(TargetId(first_target))
-                .one(&db)
-                .await
-                .unwrap()
-                .unwrap()
-                .into_active_model();
-            t.name = Set("ops-renamed".into());
-            t.update(&db).await.unwrap();
-        })),
-        ("target removed", Box::pin(async {
-            TargetRoleAssignment::Entity::delete_many()
-                .filter(TargetRoleAssignment::Column::TargetId.eq(TargetId(first_target)))
-                .exec(&db)
-                .await
-                .unwrap();
-        })),
-        ("command added", Box::pin(async {
-            add_command(&db, id, "stop", "stop {unit}").await;
-        })),
-        ("command line changed", Box::pin(async {
-            let mut c = RegisteredCommand::Entity::find_by_id(restart)
-                .one(&db)
-                .await
-                .unwrap()
-                .unwrap()
-                .into_active_model();
-            c.args = Set("restart --force {unit}".into());
-            c.update(&db).await.unwrap();
-        })),
-        ("command removed", Box::pin(async {
-            RoleCommand::Entity::delete_many()
-                .filter(RoleCommand::Column::CommandId.eq(restart))
-                .exec(&db)
-                .await
-                .unwrap();
-        })),
-        ("any command on", Box::pin(set_role(&db, id, |m| m.any_command = Set(true)))),
-        ("any command off", Box::pin(set_role(&db, id, |m| m.any_command = Set(false)))),
-        ("secrets unmasked", Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(true)))),
-        ("secrets masked", Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(false)))),
-        ("marked heavy", Box::pin(set_role(&db, id, |m| m.heavy = Set(true)))),
-        ("heavy mark taken off", Box::pin(set_role(&db, id, |m| m.heavy = Set(false)))),
-        ("description", Box::pin(set_role(&db, id, |m| m.description = Set("now for prod".into())))),
-        ("name", Box::pin(set_role(&db, id, |m| m.name = Set("ops2".into())))),
+            }),
+        ),
+        (
+            "target renamed",
+            Box::pin(async {
+                let mut t = Target::Entity::find_by_id(TargetId(first_target))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_active_model();
+                t.name = Set("ops-renamed".into());
+                t.update(&db).await.unwrap();
+            }),
+        ),
+        (
+            "target removed",
+            Box::pin(async {
+                TargetRoleAssignment::Entity::delete_many()
+                    .filter(TargetRoleAssignment::Column::TargetId.eq(TargetId(first_target)))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
+        (
+            "command added",
+            Box::pin(async {
+                add_command(&db, id, "stop", "stop {unit}").await;
+            }),
+        ),
+        (
+            "command line changed",
+            Box::pin(async {
+                let mut c = RegisteredCommand::Entity::find_by_id(restart)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_active_model();
+                c.args = Set("restart --force {unit}".into());
+                c.update(&db).await.unwrap();
+            }),
+        ),
+        (
+            "command removed",
+            Box::pin(async {
+                RoleCommand::Entity::delete_many()
+                    .filter(RoleCommand::Column::CommandId.eq(restart))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
+        (
+            "any command on",
+            Box::pin(set_role(&db, id, |m| m.any_command = Set(true))),
+        ),
+        (
+            "any command off",
+            Box::pin(set_role(&db, id, |m| m.any_command = Set(false))),
+        ),
+        (
+            "secrets unmasked",
+            Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(true))),
+        ),
+        (
+            "secrets masked",
+            Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(false))),
+        ),
+        (
+            "marked heavy",
+            Box::pin(set_role(&db, id, |m| m.heavy = Set(true))),
+        ),
+        (
+            "heavy mark taken off",
+            Box::pin(set_role(&db, id, |m| m.heavy = Set(false))),
+        ),
+        (
+            "description",
+            Box::pin(set_role(&db, id, |m| {
+                m.description = Set("now for prod".into())
+            })),
+        ),
+        (
+            "name",
+            Box::pin(set_role(&db, id, |m| m.name = Set("ops2".into()))),
+        ),
     ];
     for (what, change) in changes.drain(..) {
         let shown = shown_digest(&db, id).await;

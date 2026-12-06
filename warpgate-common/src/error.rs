@@ -247,9 +247,7 @@ impl ResponseError for WarpgateError {
             Self::NameTaken
             | Self::LastFullAdministrator
             | Self::RequestHeavierThanShown
-            | Self::RequestChangedSinceShown => {
-                poem::http::StatusCode::CONFLICT
-            }
+            | Self::RequestChangedSinceShown => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,

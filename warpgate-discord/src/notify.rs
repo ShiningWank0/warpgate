@@ -405,8 +405,7 @@ pub(crate) async fn role_detail(
 ) -> Result<RoleDetail, sea_orm::DbErr> {
     let shown = shown_role::load(&bot.db, role).await?;
     let targets = shown_role::role_targets(&bot.db, role).await?;
-    let reachable =
-        shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
+    let reachable = shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
     let (new, reached) = split_targets(&targets, &reachable);
     let mut lines = vec![];
     if targets.is_empty() {
@@ -479,7 +478,8 @@ pub(crate) fn reply_blocks(l: ChatLanguage, shown: &ShownRole) -> Vec<String> {
     for item in items {
         blocks.push(match item {
             ReplyItem::Command { name, line, params } => {
-                let mut block = format!("• {}: {}", shown_text(&name, 100), shown_text(&line, 1000));
+                let mut block =
+                    format!("• {}: {}", shown_text(&name, 100), shown_text(&line, 1000));
                 for param in params {
                     block.push_str("\n    ");
                     block.push_str(&shown_text(&param, 300));
@@ -488,7 +488,10 @@ pub(crate) fn reply_blocks(l: ChatLanguage, shown: &ShownRole) -> Vec<String> {
             }
             ReplyItem::Broken { name } => format!(
                 "• {}",
-                fill(Msg::ReplyBroken.text(l), &[("name", &shown_text(&name, 100))])
+                fill(
+                    Msg::ReplyBroken.text(l),
+                    &[("name", &shown_text(&name, 100))]
+                )
             ),
         });
     }
@@ -504,7 +507,10 @@ pub(crate) const REPLY_TEXT_CHARS: usize = 2000;
 
 /// The replies under a request's message, in order: their texts
 pub(crate) fn reply_texts(l: ChatLanguage, request_id: Uuid, shown: &ShownRole) -> Vec<String> {
-    let parts = shown_role::pack(&reply_blocks(l, shown), REPLY_TEXT_CHARS - REPLY_TITLE_CHARS);
+    let parts = shown_role::pack(
+        &reply_blocks(l, shown),
+        REPLY_TEXT_CHARS - REPLY_TITLE_CHARS,
+    );
     let count = parts.len().to_string();
     let id = request_id.to_string();
     let role = shown_text(&shown.name, 100);
@@ -513,7 +519,12 @@ pub(crate) fn reply_texts(l: ChatLanguage, request_id: Uuid, shown: &ShownRole) 
         .enumerate()
         .map(|(i, part)| {
             let n = (i + 1).to_string();
-            let vars = [("id", id.as_str()), ("part", &n), ("parts", &count), ("role", &role)];
+            let vars = [
+                ("id", id.as_str()),
+                ("part", &n),
+                ("parts", &count),
+                ("role", &role),
+            ];
             format!("{}\n{part}", fill(Msg::ReplyTitle.text(l), &vars))
         })
         .collect()
@@ -565,7 +576,11 @@ pub(crate) async fn sync_replies(
         .await?
         .into_iter()
         .filter_map(|p| {
-            let part = p.kind.strip_prefix(&format!("{KIND_REPLY}."))?.parse().ok()?;
+            let part = p
+                .kind
+                .strip_prefix(&format!("{KIND_REPLY}."))?
+                .parse()
+                .ok()?;
             Some((part, p))
         })
         .collect();
@@ -598,8 +613,12 @@ pub(crate) async fn sync_replies(
     }
     for (part, p) in existing {
         if part > texts.len() {
-            bot.http.delete_message(&p.channel_id, &p.message_id).await?;
-            DiscordPost::Entity::delete_by_id(p.id).exec(&bot.db).await?;
+            bot.http
+                .delete_message(&p.channel_id, &p.message_id)
+                .await?;
+            DiscordPost::Entity::delete_by_id(p.id)
+                .exec(&bot.db)
+                .await?;
         }
     }
     Ok(())
@@ -616,7 +635,17 @@ async fn names(
     bot: &Bot,
     l: ChatLanguage,
     request: &TicketRequest::Model,
-) -> Result<(String, bool, String, String, RequestWeight, Option<Role::Model>), sea_orm::DbErr> {
+) -> Result<
+    (
+        String,
+        bool,
+        String,
+        String,
+        RequestWeight,
+        Option<Role::Model>,
+    ),
+    sea_orm::DbErr,
+> {
     let user = User::Entity::find_by_id(request.user_id)
         .one(&bot.db)
         .await?;

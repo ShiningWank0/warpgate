@@ -359,6 +359,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="update_role_heavy",
+        permission="access_roles_edit",
+        call=lambda api, r: api.update_role_heavy_with_http_info(
+            r["role_id"], sdk.RoleHeavy(heavy=False)
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_role_targets",
         permission=None,
         call=lambda api, r: api.get_role_targets_with_http_info(r["role_id"]),
@@ -2375,6 +2383,29 @@ def test_admin_changes_to_roles_and_targets_are_audited(
     expiry_changed = entries[("AccessRoleExpiryChanged1", None, None)].values
     assert expiry_changed["revocation_cleared"] in (True, "true")
     assert expiry_changed["expires_at"].startswith(expiry.isoformat(timespec="seconds")[:19])
+
+
+def test_a_role_is_marked_heavy_and_the_change_audited(
+    pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+):
+    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    role = call("POST", "/admin/api/roles", {"name": f"heavy-role-{uuid4().hex}"})
+    assert role["heavy"] is False
+
+    assert call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": True}) == {"heavy": True}
+    assert call("GET", f"/admin/api/role/{role['id']}")["heavy"] is True
+    # Saving the same value again changes nothing and is not audited
+    call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": True})
+    assert call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": False}) == {"heavy": False}
+    assert call("GET", f"/admin/api/role/{role['id']}")["heavy"] is False
+
+    _audited(admin_client, 2, _type="RoleHeavyChanged1", role_id=role["id"])
+    # Give a third, wrong entry time to show up
+    time.sleep(1)
+    changes = _audited(admin_client, 2, _type="RoleHeavyChanged1", role_id=role["id"])
+    assert len(changes) == 2, changes
+    assert sorted(str(c["heavy"]).lower() for c in changes) == ["false", "true"]
+    assert all(c["actor_user_id"] == str(actor.id) for c in changes)
 
 
 def test_admin_changes_to_configuration_are_audited(

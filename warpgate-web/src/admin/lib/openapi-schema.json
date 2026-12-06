@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-fork.2-25-ge9f0af81-modified"
+    "version": "v0.31.1-fork.1-78-g8d3f2e8e-modified"
   },
   "servers": [
     {
@@ -7590,6 +7590,57 @@
         ],
         "operationId": "update_role_request_settings"
       }
+    },
+    "/role/{id}/heavy": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleHeavy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleHeavy"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_role_heavy"
+      }
     }
   },
   "components": {
@@ -11062,7 +11113,8 @@
           "description",
           "is_default",
           "any_command",
-          "secrets_unmasked"
+          "secrets_unmasked",
+          "heavy"
         ],
         "properties": {
           "id": {
@@ -11088,6 +11140,10 @@
           "secrets_unmasked": {
             "type": "boolean",
             "description": "Secrets in the output of the role's sessions are not masked"
+          },
+          "heavy": {
+            "type": "boolean",
+            "description": "Requests for the role are marked heavy in chat posts"
           }
         }
       },
@@ -11133,6 +11189,19 @@
           },
           "is_default": {
             "type": "boolean"
+          }
+        }
+      },
+      "RoleHeavy": {
+        "type": "object",
+        "title": "RoleHeavy",
+        "required": [
+          "heavy"
+        ],
+        "properties": {
+          "heavy": {
+            "type": "boolean",
+            "description": "Requests for this role are marked heavy in chat posts"
           }
         }
       },

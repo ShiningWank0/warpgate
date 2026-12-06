@@ -158,7 +158,11 @@ impl DiscordHttp {
     }
 
     /// Deletes one of the bot's own messages
-    pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), HttpError> {
+    pub async fn delete_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<(), HttpError> {
         self.call(
             Method::DELETE,
             &format!("channels/{channel_id}/messages/{message_id}"),

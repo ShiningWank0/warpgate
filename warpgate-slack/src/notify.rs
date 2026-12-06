@@ -185,8 +185,7 @@ pub(crate) async fn role_detail(
 ) -> Result<RoleDetail, sea_orm::DbErr> {
     let shown = shown_role::load(&bot.db, role).await?;
     let targets = shown_role::role_targets(&bot.db, role).await?;
-    let reachable =
-        shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
+    let reachable = shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
     let (new, reached) = split_targets(&targets, &reachable);
     let mut lines = vec![];
     if targets.is_empty() {
@@ -259,7 +258,8 @@ pub(crate) fn reply_blocks(l: ChatLanguage, shown: &ShownRole) -> Vec<String> {
     for item in items {
         blocks.push(match item {
             ReplyItem::Command { name, line, params } => {
-                let mut block = format!("• {}: {}", shown_text(&name, 100), shown_text(&line, 1000));
+                let mut block =
+                    format!("• {}: {}", shown_text(&name, 100), shown_text(&line, 1000));
                 for param in params {
                     block.push_str("\n    ");
                     block.push_str(&shown_text(&param, 300));
@@ -268,7 +268,10 @@ pub(crate) fn reply_blocks(l: ChatLanguage, shown: &ShownRole) -> Vec<String> {
             }
             ReplyItem::Broken { name } => format!(
                 "• {}",
-                fill(Msg::ReplyBroken.text(l), &[("name", &shown_text(&name, 100))])
+                fill(
+                    Msg::ReplyBroken.text(l),
+                    &[("name", &shown_text(&name, 100))]
+                )
             ),
         });
     }
@@ -286,7 +289,10 @@ pub(crate) const REPLY_TEXT_CHARS: usize = 3000;
 /// bodies without channel and thread. Untrusted text only in `plain_text`;
 /// the fallback text holds none.
 pub(crate) fn reply_bodies(l: ChatLanguage, request_id: Uuid, shown: &ShownRole) -> Vec<Value> {
-    let parts = shown_role::pack(&reply_blocks(l, shown), REPLY_TEXT_CHARS - REPLY_TITLE_CHARS);
+    let parts = shown_role::pack(
+        &reply_blocks(l, shown),
+        REPLY_TEXT_CHARS - REPLY_TITLE_CHARS,
+    );
     let count = parts.len().to_string();
     let id = request_id.to_string();
     let role = shown_text(&shown.name, 100);
@@ -343,12 +349,14 @@ pub async fn compose(
         who = fill(Msg::Agent.text(l), &[("user", &who)]);
     }
     let subject_line = match &subject {
-        RequestSubject::Role(role) => {
-            fill(Msg::RoleLine.text(l), &[("role", &shown_text(&role.name, 100))])
-        }
-        RequestSubject::Target(name) => {
-            fill(Msg::TargetLine.text(l), &[("target", &shown_text(name, 100))])
-        }
+        RequestSubject::Role(role) => fill(
+            Msg::RoleLine.text(l),
+            &[("role", &shown_text(&role.name, 100))],
+        ),
+        RequestSubject::Target(name) => fill(
+            Msg::TargetLine.text(l),
+            &[("target", &shown_text(name, 100))],
+        ),
         RequestSubject::Gone if request.role_id.is_some() => {
             fill(Msg::RoleLine.text(l), &[("role", Msg::DeletedRole.text(l))])
         }

@@ -89,12 +89,8 @@ impl ShownRole {
             commands.clear();
         }
         commands.sort_by(|a, b| {
-            (&a.name, &a.program, &a.args, &a.params).cmp(&(
-                &b.name,
-                &b.program,
-                &b.args,
-                &b.params,
-            ))
+            (&a.name, &a.program, &a.args, &a.params)
+                .cmp(&(&b.name, &b.program, &b.args, &b.params))
         });
         Self {
             name: role.name.clone(),
@@ -132,7 +128,13 @@ impl ShownRole {
             put(&mut h, c.params.as_bytes());
         }
         let full = h.finalize();
-        HEXLOWER.encode(full.iter().take(DIGEST_CHARS / 2).copied().collect::<Vec<u8>>().as_slice())
+        HEXLOWER.encode(
+            full.iter()
+                .take(DIGEST_CHARS / 2)
+                .copied()
+                .collect::<Vec<u8>>()
+                .as_slice(),
+        )
     }
 }
 
@@ -367,11 +369,7 @@ mod tests {
         assert!(is_digest(&a.digest()));
         assert_eq!(a.digest().len(), DIGEST_CHARS);
         let two = |x: &str, y: &str| {
-            ShownRole::new(
-                &role(false),
-                vec![],
-                vec![command(x, "a"), command(y, "b")],
-            )
+            ShownRole::new(&role(false), vec![], vec![command(x, "a"), command(y, "b")])
         };
         assert_eq!(two("x", "y").digest(), two("x", "y").digest());
     }
@@ -439,10 +437,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(
-            pack(&blocks, 9),
-            ["aaaa\nbbbb", "cc", "dddddddd…"]
-        );
+        assert_eq!(pack(&blocks, 9), ["aaaa\nbbbb", "cc", "dddddddd…"]);
         for part in pack(&blocks, 9) {
             assert!(part.chars().count() <= 9);
         }

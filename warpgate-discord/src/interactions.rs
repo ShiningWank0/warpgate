@@ -266,7 +266,13 @@ async fn decide(
             // shows now: it approves nothing
             let Some(digest) = shown_digest.as_deref() else {
                 changed().await;
-                return refused_changed(request_id, &discord_user_id, user_id, "changed_since_shown", l);
+                return refused_changed(
+                    request_id,
+                    &discord_user_id,
+                    user_id,
+                    "changed_since_shown",
+                    l,
+                );
             };
             match approve_ticket_request(
                 &bot.db,
@@ -281,11 +287,23 @@ async fn decide(
                 Ok(decided) => decided,
                 Err(WarpgateError::RequestHeavierThanShown) => {
                     changed().await;
-                    return refused_changed(request_id, &discord_user_id, user_id, "heavier_than_shown", l);
+                    return refused_changed(
+                        request_id,
+                        &discord_user_id,
+                        user_id,
+                        "heavier_than_shown",
+                        l,
+                    );
                 }
                 Err(WarpgateError::RequestChangedSinceShown) => {
                     changed().await;
-                    return refused_changed(request_id, &discord_user_id, user_id, "changed_since_shown", l);
+                    return refused_changed(
+                        request_id,
+                        &discord_user_id,
+                        user_id,
+                        "changed_since_shown",
+                        l,
+                    );
                 }
                 Err(WarpgateError::InvalidRequest(_)) => {
                     // The role is no longer requestable, the requester no longer
@@ -374,7 +392,11 @@ mod tests {
         );
         assert_eq!(
             parse_custom_id(&format!("wg:approve:{id}:3")),
-            Some((Action::Approve, uuid, (RequestWeight::from_code(3).unwrap(), None)))
+            Some((
+                Action::Approve,
+                uuid,
+                (RequestWeight::from_code(3).unwrap(), None)
+            ))
         );
         for code in 0..8 {
             let shown = RequestWeight::from_code(code).unwrap();

@@ -1183,7 +1183,10 @@ async fn japanese_posts_updates_and_refusals() {
         .collect();
     assert_eq!(
         detail,
-        ["ターゲット：なし", "実行できるもの：コマンドなし／シークレット：マスクあり"]
+        [
+            "ターゲット：なし",
+            "実行できるもの：コマンドなし／シークレット：マスクあり"
+        ]
     );
     let buttons = &post["blocks"][3]["elements"];
     assert_eq!(buttons[0]["text"]["text"], "承認");

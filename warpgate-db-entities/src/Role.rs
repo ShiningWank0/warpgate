@@ -101,6 +101,7 @@ impl From<Model> for Role {
             provider: model.provider,
             any_command: model.any_command,
             secrets_unmasked: model.secrets_unmasked,
+            heavy: model.heavy,
         }
     }
 }

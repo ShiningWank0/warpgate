@@ -107,7 +107,11 @@ mod tests {
         }
         assert_eq!(RequestWeight::from_code(8), None);
         // The mark grants nothing: it is compared with the rest of the post
-        assert!(!RequestWeight::from_code(4).unwrap().exceeds(RequestWeight::default()));
+        assert!(
+            !RequestWeight::from_code(4)
+                .unwrap()
+                .exceeds(RequestWeight::default())
+        );
         let any = RequestWeight::from_code(1).unwrap();
         let secrets = RequestWeight::from_code(2).unwrap();
         assert!(any.exceeds(secrets));

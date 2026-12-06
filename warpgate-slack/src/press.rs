@@ -63,7 +63,12 @@ impl Action {
 /// the role ([`warpgate_core::shown_role::ShownRole::digest`]), so an
 /// approval is refused when the role is not what the message showed.
 /// At most 82 characters (Slack allows 2000 in a button value).
-pub fn button_value(action: Action, request_id: Uuid, shown: RequestWeight, digest: &str) -> String {
+pub fn button_value(
+    action: Action,
+    request_id: Uuid,
+    shown: RequestWeight,
+    digest: &str,
+) -> String {
     match action {
         Action::Approve => format!(
             "wg:approve:{}:{}:{digest}",
@@ -532,7 +537,11 @@ mod tests {
         );
         assert_eq!(
             parse_button(APPROVE_ACTION, &format!("wg:approve:{ID}:3")),
-            Some((Action::Approve, id, (RequestWeight::from_code(3).unwrap(), None)))
+            Some((
+                Action::Approve,
+                id,
+                (RequestWeight::from_code(3).unwrap(), None)
+            ))
         );
         assert_eq!(
             button_value(Action::Deny, id, RequestWeight::ALL, digest),
@@ -556,7 +565,10 @@ mod tests {
             (APPROVE_ACTION, format!("approve:{ID}")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:8")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:3:")),
-            (APPROVE_ACTION, format!("wg:approve:{ID}:3:{}", &digest[1..])),
+            (
+                APPROVE_ACTION,
+                format!("wg:approve:{ID}:3:{}", &digest[1..]),
+            ),
             (
                 APPROVE_ACTION,
                 format!("wg:approve:{ID}:3:{}", digest.to_uppercase()),

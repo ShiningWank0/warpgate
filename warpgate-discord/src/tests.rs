@@ -513,7 +513,13 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
     let posts = DiscordPost::Entity::find().all(&db).await.unwrap();
-    assert_eq!(posts.iter().filter(|p| p.kind == notify::KIND_REQUEST).count(), 4);
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|p| p.kind == notify::KIND_REQUEST)
+            .count(),
+        4
+    );
     let replies: Vec<Value> = calls
         .lock()
         .await
@@ -526,8 +532,15 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     assert_eq!(replies.len(), 4);
     for reply in &replies {
         let to = reply["message_reference"]["message_id"].as_str().unwrap();
-        assert!(posts.iter().any(|p| p.message_id == to && p.kind == notify::KIND_REQUEST));
-        assert_eq!(reply["allowed_mentions"], json!({"parse": [], "replied_user": false}));
+        assert!(
+            posts
+                .iter()
+                .any(|p| p.message_id == to && p.kind == notify::KIND_REQUEST)
+        );
+        assert_eq!(
+            reply["allowed_mentions"],
+            json!({"parse": [], "replied_user": false})
+        );
     }
     assert_eq!(posts.len(), 8);
     // Posting again does nothing
@@ -774,8 +787,8 @@ async fn japanese_posts_and_refusals() {
         calls
             .iter()
             .filter(|(m, p, b)| {
-            m == "POST" && p == "channels/100/messages" && b.get("message_reference").is_none()
-        })
+                m == "POST" && p == "channels/100/messages" && b.get("message_reference").is_none()
+            })
             .map(|(_, _, b)| b.clone())
             .collect()
     };
@@ -798,7 +811,10 @@ async fn japanese_posts_and_refusals() {
     assert_eq!(lines[2], "期間：10 分");
     assert!(lines[3].starts_with("理由：check disk"), "{lines:?}");
     assert_eq!(lines[4], "ターゲット：なし");
-    assert_eq!(lines[5], "実行できるもの：コマンドなし／シークレット：マスクあり");
+    assert_eq!(
+        lines[5],
+        "実行できるもの：コマンドなし／シークレット：マスクあり"
+    );
     assert_eq!(lines[6], format!("申請 ID：`{eligible}`"));
     let buttons = &body["components"][0]["components"];
     assert_eq!(buttons[0]["label"], "承認");
@@ -1689,7 +1705,12 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         .map(|(_, _, b)| b["components"][0]["components"][0]["custom_id"].clone())
         .unwrap();
     assert_eq!(old_id, json!(current_approve_id(&db, id).await.unwrap()));
-    assert!(old_id.as_str().unwrap().starts_with(&format!("wg:approve:{id}:0:")));
+    assert!(
+        old_id
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{id}:0:"))
+    );
 
     let (gateway_url, _identify, events) = mock_gateway().await;
     let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
@@ -1754,11 +1775,19 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     );
     // The reply under it was brought up to date too
     assert!(calls.lock().await.iter().any(|(m, _, b)| {
-        m == "PATCH" && b["content"].as_str().is_some_and(|c| c.starts_with("Commands of role"))
+        m == "PATCH"
+            && b["content"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("Commands of role"))
     }));
     let new_id = edited["components"][0]["components"][0]["custom_id"].clone();
     assert_eq!(new_id, json!(current_approve_id(&db, id).await.unwrap()));
-    assert!(new_id.as_str().unwrap().starts_with(&format!("wg:approve:{id}:2:")));
+    assert!(
+        new_id
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{id}:2:"))
+    );
 
     let mut pressed = press(&db, "9303", APPROVER, "approve", id).await;
     pressed["d"]["data"]["custom_id"] = new_id;
@@ -1768,4 +1797,177 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         format!("Approved request {id}.")
     );
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Approved);
+}
+
+/// A role with many targets and long command lines, one of each holding a
+/// value registered for masking
+async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
+    use warpgate_db_entities::{
+        MaskedSecret, RegisteredCommand, RoleCommand, TargetRoleAssignment,
+    };
+    let now = OffsetDateTime::now_utc();
+    MaskedSecret::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        name: Set("reply-test".into()),
+        value: Set(secret.into()),
+        created: Set(now),
+        updated: Set(now),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    warpgate_core::secret_masking::reload(db).await.unwrap();
+
+    let role = target(db, "ops").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("token {secret} for <@&1> @everyone"));
+    model.update(db).await.unwrap();
+    for i in 0..40 {
+        let name = if i == 7 {
+            format!("host-{secret}")
+        } else {
+            format!("host-{i:02}-{}", "x".repeat(50))
+        };
+        let t = warpgate_common::TargetId(Uuid::new_v4());
+        warpgate_db_entities::Target::ActiveModel {
+            id: Set(t),
+            name: Set(name),
+            description: Set(String::new()),
+            kind: Set(warpgate_db_entities::Target::TargetKind::Ssh),
+            options: Set(json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            group_id: Set(None),
+            ticket_max_duration_seconds: Set(None),
+            ticket_requests_disabled: Set(false),
+            ticket_requests_role_holders_only: Set(false),
+            ticket_require_approval: Set(false),
+            ticket_max_uses: Set(None),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        TargetRoleAssignment::ActiveModel {
+            target_id: Set(t),
+            role_id: Set(role),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    for i in 0..30 {
+        let id = Uuid::new_v4();
+        let literal = if i == 3 {
+            secret.to_string()
+        } else {
+            "y".repeat(120)
+        };
+        RegisteredCommand::ActiveModel {
+            id: Set(id),
+            name: Set(format!("cmd-{i:02}")),
+            description: Set(String::new()),
+            program: Set("/usr/bin/systemctl".into()),
+            args: Set(format!("restart --tag={literal} {{unit}}")),
+            params: Set("unit = unit".into()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        RoleCommand::ActiveModel {
+            role_id: Set(role),
+            command_id: Set(id),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    role
+}
+
+/// The post shows the first targets and a count; the reply lists every
+/// target and command line, split under Discord's 2000 characters, each
+/// part numbered. A value registered for masking never leaves, in either.
+#[tokio::test]
+async fn the_post_and_its_reply_show_the_role_masked_and_split() {
+    let db = db().await;
+    let secret = "wg-reply-secret-5c1d9e";
+    let agent = user(&db, "agent-ci", true).await;
+    let role = big_role(&db, secret).await;
+    let id = request(&db, agent, role, 600, false).await;
+    let bot = bot_with(
+        &db,
+        Url::parse("http://127.0.0.1:9/").unwrap(),
+        discord_config(),
+    );
+    let s = bot.settings().await.unwrap();
+
+    let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(secret), "{content}");
+    assert!(content.contains("New targets: "), "{content}");
+    assert!(content.contains("+35 more"), "{content}");
+    assert!(content.contains("Runs: 30 registered commands (listed in the reply); secrets masked"));
+    assert!(
+        content.contains("Role description: token \\[MASKED\\]"),
+        "{content}"
+    );
+    assert!(!content.contains("<@&1>"), "{content}");
+    assert!(content.chars().count() <= 2000);
+
+    let role_model = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = warpgate_core::shown_role::load(&db, &role_model)
+        .await
+        .unwrap();
+    let parts = notify::reply_texts(ChatLanguage::En, id, &shown);
+    assert!(parts.len() > 1, "{parts:?}");
+    let all = parts.join("\n");
+    assert!(!all.contains(secret));
+    for (i, part) in parts.iter().enumerate() {
+        assert!(part.chars().count() <= 2000, "part {i}");
+        assert!(part.starts_with(&format!(
+            "Commands of role ops, request {id} ({}/{})",
+            i + 1,
+            parts.len()
+        )));
+    }
+    assert!(all.contains("Targets (40):"));
+    for i in (0..40).filter(|i| *i != 7) {
+        assert!(all.contains(&format!("• host\\-{i:02}\\-")), "target {i}");
+    }
+    assert!(all.contains("• host\\-\\[MASKED\\]"), "{all}");
+    for i in 0..30 {
+        assert!(
+            all.contains(&format!(
+                "• cmd\\-{i:02}: /usr/bin/systemctl restart \\-\\-tag="
+            )),
+            "command {i}: {all}"
+        );
+    }
+    assert!(all.contains("\\-\\-tag=\\[MASKED\\] {unit}"), "{all}");
+    assert!(all.contains("    unit = unit"));
+
+    // Any command: no list, the reply says there is no restriction
+    let mut model: Role::ActiveModel = role_model.into();
+    model.any_command = Set(true);
+    let role_model = model.update(&db).await.unwrap();
+    let shown = warpgate_core::shown_role::load(&db, &role_model)
+        .await
+        .unwrap();
+    let parts = notify::reply_texts(ChatLanguage::Ja, id, &shown);
+    let all = parts.join("\n");
+    assert!(all.contains("制限なし：ロールのターゲットで任意のコマンドを実行できます。"));
+    assert!(!all.contains("cmd\\-"));
 }

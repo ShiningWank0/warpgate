@@ -126,6 +126,30 @@ answers 409; a chat press is told the request changed, and the post is
 updated with the marker so the next press decides. A role that became
 lighter is approved as usual.
 
+An administrator can also mark a role **heavy** (the "Heavy role" switch on
+the role's page, or `PUT /role/{id}/heavy`; audited as
+`RoleHeavyChanged1`). The mark grants nothing: requests for the role carry
+**⚠️ Heavy request: marked heavy** in their Slack and Discord posts, before
+the other parts of the marker.
+
+A Slack or Discord post also shows what approving would grant: the role's
+targets (split into those new for the requester and those already
+reachable, the first five of each by name), whether any command may run or
+how many registered commands, whether secrets are masked, and the role's
+description. A reply under the post lists every target and the full command
+line of each registered command, with its parameters as placeholders and
+the values each accepts. Text from administrators and requesters passes
+through [secret masking](secret-masking.md) before it leaves Warpgate.
+
+A chat approve button carries a digest of what its post showed of the role:
+its name and description, target names, commands and their command lines,
+any command, secrets unmasked and the heavy mark. When the role differs at
+the moment of the press, nothing is approved: the presser is told the
+request changed, and the post and its reply are rewritten, so the next
+press decides on what is shown. Buttons posted before digests existed are
+treated the same way. Approvals in the admin interface are not affected by
+the digest: they check the weight only, as above.
+
 ### Audit events
 
 The audit log records who filed which request, with what reason, and how
@@ -134,9 +158,9 @@ characters.
 
 | Event | When | Carries |
 | --- | --- | --- |
-| `TicketApprovalRequested1` | A request was filed | Request id, requester id and name, whether it is an agent, role, duration, reason, and the role's weight at filing (`any_command`, `secrets_unmasked`) |
+| `TicketApprovalRequested1` | A request was filed | Request id, requester id and name, whether it is an agent, role, duration, reason, and the role's weight at filing (`any_command`, `secrets_unmasked`, `heavy`) |
 | `TicketRequestRefused1` | A request was refused when it was filed | Requester id and name, whether it is an agent, the role name as asked, duration, reason, and why (`disabled`, `unknown_role`, `not_requestable`, `not_eligible`, `already_held`, `already_pending`, `no_role`, `description_required`, `description_too_long`, `invalid_duration`, `duration_above_maximum`, `no_duration`, `ticket_session`) |
-| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`) |
+| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`, `shown_heavy`; the admin interface does not show the heavy mark and records `false`). For an approval from a chat button, also the target names the post showed (`shown_targets`, a JSON list) and its digest (`shown_digest`) |
 | `TicketRoleGranted1` | An approval granted the role | Request id (the same as in `TicketApprovalDecided1`), requester, role, and when the grant ends |
 
 The requester is told less than `TicketRequestRefused1` records: an
