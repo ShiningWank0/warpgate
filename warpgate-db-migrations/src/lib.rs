@@ -131,6 +131,7 @@ mod m00105_sso_credential_subject;
 // by the fork at v0.31.1 already has m00104/m00105, so these come after them.
 mod mfork00008_slack;
 mod mfork00009_chat_integration_settings;
+mod mfork00010_slack_outbox;
 
 pub(crate) mod helpers;
 
@@ -259,6 +260,7 @@ impl MigratorTrait for Migrator {
             // Fork migrations after the upstream ones (see above)
             Box::new(mfork00008_slack::Migration),
             Box::new(mfork00009_chat_integration_settings::Migration),
+            Box::new(mfork00010_slack_outbox::Migration),
         ]
     }
 }
@@ -500,8 +502,11 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 2] =
-        ["mfork00008_slack", "mfork00009_chat_integration_settings"];
+    const FORK_AFTER_V0311: [&str; 3] = [
+        "mfork00008_slack",
+        "mfork00009_chat_integration_settings",
+        "mfork00010_slack_outbox",
+    ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:
     /// `mfork00001`-`mfork00007` applied, upstream's m00104/m00105 not yet

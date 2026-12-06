@@ -37,6 +37,7 @@ macro_rules! with_every_entity {
             SecretBackend,
             SlackCursor,
             SlackPost,
+            SlackOutbox,
             SlackUserLink,
             SessionApprovalRequest,
             SshClientKey,

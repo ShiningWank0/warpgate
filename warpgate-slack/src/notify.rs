@@ -86,6 +86,8 @@ pub async fn run_once(bot: &Bot) -> Result<(), NotifyError> {
     scan(bot, &s).await?;
     deliver_due(bot, &s).await?;
     show_decisions(bot, &s).await?;
+    crate::notices::scan(bot, &s).await?;
+    crate::notices::deliver_due(bot, &s).await?;
     Ok(())
 }
 
