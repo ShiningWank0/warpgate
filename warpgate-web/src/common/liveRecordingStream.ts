@@ -9,11 +9,16 @@ type LiveStreamMessage =
     | {
           type: 'start'
           live: boolean
+          // An encrypted recording: the stream starts when the viewer joins
+          fromJoin?: boolean
       }
     | {
           type: 'data'
           data: unknown
           offset: number
+      }
+    | {
+          type: 'gap'
       }
     | {
           type: 'end'
@@ -25,6 +30,8 @@ export interface LiveRecordingStreamOptions {
     onNext: (item: unknown, offset: number) => void | Promise<void>
     onStart?: (live: boolean) => void
     onEnd?: () => void
+    // Items were skipped because the viewer fell behind (live from join only)
+    onGap?: () => void
     // Called for every item in arrival order, before dedup
     tap?: (item: unknown, offset: number) => void
 }
@@ -105,6 +112,9 @@ export class LiveRecordingStream {
             } else if (this.armed) {
                 this.buffer.push({ offset, item })
             }
+        }
+        if (message.type === 'gap') {
+            this.options.onGap?.()
         }
         if (message.type === 'end') {
             this.live = false

@@ -54,6 +54,7 @@ pub enum RowKind {
     KnownHost,
     Parameters,
     MaskedSecret,
+    RecordingKey,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +82,7 @@ impl Subject {
             Self::Row(RowKind::KnownHost, _) => "KnownHost",
             Self::Row(RowKind::Parameters, _) => "Parameters",
             Self::Row(RowKind::MaskedSecret, _) => "MaskedSecret",
+            Self::Row(RowKind::RecordingKey, _) => "RecordingKey",
         }
     }
 }

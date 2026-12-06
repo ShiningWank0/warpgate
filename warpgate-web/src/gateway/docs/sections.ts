@@ -25,3 +25,14 @@ export function docsLink(kind: TargetKind): string | undefined {
     const section = protocolSections.find(s => s.kind === kind)
     return section && `/@warpgate/#/docs/${section.slug}`
 }
+
+/** A section of the documentation page that is not one protocol */
+export interface TopicSection {
+    // Part of the page's address: #/docs/<slug>
+    slug: string
+    title: string
+}
+
+export const topicSections: TopicSection[] = [
+    { slug: 'recording-encryption', title: 'Recording encryption' },
+]

@@ -139,6 +139,8 @@ mod mfork00014_registered_commands;
 mod mfork00015_masked_secrets;
 mod mfork00017_role_requests;
 mod mfork00018_requestable_roles;
+mod mfork00020_recording_keys;
+mod mfork00021_recording_encryption;
 
 pub(crate) mod helpers;
 
@@ -275,6 +277,8 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00015_masked_secrets::Migration),
             Box::new(mfork00017_role_requests::Migration),
             Box::new(mfork00018_requestable_roles::Migration),
+            Box::new(mfork00020_recording_keys::Migration),
+            Box::new(mfork00021_recording_encryption::Migration),
         ]
     }
 }
@@ -516,7 +520,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 10] = [
+    const FORK_AFTER_V0311: [&str; 12] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -527,6 +531,8 @@ mod tests {
         "mfork00015_masked_secrets",
         "mfork00017_role_requests",
         "mfork00018_requestable_roles",
+        "mfork00020_recording_keys",
+        "mfork00021_recording_encryption",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:

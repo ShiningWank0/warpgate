@@ -352,6 +352,9 @@ pub struct Model {
     /// Serialized [`RecordingsStorageConfig`].
     #[sea_orm(column_type = "Text")]
     pub recordings_storage: String,
+    /// Whether new recordings are encrypted to the registered recording
+    /// keys. A recording that cannot be encrypted then refuses its session.
+    pub recordings_encryption_enable: bool,
     /// Serialized [`UserRequireCredentialsPolicy`]
     #[sea_orm(column_type = "Text")]
     pub default_credential_policy: String,
@@ -595,6 +598,7 @@ mod tests {
             web_approval_grace_period_seconds: None,
             recordings_enable: false,
             recordings_storage: "".into(),
+            recordings_encryption_enable: false,
             default_credential_policy: "{}".into(),
             encryption_key_fp: None,
             retiring_key_fp: None,

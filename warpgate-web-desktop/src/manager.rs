@@ -7,7 +7,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use futures::stream::{FuturesOrdered, StreamExt};
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, debug, info_span, warn};
+use tracing::{Instrument, debug, error, info_span, warn};
 use warpgate_common::{TargetOptions, UserSessionId, WarpgateError};
 use warpgate_core::recordings::{DesktopRecorder, DesktopRecordingMetadata};
 use warpgate_core::{
@@ -127,6 +127,28 @@ async fn connect(
     size: Option<(u16, u16)>,
 ) -> Result<(DesktopClientHandles, Option<Arc<DesktopRecorder>>, bool), WarpgateError> {
     let target_session_id = admitted.id();
+    // Start a desktop recording (no-op if recording is disabled in config)
+    // before the target is dialled, so a refusal leaves nothing connected.
+    // Shared (Arc) between the session — which records viewer input — and
+    // the event loop, which records framebuffer updates; the recording
+    // finalises when both drop.
+    let recorder: Option<Arc<DesktopRecorder>> = match services
+        .recordings
+        .start::<DesktopRecorder, _>(&target_session_id, DesktopRecordingMetadata::Desktop)
+        .await
+    {
+        Ok(recorder) => recorder.map(Arc::new),
+        Err(error) if services.recordings.refuses_session(&error).await => {
+            error!(%error, "Session recording failed, refusing the session");
+            return Err(WarpgateError::Anyhow(anyhow::anyhow!(
+                "Session recording failed"
+            )));
+        }
+        Err(error) => {
+            warn!(%error, "Failed to start desktop recording");
+            None
+        }
+    };
     let (handles, encode_jpeg) = match session.target_kind() {
         TargetKind::Vnc => {
             // Tight already picks JPEG for photographic tiles and keeps text and UI
@@ -154,24 +176,9 @@ async fn connect(
         _ => return Err(WarpgateError::InvalidTarget),
     };
 
-    // Start a desktop recording (no-op if recording is disabled in config). Shared
-    // (Arc) between the session — which records viewer input — and the event loop,
-    // which records framebuffer updates; the recording finalises when both drop.
-    let recorder: Option<Arc<DesktopRecorder>> = match services
-        .recordings
-        .start::<DesktopRecorder, _>(&target_session_id, DesktopRecordingMetadata::Desktop)
-        .await
-    {
-        Ok(Some(recorder)) => {
-            recorder.track_logon_state(handles.logon_state.clone());
-            Some(Arc::new(recorder))
-        }
-        Ok(None) => None,
-        Err(error) => {
-            warn!(%error, "Failed to start desktop recording");
-            None
-        }
-    };
+    if let Some(recorder) = &recorder {
+        recorder.track_logon_state(handles.logon_state.clone());
+    }
 
     session.bind_backend(DesktopBackend {
         input_tx: handles.input_tx.clone(),

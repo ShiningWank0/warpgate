@@ -1,0 +1,21 @@
+[package]
+name = "warpgate-recording-tool"
+version = "0.31.1"
+description = "Reads decrypted Warpgate terminal recordings offline: plain text, or a replay"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Built on the owner's own machine from the source. It reads recordings that
+# the owner has already decrypted with their own tool: it has no encryption
+# library and never handles a key, and it makes no network connection.
+[[bin]]
+name = "warpgate-recording"
+path = "src/main.rs"
+
+[dependencies]
+data-encoding.workspace = true
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+vt100 = "0.16"
+vte = "0.15"

@@ -21,7 +21,7 @@ pub use hold_screen::{
 };
 pub use otp::{MAX_OTP_ATTEMPTS, OtpAction, OtpActionApplyOutcome, OtpEntry};
 use tokio::sync::Mutex;
-use tracing::warn;
+use tracing::{error, warn};
 use warpgate_common::auth::{
     AuthCredential, AuthResult, AuthSelector, AuthState, CredentialKind, RememberApprovalBy,
 };
@@ -304,22 +304,28 @@ async fn web_approval_url(services: &Services, state: &Arc<Mutex<AuthState>>) ->
     Some(url.to_string())
 }
 
-/// Start a Desktop recording for a native desktop session (RDP / VNC). Returns `None` when
-/// recording is disabled, or fails to start (logged against `protocol_label`).
+/// Start a Desktop recording for a native desktop session (RDP / VNC). `None`
+/// when recording is disabled. A failure to start refuses the session when
+/// recordings are encrypted; otherwise it is logged against `protocol_label`
+/// and the session goes on unrecorded.
 pub async fn start_recording(
     services: &Services,
     target_session_id: &TargetSessionId,
     protocol_label: &str,
-) -> Option<DesktopRecorder> {
+) -> anyhow::Result<Option<DesktopRecorder>> {
     match services
         .recordings
         .start::<DesktopRecorder, _>(target_session_id, DesktopRecordingMetadata::Desktop)
         .await
     {
-        Ok(recorder) => recorder,
+        Ok(recorder) => Ok(recorder),
+        Err(error) if services.recordings.refuses_session(&error).await => {
+            error!(%error, protocol = protocol_label, "Session recording failed, refusing the session");
+            Err(anyhow::anyhow!("Session recording failed"))
+        }
         Err(error) => {
             warn!(%error, protocol = protocol_label, "Failed to start desktop session recording");
-            None
+            Ok(None)
         }
     }
 }

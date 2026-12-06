@@ -97,6 +97,20 @@ jobs:
         env:
           KANI_SUITE: commands
 
+  verify-recording-gate:
+    name: Kani proofs of the recording encryption gate
+    runs-on: ubuntu-24.04
+    # Above the 35 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=recording.
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: recording
+
   test-ticket-transactions:
     name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04
@@ -137,6 +151,19 @@ jobs:
         run: python3 -m unittest discover -s security -p 'test_no_process_launch.py' -v
       - name: Rule
         run: python3 security/no_process_launch.py
+
+  recording-crypto-names:
+    name: Only the X25519 age recipient in gateway code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests of the rule
+        run: python3 -m unittest discover -s security -p 'test_recording_crypto_names.py' -v
+      - name: Rule
+        run: python3 security/recording_crypto_names.py
 
   no-ticket-insert:
     name: No ticket is written by program code

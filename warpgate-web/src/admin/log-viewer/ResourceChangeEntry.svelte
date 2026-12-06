@@ -11,6 +11,7 @@
         KnownHost: 'SSH known host',
         Parameters: 'parameters',
         MaskedSecret: 'masked secret',
+        RecordingKey: 'recording key',
     }
 
     export interface ResourceChanged1 {

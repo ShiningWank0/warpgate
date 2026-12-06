@@ -5,6 +5,7 @@
     import TerminalRecordingPlayer from 'admin/player/TerminalRecordingPlayer.svelte'
     import DelayedSpinner from 'common/DelayedSpinner.svelte'
     import { stringifyError } from 'common/errors'
+    import EncryptedRecording from './EncryptedRecording.svelte'
     import KubernetesRecording from './KubernetesRecording.svelte'
 
     interface Props {
@@ -48,15 +49,19 @@
     <Alert color="danger">{error}</Alert>
 {/if}
 
-{#if recording?.kind === RecordingKind.Traffic}
-    <a href={getTCPDumpURL()}>Download tcpdump file</a>
-{/if}
-{#if recording?.kind === RecordingKind.Terminal}
-    <TerminalRecordingPlayer {recording} />
-{/if}
-{#if recording?.kind === RecordingKind.Desktop}
-    <DesktopRecordingPlayer {recording} />
-{/if}
-{#if recording?.kind === RecordingKind.Kubernetes}
-    <KubernetesRecording {recording} />
+{#if recording?.encryption}
+    <EncryptedRecording {recording} />
+{:else}
+    {#if recording?.kind === RecordingKind.Traffic}
+        <a href={getTCPDumpURL()}>Download tcpdump file</a>
+    {/if}
+    {#if recording?.kind === RecordingKind.Terminal}
+        <TerminalRecordingPlayer {recording} />
+    {/if}
+    {#if recording?.kind === RecordingKind.Desktop}
+        <DesktopRecordingPlayer {recording} />
+    {/if}
+    {#if recording?.kind === RecordingKind.Kubernetes}
+        <KubernetesRecording {recording} />
+    {/if}
 {/if}

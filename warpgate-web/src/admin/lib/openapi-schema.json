@@ -6665,6 +6665,173 @@
         "operationId": "delete_masked_secret"
       }
     },
+    "/recording-encryption": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingEncryptionState"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_recording_encryption"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRecordingEncryptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingEncryptionState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No key is registered",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_recording_encryption"
+      }
+    },
+    "/recording-keys": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRecordingKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a key of the chosen kind, a bad label, or the limit is reached",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key is already registered",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_recording_key"
+      }
+    },
+    "/recording-keys/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "The last key while encryption is on",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_recording_key"
+      }
+    },
     "/appearance-marks": {
       "get": {
         "responses": {
@@ -8660,6 +8827,30 @@
           "value": {
             "type": "string",
             "description": "Matched byte for byte, as given. Write-only"
+          }
+        }
+      },
+      "CreateRecordingKeyRequest": {
+        "type": "object",
+        "title": "CreateRecordingKeyRequest",
+        "required": [
+          "kind",
+          "label",
+          "public_key"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKeyKind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "public_key": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1
           }
         }
       },
@@ -10823,6 +11014,101 @@
             "type": "integer",
             "format": "int32",
             "description": "Storage layout: 1 = single legacy file, 2 = folder (`data.ndjson`, plus an\n`index.ndjson` for desktop recordings), 3 = folder with an `index.ndjson` for\nterminal recordings too, 4 = for Kubernetes API recordings too. Defaults to 1\nfor rows created before the folder layout."
+          },
+          "encryption": {
+            "type": "string",
+            "description": "What the recording's files were encrypted to, as JSON\n(`warpgate_core::recordings::encryption::RecordingEncryption`). `None`:\nthe files are plaintext"
+          }
+        }
+      },
+      "RecordingEncryptionState": {
+        "type": "object",
+        "title": "RecordingEncryptionState",
+        "required": [
+          "enabled",
+          "keys",
+          "kinds",
+          "max_keys"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether new recordings are encrypted"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordingKey"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "description": "The kinds a key can be registered as",
+            "items": {
+              "$ref": "#/components/schemas/RecordingKeyKindInfo"
+            }
+          },
+          "max_keys": {
+            "type": "integer",
+            "format": "uint32"
+          }
+        }
+      },
+      "RecordingKey": {
+        "type": "object",
+        "title": "RecordingKey",
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "public_key",
+          "fingerprint",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKeyKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 of `public_key`"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RecordingKeyKind": {
+        "type": "string",
+        "description": "The kind of a recording key. More kinds can be added here; each kind has\nits own strict parser (`warpgate_core::recordings::encryption`).",
+        "enum": [
+          "age-x25519"
+        ]
+      },
+      "RecordingKeyKindInfo": {
+        "type": "object",
+        "title": "RecordingKeyKindInfo",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKeyKind"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -11875,6 +12161,18 @@
           },
           "status": {
             "$ref": "#/components/schemas/ApprovalRequestStatus"
+          }
+        }
+      },
+      "SetRecordingEncryptionRequest": {
+        "type": "object",
+        "title": "SetRecordingEncryptionRequest",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
           }
         }
       },
