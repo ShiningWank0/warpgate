@@ -9,8 +9,8 @@ use warpgate_common_http::SessionAuthorization;
 use warpgate_common_http::auth::AuthenticatedRequestContext;
 use warpgate_common_http::errors::bad_request;
 use warpgate_core::ticket_requests::{
-    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, create_ticket_request,
-    grant_ends_at, request_subject,
+    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, audit_filing_refused,
+    create_ticket_request, grant_ends_at, request_subject,
 };
 use warpgate_db_entities::{Target, Ticket, TicketRequest};
 
@@ -139,6 +139,22 @@ impl Api {
         ctx: AuthedSession,
         body: Json<CreateTicketRequestBody>,
     ) -> Result<CreateTicketRequestResponse, WarpgateError> {
+        if let warpgate_common_http::RequestAuthorization::Session(SessionAuthorization::Ticket {
+            user_id,
+            username,
+            ..
+        }) = &ctx.auth
+        {
+            audit_filing_refused(
+                *user_id,
+                username,
+                false,
+                &body.role_name,
+                body.duration_seconds,
+                body.description.as_deref().unwrap_or_default(),
+                "ticket_session",
+            );
+        }
         if is_ticket_session(&ctx) {
             return Ok(CreateTicketRequestResponse::Forbidden(Json(
                 "Ticket-authenticated sessions cannot request new tickets".into(),
@@ -155,6 +171,15 @@ impl Api {
 
         let role_name = body.role_name.trim().to_string();
         if role_name.is_empty() {
+            audit_filing_refused(
+                user_model.id,
+                &user_model.username,
+                user_model.is_agent,
+                &role_name,
+                body.duration_seconds,
+                body.description.as_deref().unwrap_or_default(),
+                "no_role",
+            );
             return Ok(CreateTicketRequestResponse::BadRequest(bad_request(
                 "role_name is required",
             )));

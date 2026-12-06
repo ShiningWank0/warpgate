@@ -22,8 +22,8 @@ use warpgate_core::agent_reports::{
     NewAgentReport, ReportingAgent, SubmitReportError, submit_report,
 };
 use warpgate_core::ticket_requests::{
-    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, create_ticket_request,
-    grant_ends_at, request_subject, requestable_roles,
+    CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, audit_filing_refused,
+    create_ticket_request, grant_ends_at, request_subject, requestable_roles,
 };
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{AgentCredential, AgentReport, Target, TicketRequest};
@@ -471,16 +471,30 @@ impl Api {
         body: Json<CreateAgentTicketRequest>,
     ) -> Result<CreateResponse, WarpgateError> {
         let role = body.role.trim().to_string();
+        let reason = body.reason.trim().to_string();
+        let refuse = |why| {
+            audit_filing_refused(
+                agent.user_id,
+                &agent.username,
+                true,
+                &role,
+                body.duration_seconds,
+                &reason,
+                why,
+            );
+        };
         if role.is_empty() {
+            refuse("no_role");
             return Ok(CreateResponse::BadRequest(Json("role is required".into())));
         }
-        let reason = body.reason.trim().to_string();
         if reason.is_empty() {
+            refuse("description_required");
             return Ok(CreateResponse::BadRequest(Json(
                 "reason is required: say what the access is for".into(),
             )));
         }
         if reason.chars().count() > MAX_REASON_CHARS {
+            refuse("description_too_long");
             return Ok(CreateResponse::BadRequest(Json(format!(
                 "reason must be {MAX_REASON_CHARS} characters or fewer"
             ))));

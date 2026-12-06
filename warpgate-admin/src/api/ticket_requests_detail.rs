@@ -72,7 +72,15 @@ impl Api {
             any_command: any_command.0,
             secrets_unmasked: secrets_unmasked.0,
         };
-        let approved = match approve_ticket_request(&admin.services().db, id.0, uid, shown).await {
+        let approved = match approve_ticket_request(
+            &admin.services().db,
+            id.0,
+            uid,
+            shown,
+            TicketRequestDeniedVia::Admin,
+        )
+        .await
+        {
             Err(e @ WarpgateError::RequestHeavierThanShown) => {
                 return Ok(ApproveTicketRequestResponse::HeavierThanShown(Json(
                     e.to_string(),

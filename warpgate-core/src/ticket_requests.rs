@@ -126,10 +126,114 @@ pub async fn requestable_roles(
     Ok(out)
 }
 
+/// Who filed a request, as the audit log names them
+struct Requester {
+    username: String,
+    is_agent: bool,
+}
+
+/// Why filing was refused, for the server's audit log only: unlike the
+/// answer to the requester, it tells an unknown role from one that is not
+/// requestable or not for them
+struct Refused {
+    reason: &'static str,
+    error: CreateTicketRequestError,
+}
+
+/// A refusal to file, or a failure that is not one
+enum FilingError {
+    Refused(Refused),
+    Internal(CreateTicketRequestError),
+}
+
+impl From<sea_orm::DbErr> for FilingError {
+    fn from(e: sea_orm::DbErr) -> Self {
+        Self::Internal(e.into())
+    }
+}
+
+const fn refused(reason: &'static str, error: CreateTicketRequestError) -> FilingError {
+    FilingError::Refused(Refused { reason, error })
+}
+
+fn invalid(reason: &'static str, message: impl Into<String>) -> FilingError {
+    refused(
+        reason,
+        CreateTicketRequestError::InvalidInput(message.into()),
+    )
+}
+
+/// Untrusted text from a request, as it goes into the audit log: one line,
+/// and no longer than the stored reason may be
+pub(crate) fn audit_text(text: &str, max_chars: usize) -> String {
+    warpgate_common::fork_names::one_line(&text.chars().take(max_chars).collect::<String>())
+}
+
+/// Longest reason a request keeps, in characters
+const MAX_DESCRIPTION_CHARS: usize = 2000;
+
+/// Records a request that was refused when it was filed: who asked, for
+/// what, and why it was refused. Used here, and by the APIs for what they
+/// refuse before asking this module.
+pub fn audit_filing_refused(
+    user_id: UserId,
+    username: &str,
+    is_agent: bool,
+    role_name: &str,
+    duration_seconds: Option<i64>,
+    description: &str,
+    reason: &str,
+) {
+    AuditEvent::TicketRequestRefused {
+        user_id,
+        username: username.to_owned(),
+        is_agent,
+        role_name: audit_text(role_name, warpgate_common::fork_names::MAX_NAME_CHARS),
+        duration_seconds,
+        description: audit_text(description, MAX_DESCRIPTION_CHARS),
+        reason: reason.to_owned(),
+    }
+    .emit();
+}
+
 pub async fn create_ticket_request(
     db: &sea_orm::DatabaseConnection,
     params: CreateTicketRequestParams,
 ) -> Result<TicketRequestResult, CreateTicketRequestError> {
+    let requester = User::Entity::find_by_id(params.user_id).one(db).await?;
+    let requester = Requester {
+        is_agent: requester.as_ref().is_some_and(|u| u.is_agent),
+        username: requester.map_or_else(|| params.username.clone(), |u| u.username),
+    };
+    let (user_id, role_name, duration_seconds, description) = (
+        params.user_id,
+        params.role_name.clone(),
+        params.duration_seconds,
+        params.description.clone(),
+    );
+    match file_request(db, params, &requester).await {
+        Ok(result) => Ok(result),
+        Err(FilingError::Internal(error)) => Err(error),
+        Err(FilingError::Refused(Refused { reason, error })) => {
+            audit_filing_refused(
+                user_id,
+                &requester.username,
+                requester.is_agent,
+                &role_name,
+                duration_seconds,
+                &description,
+                reason,
+            );
+            Err(error)
+        }
+    }
+}
+
+async fn file_request(
+    db: &sea_orm::DatabaseConnection,
+    params: CreateTicketRequestParams,
+    requester: &Requester,
+) -> Result<TicketRequestResult, FilingError> {
     let policy = Parameters::Entity::get(db).await?;
 
     let role = Role::Entity::find()
@@ -153,27 +257,48 @@ pub async fn create_ticket_request(
     ) {
         Ok(()) => {}
         Err(RoleRequestRefusal::Disabled) => {
-            return Err(CreateTicketRequestError::InvalidInput(
-                "Ticket requests are not enabled".into(),
+            return Err(invalid("disabled", "Ticket requests are not enabled"));
+        }
+        Err(RoleRequestRefusal::NotRequestable) => {
+            return Err(refused(
+                if role.is_some() {
+                    "not_requestable"
+                } else {
+                    "unknown_role"
+                },
+                CreateTicketRequestError::RoleNotFound,
             ));
         }
-        Err(RoleRequestRefusal::NotRequestable | RoleRequestRefusal::NotEligible) => {
-            return Err(CreateTicketRequestError::RoleNotFound);
+        Err(RoleRequestRefusal::NotEligible) => {
+            return Err(refused(
+                "not_eligible",
+                CreateTicketRequestError::RoleNotFound,
+            ));
         }
-        Err(RoleRequestRefusal::AlreadyHeld) => return Err(CreateTicketRequestError::AlreadyHeld),
+        Err(RoleRequestRefusal::AlreadyHeld) => {
+            return Err(refused(
+                "already_held",
+                CreateTicketRequestError::AlreadyHeld,
+            ));
+        }
     }
     let (Some(role), Some(row)) = (role, row) else {
-        return Err(CreateTicketRequestError::RoleNotFound);
+        return Err(refused(
+            "unknown_role",
+            CreateTicketRequestError::RoleNotFound,
+        ));
     };
 
     if policy.ticket_require_description && params.description.trim().is_empty() {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "A description is required for ticket requests".into(),
+        return Err(invalid(
+            "description_required",
+            "A description is required for ticket requests",
         ));
     }
-    if params.description.chars().count() > 2000 {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "Description must be 2000 characters or fewer".into(),
+    if params.description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(invalid(
+            "description_too_long",
+            "Description must be 2000 characters or fewer",
         ));
     }
 
@@ -182,22 +307,25 @@ pub async fn create_ticket_request(
         policy.ticket_default_duration_seconds,
         max_duration(row.max_duration_seconds, policy.ticket_max_duration_seconds),
     )
-    .map_err(|error| {
-        CreateTicketRequestError::InvalidInput(match error {
-            DurationError::NotPositive => "Duration must be a positive number".into(),
-            DurationError::BelowMinimum => "Minimum duration is 60 seconds".into(),
-            DurationError::AboveMaximum { max } => {
-                format!("Requested duration exceeds maximum of {max} seconds")
-            }
-            DurationError::Missing => "A duration is required".into(),
-        })
+    .map_err(|error| match error {
+        DurationError::NotPositive => {
+            invalid("invalid_duration", "Duration must be a positive number")
+        }
+        DurationError::BelowMinimum => {
+            invalid("invalid_duration", "Minimum duration is 60 seconds")
+        }
+        DurationError::AboveMaximum { max } => invalid(
+            "duration_above_maximum",
+            format!("Requested duration exceeds maximum of {max} seconds"),
+        ),
+        DurationError::Missing => invalid("no_duration", "A duration is required"),
     })?;
 
     // Refused here rather than at approval: a grant ending past the last
     // representable time cannot be given as asked
     let created = OffsetDateTime::now_utc();
     grant_end(created, duration)
-        .map_err(|_| CreateTicketRequestError::InvalidInput("Duration is out of range".into()))?;
+        .map_err(|_| invalid("invalid_duration", "Duration is out of range"))?;
 
     let txn = begin_write(db).await?;
     let existing_pending = TicketRequest::Entity::find()
@@ -207,8 +335,9 @@ pub async fn create_ticket_request(
         .count(&txn)
         .await?;
     if existing_pending > 0 {
-        return Err(CreateTicketRequestError::InvalidInput(
-            "You already have a pending request for this role".into(),
+        return Err(invalid(
+            "already_pending",
+            "You already have a pending request for this role",
         ));
     }
 
@@ -234,19 +363,24 @@ pub async fn create_ticket_request(
     crate::ticket_notifications::enqueue(&txn, request_id).await?;
     txn.commit().await?;
 
-    info!(
-        target: "audit",
-        _type = "TicketApprovalRequested1",
-        %request_id,
-        user_id = %request.user_id,
-        role_id = %role.id,
-        role_name = %role.name,
-        duration_seconds = duration,
-        "Ticket request for a role requires approval"
-    );
+    AuditEvent::TicketRequestFiled {
+        request_id,
+        user_id: request.user_id,
+        username: requester.username.clone(),
+        is_agent: requester.is_agent,
+        role_id: role.id,
+        role_name: role.name.clone(),
+        duration_seconds: duration,
+        description: audit_text(&request.description, MAX_DESCRIPTION_CHARS),
+        weight: RequestWeight {
+            any_command: role.any_command,
+            secrets_unmasked: role.secrets_unmasked,
+        },
+    }
+    .emit();
     info!(
         "Created pending ticket request {} for user {} for role {}",
-        request_id, params.username, role.name
+        request_id, requester.username, role.name
     );
 
     Ok(TicketRequestResult { request, role })
@@ -338,12 +472,14 @@ pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
 ///
 /// `shown` is the weight the approver was shown (the marker on the list row
 /// or the chat post). When the role allows more now, nothing is decided and
-/// the answer is [`WarpgateError::RequestHeavierThanShown`]
+/// the answer is [`WarpgateError::RequestHeavierThanShown`]. `via` says
+/// where the human approved it, for the audit log
 pub async fn approve_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
     admin_user_id: Option<UserId>,
     shown: RequestWeight,
+    via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let txn = begin_write(db).await?;
 
@@ -485,7 +621,18 @@ pub async fn approve_ticket_request(
     request.requested_duration_seconds = Some(duration);
     request.resolved_by_user_id = admin_user_id;
     request.resolved_at = Some(now);
-    audit_decision(&request, admin_user_id);
+    audit_decision(
+        db,
+        &request,
+        admin_user_id,
+        Decision {
+            requester: Some(user.username.clone()),
+            role_name: Some(role.name.clone()),
+            via,
+            shown: Some(shown),
+        },
+    )
+    .await;
     AuditEvent::TicketRoleGranted {
         request_id: request.id,
         user_id: request.user_id,
@@ -500,19 +647,54 @@ pub async fn approve_ticket_request(
     Ok(Some(request))
 }
 
-fn audit_decision(request: &TicketRequest::Model, admin_user_id: Option<UserId>) {
-    info!(
-        target: "audit",
-        _type = "TicketApprovalDecided1",
-        request_id = %request.id,
-        user_id = %request.user_id,
-        role_id = request.role_id.map(|id| id.to_string()),
-        target_id = request.target_id.map(|id| id.to_string()),
-        actor_user_id = admin_user_id.map(|id| id.to_string()),
-        approved = request.status == TicketRequestStatus::Approved,
-        duration_seconds = request.requested_duration_seconds,
-        "Ticket request decided"
-    );
+/// What the audit log says about a decision beyond the request row
+struct Decision {
+    /// `None` when the user is gone
+    requester: Option<String>,
+    /// `None` for a request for a target, or a role that is gone
+    role_name: Option<String>,
+    via: TicketRequestDeniedVia,
+    /// The weight the approver was shown; `None` for a denial, which
+    /// carries none
+    shown: Option<RequestWeight>,
+}
+
+async fn audit_decision(
+    db: &impl ConnectionTrait,
+    request: &TicketRequest::Model,
+    admin_user_id: Option<UserId>,
+    decision: Decision,
+) {
+    // After the commit: a lookup that fails names nobody rather than
+    // undoing the decision
+    let decider = match admin_user_id {
+        Some(id) => User::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|u| u.username),
+        None => None,
+    };
+    AuditEvent::TicketRequestDecided {
+        request_id: request.id,
+        user_id: request.user_id,
+        username: decision.requester,
+        role_id: request.role_id,
+        role_name: decision.role_name,
+        target_id: request.target_id,
+        actor_user_id: admin_user_id,
+        actor_username: decider,
+        approved: request.status == TicketRequestStatus::Approved,
+        via: decision.via,
+        deny_reason: request
+            .deny_reason
+            .as_deref()
+            .map(|r| audit_text(r, MAX_DESCRIPTION_CHARS)),
+        shown: decision.shown,
+        duration_seconds: request.requested_duration_seconds,
+    }
+    .emit();
 }
 
 /// `via` records where the human denied it, for the requester to see
@@ -534,8 +716,8 @@ pub async fn deny_ticket_request(
     };
 
     let reason = reason.map(|r| {
-        if r.chars().count() > 2000 {
-            r.chars().take(2000).collect::<String>()
+        if r.chars().count() > MAX_DESCRIPTION_CHARS {
+            r.chars().take(MAX_DESCRIPTION_CHARS).collect::<String>()
         } else {
             r
         }
@@ -570,7 +752,33 @@ pub async fn deny_ticket_request(
     request.resolved_at = Some(now);
     request.deny_reason = reason;
     request.denied_via = Some(via);
-    audit_decision(&request, admin_user_id);
+    let requester = User::Entity::find_by_id(request.user_id)
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.username);
+    let role_name = match request.role_id {
+        Some(id) => Role::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.name),
+        None => None,
+    };
+    audit_decision(
+        db,
+        &request,
+        admin_user_id,
+        Decision {
+            requester,
+            role_name,
+            via,
+            shown: None,
+        },
+    )
+    .await;
     Ok(Some(request))
 }
 

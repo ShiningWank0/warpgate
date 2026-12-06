@@ -182,13 +182,12 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
-| `TicketActivationRefused1` | An approved request was not activated because its requester may no longer request the target |
 
 SSH logins and commands produce the existing session events under the
 agent's username: one session per SSH connection, an `SshExecRequested1` event
-and an exec recording for every command run in it. Requests, approvals and
-tickets produce the existing `TicketApprovalRequested1`,
-`TicketApprovalDecided1` and `TicketCreated1` events.
+and an exec recording for every command run in it. An agent's role
+requests, the refusals at filing and the decisions are in the audit log like
+a person's; see [Audit events](ssh-short-lived-access.md#audit-events).
 
 ## The `warpgate-agent` client
 
