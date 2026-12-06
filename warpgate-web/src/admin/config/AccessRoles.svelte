@@ -40,7 +40,10 @@
 
 <div class="container-max-md">
     <div class="page-summary-bar">
-        <h1>roles</h1>
+        <div>
+            <h1>roles</h1>
+            <div class="text-muted">which targets users can connect to</div>
+        </div>
         <a
             class="btn btn-primary ms-auto"
             href="/manage/access-roles/create"
