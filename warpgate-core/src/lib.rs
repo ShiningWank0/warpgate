@@ -26,6 +26,7 @@ pub mod rate_limiting;
 pub mod recordings;
 pub mod resources;
 mod secret_backend_registry;
+pub mod secret_masking;
 mod services;
 mod state;
 pub mod ticket_notifications;

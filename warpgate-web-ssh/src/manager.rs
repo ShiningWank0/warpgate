@@ -92,6 +92,12 @@ impl WebSshClientManager {
             return Err(WarpgateError::InvalidTarget);
         }
         let target_kind = TargetKind::from(&authorization.target().options);
+        let client_masked = warpgate_core::secret_masking::output_masked(
+            &services.db,
+            Some(user_id),
+            authorization.target().id,
+        )
+        .await;
 
         let cancel = CancellationToken::new();
         let server_handle = register_provisional_web_client_session(
@@ -120,6 +126,7 @@ impl WebSshClientManager {
             command_tx,
             services.recordings.clone(),
             shell_command_detection,
+            client_masked,
         ));
         session.forward_cancellation(abort_tx);
 
@@ -199,13 +206,18 @@ async fn relay_events(
                 session.set_phase(LiveSessionPhase::Connected).await;
             }
             RCEvent::Output(channel_id, data) => {
-                if session.on_output(channel_id, &data).await {
+                if let Some(data) = session.on_output(channel_id, data).await {
                     session
                         .push(ServerMessage::Output { channel_id, data })
                         .await;
                 }
             }
             RCEvent::Eof(channel_id) => {
+                if let Some(data) = session.finish_output(channel_id).await {
+                    session
+                        .push(ServerMessage::Output { channel_id, data })
+                        .await;
+                }
                 session.push(ServerMessage::Eof { channel_id }).await;
             }
             RCEvent::ExitStatus(channel_id, code) => {
@@ -214,6 +226,11 @@ async fn relay_events(
                     .await;
             }
             RCEvent::Close(channel_id) => {
+                if let Some(data) = session.finish_output(channel_id).await {
+                    session
+                        .push(ServerMessage::Output { channel_id, data })
+                        .await;
+                }
                 session.end_channel(channel_id).await;
                 session
                     .push(ServerMessage::ChannelClosed { channel_id })

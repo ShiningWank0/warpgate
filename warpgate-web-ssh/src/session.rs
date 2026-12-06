@@ -12,6 +12,7 @@ use warpgate_common::{TargetSSHOptions, TargetSessionId, UserId, UserSessionId};
 use warpgate_core::WarpgateServerHandle;
 use warpgate_core::recordings::{self, SessionRecordings, TerminalRecorder};
 use warpgate_db_entities::Target::TargetKind;
+use warpgate_protocol_ssh::output_mask::{ChannelMask, OutputStream};
 use warpgate_protocol_ssh::{
     ChannelAudit, ChannelOperation, PtyRequest, RCCommand, RCCommandReply, SshClientError,
     SshRecordingMetadata,
@@ -32,6 +33,13 @@ impl Sheddable for ServerMessage {
     }
 }
 
+/// A shell channel's recording and its masking of registered secret values
+/// (see `warpgate_core::secret_masking`)
+struct WebChannel {
+    audit: ChannelAudit,
+    mask: ChannelMask,
+}
+
 pub struct PendingHostKey {
     pub reply: oneshot::Sender<bool>,
 }
@@ -45,12 +53,14 @@ pub struct WebSshSession {
     /// Bound once the target is admitted; recordings need it, so no channel is opened before.
     target_session_id: OnceLock<TargetSessionId>,
     recordings: Arc<SessionRecordings>,
-    channel_audits: Arc<Mutex<HashMap<Uuid, ChannelAudit>>>,
+    channel_audits: Arc<Mutex<HashMap<Uuid, WebChannel>>>,
     /// Checked before every terminal: the user's roles must still give
     /// "any command" on the target
     terminal_access: TerminalAccess,
     /// `ssh.shell_command_detection`
     shell_command_detection: bool,
+    /// Whether the browser gets the output masked. The recording always does
+    client_masked: bool,
     pending_host_key: Arc<Mutex<Option<PendingHostKey>>>,
 }
 
@@ -67,6 +77,7 @@ impl WebSshSession {
         command_tx: UnboundedSender<(RCCommand, Option<RCCommandReply>)>,
         recordings: Arc<SessionRecordings>,
         shell_command_detection: bool,
+        client_masked: bool,
     ) -> Self {
         Self {
             core: WebSession::new(
@@ -86,6 +97,7 @@ impl WebSshSession {
             channel_audits: Arc::new(Mutex::new(HashMap::new())),
             terminal_access,
             shell_command_detection,
+            client_masked,
             pending_host_key: Arc::new(Mutex::new(None)),
         }
     }
@@ -140,7 +152,7 @@ impl WebSshSession {
         record: impl AsyncFnOnce(&mut ChannelAudit) -> recordings::Result<()>,
     ) -> bool {
         let result = match self.channel_audits.lock().await.get_mut(&channel_id) {
-            Some(audit) => record(audit).await,
+            Some(channel) => record(&mut channel.audit).await,
             None => Ok(()),
         };
         match result {
@@ -152,8 +164,17 @@ impl WebSshSession {
         }
     }
 
+    /// Records what masking still holds of the input, and forgets the channel
     pub async fn end_channel(&self, channel_id: Uuid) {
-        self.channel_audits.lock().await.remove(&channel_id);
+        let Some(mut channel) = self.channel_audits.lock().await.remove(&channel_id) else {
+            return;
+        };
+        let tail = channel.mask.finish_input();
+        if !tail.is_empty()
+            && let Err(error) = channel.audit.on_input(&tail).await
+        {
+            self.fail_on_recording_error(channel_id, error).await;
+        }
     }
 
     fn command(&self, cmd: RCCommand) -> Option<oneshot::Receiver<Result<(), SshClientError>>> {
@@ -202,7 +223,13 @@ impl WebSshSession {
             self.fail_on_recording_error(channel_id, error).await;
             return None;
         }
-        self.channel_audits.lock().await.insert(channel_id, audit);
+        self.channel_audits.lock().await.insert(
+            channel_id,
+            WebChannel {
+                audit,
+                mask: ChannelMask::default(),
+            },
+        );
 
         self.command(RCCommand::Channel(channel_id, ChannelOperation::OpenShell));
         self.command(RCCommand::Channel(
@@ -217,18 +244,69 @@ impl WebSshSession {
     }
 
     pub async fn send_input(&self, channel_id: Uuid, data: Bytes) {
-        if self
-            .audit(channel_id, async |audit| audit.on_input(&data).await)
-            .await
-        {
+        // Sent as it is; only the recorded copy is masked
+        let recorded = match self.channel_audits.lock().await.get_mut(&channel_id) {
+            Some(channel) => {
+                let masked = channel.mask.input(&data);
+                channel.audit.on_input(&masked).await
+            }
+            None => Ok(()),
+        };
+        if let Err(error) = recorded {
+            self.fail_on_recording_error(channel_id, error).await;
+        } else {
             self.command(RCCommand::Channel(channel_id, ChannelOperation::Data(data)));
         }
     }
 
-    /// `false` if the output could not be recorded. It must not be shown
-    pub async fn on_output(&self, channel_id: Uuid, data: &[u8]) -> bool {
-        self.audit(channel_id, async |audit| audit.on_output(data).await)
-            .await
+    /// What the browser gets of the output, recorded masked. `None` if it
+    /// could not be recorded: it must not be shown
+    pub async fn on_output(&self, channel_id: Uuid, data: Bytes) -> Option<Bytes> {
+        let recorded = match self.channel_audits.lock().await.get_mut(&channel_id) {
+            Some(channel) => {
+                let masked = channel.mask.output(OutputStream::Standard, &data);
+                channel.audit.on_output(&masked).await.map(|()| {
+                    if self.client_masked {
+                        masked.into()
+                    } else {
+                        data
+                    }
+                })
+            }
+            None => Ok(data),
+        };
+        match recorded {
+            Ok(data) => Some(data),
+            Err(error) => {
+                self.fail_on_recording_error(channel_id, error).await;
+                None
+            }
+        }
+    }
+
+    /// The end of the output: records what masking still holds, and returns
+    /// what the browser still has to get
+    pub async fn finish_output(&self, channel_id: Uuid) -> Option<Bytes> {
+        let recorded = match self.channel_audits.lock().await.get_mut(&channel_id) {
+            Some(channel) => {
+                let tail: Vec<u8> = channel
+                    .mask
+                    .finish_output()
+                    .into_iter()
+                    .flat_map(|(_, tail)| tail)
+                    .collect();
+                channel.audit.on_output(&tail).await.map(|()| tail)
+            }
+            None => Ok(vec![]),
+        };
+        match recorded {
+            Ok(tail) if self.client_masked && !tail.is_empty() => Some(tail.into()),
+            Ok(_) => None,
+            Err(error) => {
+                self.fail_on_recording_error(channel_id, error).await;
+                None
+            }
+        }
     }
 
     pub async fn resize_channel(&self, channel_id: Uuid, cols: u32, rows: u32) {

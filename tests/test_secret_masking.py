@@ -1,0 +1,232 @@
+"""Registered secret values: write-only in the admin API, masked in what an
+SSH exec session sends to the client (stdout and stderr, whatever the
+chunking), in its recording, and in the logs."""
+
+import base64
+import json
+import subprocess
+import time
+
+import requests
+
+from .api_client import admin_client, sdk
+from .conftest import ProcessManager
+from .test_recordings_s3 import _find_completed_terminal_recording
+from .test_ssh_proto import common_args, setup_user_and_target
+from .util import wait_port
+
+HEADERS = {"X-Warpgate-Token": "token-value"}
+SECRET = "Sup3r-Secret-Value-0123456789"
+MARKER = "[MASKED]"
+
+
+def _caller(wg):
+    api_url = f"https://localhost:{wg.http_port}/@warpgate/admin/api"
+
+    def call(method, path, **kwargs):
+        return requests.request(
+            method, f"{api_url}{path}", headers=HEADERS, verify=False, **kwargs
+        )
+
+    return call
+
+
+def _eventually(check, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.5)
+    return None
+
+
+def _logs_with(call, search, needle):
+    """The log entries found by `search`, once one contains `needle`"""
+
+    def found():
+        resp = call("POST", "/logs", json={"search": search})
+        return resp.text if resp.status_code == 200 and needle in resp.text else None
+
+    return _eventually(found)
+
+
+def _log(wg):
+    return wg.log_path.read_text(errors="replace") if wg.log_path.exists() else ""
+
+
+class TestSecretMasking:
+    def test_the_api_never_returns_a_value(self, processes: ProcessManager):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        call = _caller(wg)
+
+        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        assert resp.status_code == 201, resp.text
+        assert SECRET not in resp.text
+        created = resp.json()
+        assert set(created) == {"id", "name", "created", "updated"}
+
+        listed = call("GET", "/masked-secrets")
+        assert listed.status_code == 200
+        assert SECRET not in listed.text
+        assert [s["name"] for s in listed.json()] == ["db"]
+
+        # Refused: too short, blank, a name taken
+        for body, status in [
+            ({"name": "short", "value": "1234567"}, 400),
+            ({"name": "blank", "value": "        \n"}, 400),
+            ({"name": "db", "value": "another-value-123"}, 409),
+        ]:
+            resp = call("POST", "/masked-secrets", json=body)
+            assert resp.status_code == status, (body, resp.text)
+
+        # Rename only, then a new value
+        resp = call("PUT", f"/masked-secrets/{created['id']}", json={"name": "db-1"})
+        assert resp.status_code == 200, resp.text
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{created['id']}",
+            json={"name": "db-1", "value": SECRET + "-new"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert SECRET not in resp.text
+
+        resp = call("DELETE", f"/masked-secrets/{created['id']}")
+        assert resp.status_code == 204
+        assert call("GET", "/masked-secrets").json() == []
+
+        # Every change is audited by name, never with the value
+        logs = _logs_with(call, "MaskedSecret", "db-1")
+        assert logs, "no audit entry for the masked secret"
+        assert SECRET not in logs
+        assert SECRET not in _log(wg)
+
+    def test_an_ssh_session_never_shows_a_value(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.ssh_port)
+        url = f"https://localhost:{wg.http_port}"
+        call = _caller(wg)
+        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        assert resp.status_code == 201, resp.text
+
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        head, tail = SECRET[:9], SECRET[9:]
+        # The value in the command itself, split across writes (and so
+        # across SSH packets), on stderr, and next to bytes that must pass
+        command = (
+            f"echo 'whole {SECRET}'; "
+            f"printf 'before {head}'; sleep 0.5; printf '{tail} after\\n'; "
+            f"echo 'err {SECRET}' >&2; "
+            f"printf 'ends with {head}'"
+        )
+        client = processes.start_ssh_client(
+            f"{user.username}:{target.name}@localhost",
+            "-p",
+            str(wg.ssh_port),
+            *common_args,
+            command,
+            password="123",
+            stderr=subprocess.PIPE,
+        )
+        stdout, stderr = client.communicate(timeout=timeout)
+        assert client.returncode == 0, stderr
+        out = stdout.decode()
+        assert SECRET.encode() not in stdout
+        assert SECRET.encode() not in stderr
+        assert f"whole {MARKER}\n" in out
+        assert f"before {MARKER} after\n" in out
+        assert f"err {MARKER}" in stderr.decode()
+        # A tail that could still have become the value is released at the end
+        assert out.endswith(f"ends with {head}")
+
+        # The recording holds the masked output
+        recorded = _recorded(url)
+        assert SECRET.encode() not in recorded
+        assert MARKER.encode() in recorded
+
+        # So do the logs: the exec request names the command, masked
+        logs = _logs_with(call, "SshExecRequested1", MARKER)
+        assert logs, "the exec request is not in the log"
+        assert SECRET not in logs
+        assert SECRET not in _log(wg)
+
+
+    def test_a_role_can_show_the_values_to_the_client_only(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.ssh_port)
+        url = f"https://localhost:{wg.http_port}"
+        call = _caller(wg)
+        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        assert resp.status_code == 201, resp.text
+
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        with admin_client(url) as api:
+            (role,) = api.get_target_roles(target.id)
+
+        def unmasked(flag):
+            with admin_client(url) as api:
+                api.update_role_commands(
+                    role.id,
+                    sdk.RoleCommandsView(
+                        any_command=True, secrets_unmasked=flag, command_ids=[]
+                    ),
+                )
+
+        def run(word):
+            client = processes.start_ssh_client(
+                f"{user.username}:{target.name}@localhost",
+                "-p",
+                str(wg.ssh_port),
+                *common_args,
+                f"echo '{word} {SECRET}'",
+                password="123",
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = client.communicate(timeout=timeout)
+            assert client.returncode == 0, stderr
+            return stdout.decode()
+
+        # The role turns masking off: the client gets the value as it is...
+        unmasked(True)
+        assert f"shown {SECRET}\n" in run("shown")
+        # ...while the recording and the logs of the same session keep it masked
+        recorded = _recorded(url)
+        assert SECRET.encode() not in recorded
+        assert f"shown {MARKER}".encode() in recorded
+        logs = _logs_with(call, "SshExecRequested1", f"shown {MARKER}")
+        assert logs, "the exec request is not in the log"
+        assert SECRET not in logs
+        assert SECRET not in _log(wg)
+
+        # With the flag off again, a new channel is masked
+        unmasked(False)
+        out = run("hidden")
+        assert SECRET not in out
+        assert f"hidden {MARKER}\n" in out
+
+
+def _recording(url):
+    with admin_client(url) as api:
+        return _find_completed_terminal_recording(api)
+
+
+def _recorded(url):
+    """The bytes of the latest completed terminal recording"""
+    recording = _eventually(lambda: _recording(url))
+    assert recording is not None, "no completed terminal recording"
+    data = requests.get(
+        f"{url}/@warpgate/admin/api/recordings/{recording.id}/data",
+        headers=HEADERS,
+        verify=False,
+    ).text
+    return b"".join(
+        base64.b64decode(item.get("data") or item.get("snapshot") or "")
+        for item in map(json.loads, filter(None, data.splitlines()))
+    )

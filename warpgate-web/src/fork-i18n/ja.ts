@@ -176,6 +176,7 @@ const ja: Record<string, string> = {
     'Login protection': 'ログイン保護',
     Network: 'ネットワーク',
     'Secret backends': 'シークレットバックエンド',
+    'Masked secrets': 'マスクするシークレット',
     'LDAP servers': 'LDAP サーバー',
     // admin/config/CreateAdminRole.svelte
     'create admin role': '管理者ロールを作成',
@@ -761,6 +762,19 @@ const ja: Record<string, string> = {
         'シークレットバックエンドを使うと、Vault / OpenBao に保存されたパスワードや秘密鍵を参照できます',
     'Delete this secret backend?':
         'このシークレットバックエンドを削除しますか？',
+    // admin/config/masked-secrets/MaskedSecrets.svelte
+    'masked secrets': 'マスクするシークレット',
+    'Add a masked secret': 'マスクするシークレットを追加',
+    'Every occurrence of these values in SSH shell and exec output, recordings and logs is replaced with [MASKED]. Values are never shown again.':
+        'これらの値は、SSH のシェルと exec の出力、録画、ログに現れるたびに [MASKED] に置き換えられます。保存した値は二度と表示されません。',
+    'You have no permission to manage masked secrets.':
+        'マスクするシークレットを管理する権限がありません。',
+    'Value (at least 8 bytes)': '値（8 バイト以上）',
+    'New value (leave empty to keep the current one)':
+        '新しい値（空欄なら今の値のまま）',
+    'Register a password or token to keep it out of session output':
+        'パスワードやトークンを登録すると、セッションの出力に表示されなくなります',
+    'Delete this masked secret?': 'このマスクするシークレットを削除しますか？',
     // admin/config/target-groups/CreateTargetGroup.svelte
     'add a target group': 'ターゲットグループを追加',
     Color: '色',

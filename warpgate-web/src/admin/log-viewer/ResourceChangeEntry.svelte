@@ -10,6 +10,7 @@
         SecretBackend: 'secret backend',
         KnownHost: 'SSH known host',
         Parameters: 'parameters',
+        MaskedSecret: 'masked secret',
     }
 
     export interface ResourceChanged1 {

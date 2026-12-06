@@ -4,6 +4,7 @@ mod command_detector;
 mod common;
 mod keys;
 pub mod known_hosts;
+pub mod output_mask;
 mod server;
 mod sftp_audit;
 use std::fmt::Debug;

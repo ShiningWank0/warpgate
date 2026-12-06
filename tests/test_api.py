@@ -1386,6 +1386,36 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="get_masked_secrets",
+        permission="config_edit",
+        call=lambda api, r: api.get_masked_secrets_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        # A value under the minimum length: refused after the permission
+        # check, so nothing is registered on the shared server
+        id="create_masked_secret",
+        permission="config_edit",
+        call=lambda api, r: api.create_masked_secret_with_http_info(
+            sdk.CreateMaskedSecretRequest(name=f"s-{uuid4().hex[:12]}", value="short")
+        ),
+        expected_statuses={400},
+    ),
+    AdminApiTestCase(
+        id="update_masked_secret",
+        permission="config_edit",
+        call=lambda api, r: api.update_masked_secret_with_http_info(
+            str(uuid4()), sdk.UpdateMaskedSecretRequest(name="missing")
+        ),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
+        id="delete_masked_secret",
+        permission="config_edit",
+        call=lambda api, r: api.delete_masked_secret_with_http_info(str(uuid4())),
+        expected_statuses={404},
+    ),
+    AdminApiTestCase(
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),

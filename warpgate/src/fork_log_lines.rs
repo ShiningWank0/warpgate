@@ -2,6 +2,9 @@
 //! field or message (a name, or a value a client sent) is written as `\n`
 //! or `\r`, so it cannot start what looks like another log line. The JSON
 //! log already escapes them.
+//!
+//! Registered secret values are masked here too (see
+//! `warpgate_core::secret_masking`), before line breaks are escaped.
 
 use std::io;
 
@@ -24,7 +27,8 @@ pub struct OneLineWriter<W>(W);
 
 impl<W: io::Write> io::Write for OneLineWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write_all(&one_line(buf))?;
+        let masked = warpgate_core::secret_masking::mask_bytes(buf);
+        self.0.write_all(&one_line(&masked))?;
         Ok(buf.len())
     }
 

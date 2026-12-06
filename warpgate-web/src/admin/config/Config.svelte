@@ -53,6 +53,10 @@
             asyncComponent: () =>
                 import('./secret-backends/SecretBackends.svelte'),
         }),
+        '/masked-secrets': wrap({
+            asyncComponent: () =>
+                import('./masked-secrets/MaskedSecrets.svelte'),
+        }),
     }
 
     useSidebar(() => [
@@ -91,6 +95,10 @@
         {
             title: 'Secret backends',
             href: '/config/secret-backends',
+        },
+        {
+            title: 'Masked secrets',
+            href: '/config/masked-secrets',
         },
         {
             title: 'LDAP servers',

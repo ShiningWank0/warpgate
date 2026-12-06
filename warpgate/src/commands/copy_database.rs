@@ -68,6 +68,7 @@ macro_rules! with_every_table_in_order {
             SlackOutbox,
             SlackCursor,
             ChatIntegrationSettings,
+            MaskedSecret,
         ];
     };
 }
