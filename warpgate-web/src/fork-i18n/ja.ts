@@ -183,18 +183,6 @@ const ja: Record<string, string> = {
     // admin/config/CreateRole.svelte
     'add a role': 'ロールを追加',
     'Create role': 'ロールを作成',
-    // admin/config/CreateTicket.svelte
-    'ticket created': 'チケットを作成しました',
-    "The secret is only shown once - you won't be able to see it again.":
-        'シークレットは一度だけ表示されます。再び表示することはできません。',
-    Done: '完了',
-    'create an access ticket': 'アクセスチケットを作成',
-    'Authorize as user': '許可するユーザー',
-    Target: 'ターゲット',
-    'Optional description': '説明（任意）',
-    'Expiry (optional)': '有効期限（任意）',
-    'Number of uses (optional)': '使用回数（任意）',
-    'Create ticket': 'チケットを作成',
     // admin/config/CreateUser.svelte
     'You have no permission to create users.':
         'ユーザーを作成する権限がありません。',
@@ -274,6 +262,7 @@ const ja: Record<string, string> = {
         'グローバルパラメーターを編集する権限がありません。',
     'Default auth policy for new users': '新規ユーザーのデフォルト認証ポリシー',
     // admin/config/ReplaceKeyFlow.svelte
+    Done: '完了',
     'Replace key': '鍵を入れ替える',
     'The target now uses the new key.':
         'ターゲットは新しい鍵を使うようになりました。',
@@ -337,9 +326,8 @@ const ja: Record<string, string> = {
     'No known hosts': '既知のホストなし',
     // admin/config/Tickets.svelte
     tickets: 'チケット',
-    'Create a ticket': 'チケットを作成',
-    'Tickets are narrow credential that grant a user temporary access to a specific target that they might not normally have access to. Tickets also bypass other authentication credentials, allowing programmatic access.':
-        'チケットは、通常はアクセスできない特定のターゲットへの一時的なアクセスをユーザーに付与する、範囲を限定した認証情報です。チケットは他の認証情報も不要にするため、プログラムからのアクセスが可能になります。',
+    'Tickets issued by earlier versions. New tickets cannot be created: grant a role until a set time instead.':
+        '以前の版で発行したチケットです。新しいチケットは作成できません。代わりに期限付きでロールを付与してください。',
     'If enabled in': 'ユーザー自身によるチケットの申請は、',
     ', users can also request tickets themselves.':
         'で有効にすると利用できます。',
@@ -1237,6 +1225,7 @@ const ja: Record<string, string> = {
     Live: 'ライブ',
     'Go live': 'ライブ表示に切り替え',
     // admin/status/AgentReport.svelte
+    Target: 'ターゲット',
     'You have no permission to view agent reports.':
         'エージェントレポートを閲覧する権限がありません。',
     unknown: '不明',

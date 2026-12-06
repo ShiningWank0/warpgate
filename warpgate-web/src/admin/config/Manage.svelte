@@ -76,9 +76,6 @@
         '/tickets': wrap({
             asyncComponent: () => import('./Tickets.svelte'),
         }),
-        '/tickets/create': wrap({
-            asyncComponent: () => import('./CreateTicket.svelte'),
-        }),
         '/target-groups/create': wrap({
             asyncComponent: () =>
                 import('./target-groups/CreateTargetGroup.svelte'),

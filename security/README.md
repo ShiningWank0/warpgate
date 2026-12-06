@@ -70,6 +70,7 @@ flowchart LR
 
 | 判定 | 判定する場所 | 確認方法 |
 | --- | --- | --- |
+| ターゲットへのチケットを新しく作らない（管理 API の作成は誰に対しても 403 で、`TicketCreationRefused1` を残す。プログラムのコードはチケットの行を組み立てず、挿入もしない） | `warpgate-admin/src/api/tickets_list.rs` の `api_create_ticket`。コードの検査は `security/no_ticket_insert.py`（CI の `No ticket is written by program code`） | ソースの検査とそのテスト、e2e（`test_ticket_creation_refused.py`）。以前の版のターゲットへの申請は承認できない（SQLite、`security_invariant_a_request_for_a_target_never_becomes_a_ticket`） |
 | チケットの使用（期限、残回数、1回の消費） | `warpgate-common/src/ticket_policy.rs` の `decide_redemption` を行ロック下で呼ぶ | Kani、SQLite、e2e |
 | 短期専用モード（有限期限、残り1回、上限以内の寿命） | 同上（`max_ttl`） | Kani、SQLite、e2e |
 | 短期専用モードで Web SSH を無効化 | `warpgate-web-ssh/src/manager.rs` | なし（テストなし） |
@@ -111,6 +112,7 @@ flowchart LR
 | 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
 | 登録した値のマスク（SSH の出力、録画、ログで、どのバイトを送り、保留し、置き換えるか） | `warpgate-common/src/secret_mask.rs` の `Masker` と照合表 `Patterns`。`warpgate-core/src/secret_masking.rs`、`warpgate-protocol-ssh/src/output_mask.rs` から使う | Kani（`Masker`）、Rust（`Patterns` を含む全数テストとプロパティテスト）、e2e（`test_secret_masking.py`） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
+| プログラムのコードがチケットを書き込まないこと | `security/no_ticket_insert.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
 | 利用者ごとに「無効」にした入り口（どの認証情報の組み合わせでも、チケットでも API トークンでも入れない。無効にしていない入り口は今までどおり） | `warpgate-common/src/auth/entry_point_policy.rs` の `gate`。ログインは `policy.rs` の `EntryPointPolicy`（`get_credential_policy` が MFA を含む全体の外側に置く）、チケットは `validate_ticket`、API トークンは `user_for_api_token`（HTTP）と Kubernetes の `authenticate_kubernetes_user` が、`refused_at_entry_point` を通して同じ `gate` を呼ぶ | Kani（`entry_point_policy`）、Rust（`policy.rs` で 6 種類の認証情報の全部分集合 × 全プロトコル × 4 種類のポリシー）、e2e |
 
@@ -346,4 +348,27 @@ clippy の `disallowed_methods` ではなくソースを読む検査にしたの
 ```sh
 python3 -m unittest discover -s security -p 'test_no_process_launch.py'
 python3 security/no_process_launch.py
+```
+
+## チケットを書き込まない
+
+ターゲットへのチケットはもう発行しません。期限付きのアクセスは、期限まで付与するロールです。
+管理 API の作成（`POST /tickets`）はどの管理者にも 403 を返して `TicketCreationRefused1` を残し、
+行を書き込むコードはありません。[`no_ticket_insert.py`](no_ticket_insert.py) は
+リポジトリ直下のすべてのクレート（`vendor/` を除く）の Rust ソースを読み、次のものがあれば失敗します。
+
+- `Ticket::ActiveModel`（まとめた import の `Ticket::{ActiveModel, ...}` も含む）
+- `Ticket::Entity::insert`・`insert_many`、`into_table(...Ticket...)`
+- チケットのモジュールの glob import（`Ticket::*`）と別名（`Ticket as T`）。上の 2 つを隠せるため
+- `tickets` 表への挿入の SQL（文字列の `INSERT INTO tickets`、`into_table("tickets")`）
+
+テストのコード（`tests/`・`benches/`・`examples/`、ビルドスクリプト、`#[cfg(test)]` の要素とモジュール）は
+対象外です。テストは、以前の版で作ったチケットが今どう動くかを確かめるために行を書き込みます
+（e2e は `tests/util.py` の `seed_ticket` で SQLite に直接書きます）。`warpgate copy-database` は
+すべての表の既存の行を別の DB に写す汎用の関数で、表の名前を書かないので検出されず、新しい
+付与も作りません。既存のチケットの読み出し、使用、削除はこれまでどおりです。
+
+```sh
+python3 -m unittest discover -s security -p 'test_no_ticket_insert.py'
+python3 security/no_ticket_insert.py
 ```

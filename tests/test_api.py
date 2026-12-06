@@ -415,22 +415,26 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.get_tickets_with_http_info(),
         expected_statuses={200},
     ),
+    # Tickets for a target are no longer issued: refused for every admin,
+    # whatever their permissions
     AdminApiTestCase(
         id="create_ticket",
-        permission="tickets_create",
+        permission=None,
         call=lambda api, r: api.create_ticket_with_http_info(
             sdk.CreateTicketRequest(
                 username=r["username"],
                 target_name=r["target_name"],
             ),
         ),
-        expected_statuses={201},
+        expected_statuses={403},
     ),
+    # No ticket can be made on this Postgres-backed node, so the id names
+    # none: the permission is checked before the lookup
     AdminApiTestCase(
         id="delete_ticket",
         permission="tickets_delete",
         call=lambda api, r: api.delete_ticket_with_http_info(r["ticket_id"]),
-        expected_statuses={204},
+        expected_statuses={404},
     ),
     AdminApiTestCase(
         id="add_ssh_known_host",
@@ -1556,12 +1560,7 @@ def api_test_resources(
     resources["target_id"] = target.id
     resources["target_name"] = target.name
 
-    ticket = ac.create_ticket(
-        sdk.CreateTicketRequest(
-            username=resources["username"], target_name=resources["target_name"]
-        )
-    )
-    resources["ticket_id"] = ticket.ticket.id
+    resources["ticket_id"] = str(uuid4())
 
     pw = ac.create_password_credential(
         resources["user_id"], sdk.NewPasswordCredential(password="123")

@@ -170,18 +170,17 @@ def _round_trip(admin: Admin):
     assert admin_role["name"] == names["admin_role"]
     admin.post(f"/users/{user['id']}/admin-roles/{admin_role['id']}")
 
-    ticket = admin.post(
+    # Tickets for a target are no longer issued, whatever the names
+    admin.post(
         "/tickets",
         {
             "username": names["user"],
             "target_name": names["target"],
             "description": "一時的な作業",
         },
-    )["ticket"]
-    assert ticket["username"] == names["user"]
-    assert ticket["target"] == names["target"]
-    assert ticket["description"] == "一時的な作業"
-    assert ticket["id"] in [t["id"] for t in admin.get("/tickets")]
+        expect=403,
+    )
+    assert names["target"] not in [t["target"] for t in admin.get("/tickets")]
 
     # Search by part of the name, as typed in the admin UI
     assert [u["id"] for u in admin.get("/users", search=f"太郎-{s}")] == [user["id"]]
@@ -217,7 +216,6 @@ def _round_trip(admin: Admin):
     )
     assert admin.get(f"/role/{role['id']}")["name"] == f"運用担当-{s}"
 
-    admin.delete(f"/tickets/{ticket['id']}")
     admin.delete(f"/targets/{target['id']}")
     admin.delete(f"/target-groups/{group['id']}")
     admin.delete(f"/users/{user['id']}/admin-roles/{admin_role['id']}")

@@ -100,9 +100,14 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
-def strip_comments_and_literals(source: str) -> str:
-    """Return the source with comments and string/char literals blanked"""
+def strip_comments_and_literals(source: str, keep_literals: bool = False) -> str:
+    """Return the source with comments and string/char literals blanked.
+    With `keep_literals`, only comments are blanked"""
     out: list[str] = []
+
+    def literal(text: str) -> str:
+        return text if keep_literals else _blank(text)
+
     i = 0
     n = len(source)
 
@@ -142,7 +147,7 @@ def strip_comments_and_literals(source: str) -> str:
             start = i + raw.end()
             end = source.find(closing, start)
             end = n if end == -1 else end + len(closing)
-            out.append(_blank(source[i:end]))
+            out.append(literal(source[i:end]))
             i = end
             continue
         prefixed = (ch in "bc" and nxt == '"') and not is_ident(prev)
@@ -150,7 +155,7 @@ def strip_comments_and_literals(source: str) -> str:
             j = i + (2 if prefixed else 1)
             while j < n and source[j] != '"':
                 j += 2 if source[j] == "\\" else 1
-            out.append(_blank(source[i : j + 1]))
+            out.append(literal(source[i : j + 1]))
             i = j + 1
             continue
         if ch == "'" or (ch == "b" and nxt == "'" and not is_ident(prev)):
@@ -158,11 +163,11 @@ def strip_comments_and_literals(source: str) -> str:
             if q + 1 < n and source[q + 1] == "\\":
                 end = source.find("'", q + 2)
                 if end != -1:
-                    out.append(_blank(source[i : end + 1]))
+                    out.append(literal(source[i : end + 1]))
                     i = end + 1
                     continue
             elif q + 2 < n and source[q + 2] == "'":
-                out.append(_blank(source[i : q + 3]))
+                out.append(literal(source[i : q + 3]))
                 i = q + 3
                 continue
             # A lifetime or a label
