@@ -1,5 +1,6 @@
 import pytest
 import requests
+import time
 from uuid import uuid4
 
 from .api_client import admin_client, sdk
@@ -202,6 +203,81 @@ class TestTicketRequests:
                 json={"role_name": role.name, "duration_seconds": 600},
             )
             assert resp.status_code == 409
+        finally:
+            _disable_self_service(url)
+
+    def test_requests_and_decisions_are_in_the_audit_log(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """Who filed which request with what reason, how it was decided, and
+        a request refused at filing, all in the stored audit log."""
+        url = f"https://localhost:{shared_wg.http_port}"
+        with admin_client(url) as api:
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+        try:
+            session = self._login(url, user.username)
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "duration_seconds": 600,
+                    "description": "deploy\nthe fix",
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            request_id = resp.json()["request"]["id"]
+            with admin_client(url) as api:
+                api.approve_ticket_request(request_id)
+            # Held now: refused at filing
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={"role_name": role.name, "duration_seconds": 600},
+            )
+            assert resp.status_code == 409
+
+            def events():
+                with admin_client(url) as api:
+                    entries = api.get_logs(
+                        sdk.GetLogsRequest(related_users=user.id, limit=100)
+                    )
+                return {
+                    (e.values or {}).get("_type"): e.values or {} for e in entries
+                }
+
+            deadline = time.time() + 15
+            wanted = {
+                "TicketApprovalRequested1",
+                "TicketApprovalDecided1",
+                "TicketRoleGranted1",
+                "TicketRequestRefused1",
+            }
+            while not wanted <= events().keys():
+                assert time.time() < deadline, events().keys()
+                time.sleep(0.5)
+            found = events()
+
+            requested = found["TicketApprovalRequested1"]
+            assert requested["request_id"] == request_id
+            assert requested["username"] == user.username
+            assert str(requested["is_agent"]).lower() == "false"
+            assert requested["role_name"] == role.name
+            assert requested["description"] == "deploy the fix"
+            assert str(requested["any_command"]).lower() == "false"
+            assert str(requested["secrets_unmasked"]).lower() == "false"
+
+            decided = found["TicketApprovalDecided1"]
+            assert decided["request_id"] == request_id
+            assert str(decided["approved"]).lower() == "true"
+            assert decided["via"] == "admin"
+            assert decided["username"] == user.username
+            assert decided["role_name"] == role.name
+            assert found["TicketRoleGranted1"]["request_id"] == request_id
+
+            refused = found["TicketRequestRefused1"]
+            assert refused["reason"] == "already_held"
+            assert refused["role_name"] == role.name
         finally:
             _disable_self_service(url)
 

@@ -126,6 +126,23 @@ answers 409; a chat press is told the request changed, and the post is
 updated with the marker so the next press decides. A role that became
 lighter is approved as usual.
 
+### Audit events
+
+The audit log records who filed which request, with what reason, and how
+it was decided. Reasons are written on one line and cut at 2000
+characters.
+
+| Event | When | Carries |
+| --- | --- | --- |
+| `TicketApprovalRequested1` | A request was filed | Request id, requester id and name, whether it is an agent, role, duration, reason, and the role's weight at filing (`any_command`, `secrets_unmasked`) |
+| `TicketRequestRefused1` | A request was refused when it was filed | Requester id and name, whether it is an agent, the role name as asked, duration, reason, and why (`disabled`, `unknown_role`, `not_requestable`, `not_eligible`, `already_held`, `already_pending`, `no_role`, `description_required`, `description_too_long`, `invalid_duration`, `duration_above_maximum`, `no_duration`, `ticket_session`) |
+| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`) |
+| `TicketRoleGranted1` | An approval granted the role | Request id (the same as in `TicketApprovalDecided1`), requester, role, and when the grant ends |
+
+The requester is told less than `TicketRequestRefused1` records: an
+unknown role, one that is not requestable and one they may not request all
+answer "not found".
+
 ### Requests filed before roles
 
 Requests for a target, filed before requests asked for a role, cannot be

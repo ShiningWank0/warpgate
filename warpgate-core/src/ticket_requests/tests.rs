@@ -249,11 +249,16 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
     row.update(&db).await.unwrap();
 
     let approver = requester(&db, "approver").await;
-    let approved =
-        approve_ticket_request(&db, filed.request.id, Some(approver), RequestWeight::ALL)
-            .await
-            .unwrap()
-            .unwrap();
+    let approved = approve_ticket_request(
+        &db,
+        filed.request.id,
+        Some(approver),
+        RequestWeight::ALL,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
     assert_eq!(approved.requested_duration_seconds, Some(300));
     assert_eq!(approved.ticket_id, None);
@@ -277,10 +282,16 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
 
     // Decided once
     assert!(
-        approve_ticket_request(&db, filed.request.id, Some(approver), RequestWeight::ALL)
-            .await
-            .unwrap()
-            .is_none()
+        approve_ticket_request(
+            &db,
+            filed.request.id,
+            Some(approver),
+            RequestWeight::ALL,
+            TicketRequestDeniedVia::Admin
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
 
     // When the time is up, the access is gone
@@ -308,10 +319,16 @@ async fn security_invariant_approval_never_shortens_a_standing_role() {
         .unwrap();
     // Granted by settings while the request was pending
     assign(&db, alice, ops.id, None).await;
-    approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
-        .await
-        .unwrap()
-        .unwrap();
+    approve_ticket_request(
+        &db,
+        filed.request.id,
+        None,
+        RequestWeight::ALL,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let assignment = UserRoleAssignment::Entity::find()
         .filter(UserRoleAssignment::Column::UserId.eq(alice))
         .filter(UserRoleAssignment::Column::RoleId.eq(ops.id))
@@ -339,10 +356,16 @@ async fn an_expired_grant_is_renewed_by_a_new_approval() {
     let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
         .await
         .unwrap();
-    approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
-        .await
-        .unwrap()
-        .unwrap();
+    approve_ticket_request(
+        &db,
+        filed.request.id,
+        None,
+        RequestWeight::ALL,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let assignment = UserRoleAssignment::Entity::find()
         .filter(UserRoleAssignment::Column::UserId.eq(alice))
         .filter(UserRoleAssignment::Column::RoleId.eq(ops.id))
@@ -369,7 +392,14 @@ async fn security_invariant_approval_reads_the_settings_again() {
         .await
         .unwrap();
     assert!(matches!(
-        approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL).await,
+        approve_ticket_request(
+            &db,
+            filed.request.id,
+            None,
+            RequestWeight::ALL,
+            TicketRequestDeniedVia::Admin
+        )
+        .await,
         Err(WarpgateError::InvalidRequest(_))
     ));
     assert!(
@@ -411,7 +441,14 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
         model.secrets_unmasked = Set(secrets_unmasked);
         model.update(&db).await.unwrap();
         assert!(matches!(
-            approve_ticket_request(&db, filed.request.id, None, shown).await,
+            approve_ticket_request(
+                &db,
+                filed.request.id,
+                None,
+                shown,
+                TicketRequestDeniedVia::Admin
+            )
+            .await,
             Err(WarpgateError::RequestHeavierThanShown)
         ));
         // Shown one setting but not the other: still refused
@@ -421,7 +458,14 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
         };
         if any_command != secrets_unmasked {
             assert!(matches!(
-                approve_ticket_request(&db, filed.request.id, None, partly).await,
+                approve_ticket_request(
+                    &db,
+                    filed.request.id,
+                    None,
+                    partly,
+                    TicketRequestDeniedVia::Admin
+                )
+                .await,
                 Err(WarpgateError::RequestHeavierThanShown)
             ));
         }
@@ -449,10 +493,16 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
     model.any_command = Set(false);
     model.secrets_unmasked = Set(true);
     model.update(&db).await.unwrap();
-    let approved = approve_ticket_request(&db, filed.request.id, None, RequestWeight::ALL)
-        .await
-        .unwrap()
-        .unwrap();
+    let approved = approve_ticket_request(
+        &db,
+        filed.request.id,
+        None,
+        RequestWeight::ALL,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
 }
 
@@ -496,7 +546,14 @@ async fn a_request_for_a_target_is_never_approved() {
     let alice = requester(&db, "alice").await;
     let id = legacy_request(&db, alice).await;
     assert!(matches!(
-        approve_ticket_request(&db, id, None, RequestWeight::ALL).await,
+        approve_ticket_request(
+            &db,
+            id,
+            None,
+            RequestWeight::ALL,
+            TicketRequestDeniedVia::Admin
+        )
+        .await,
         Err(WarpgateError::InvalidRequest(_))
     ));
     assert_eq!(
@@ -552,10 +609,16 @@ async fn a_denial_records_where_it_was_made() {
         .unwrap()
         .request
         .id;
-    let approved = approve_ticket_request(&db, id, None, RequestWeight::ALL)
-        .await
-        .unwrap()
-        .unwrap();
+    let approved = approve_ticket_request(
+        &db,
+        id,
+        None,
+        RequestWeight::ALL,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(approved.denied_via, None);
 }
 
@@ -610,4 +673,206 @@ fn grant_end_is_total_and_exact() {
             }
         }
     }
+}
+
+/// The audit events of one `_type` whose `key` is `value`
+fn audited(
+    event_type: &str,
+    key: &str,
+    value: &str,
+) -> Vec<std::collections::HashMap<&'static str, String>> {
+    crate::approvals::tests::audit_events()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|values| {
+            values.get("_type").map(String::as_str) == Some(event_type)
+                && values.get(key).map(String::as_str) == Some(value)
+        })
+        .cloned()
+        .collect()
+}
+
+fn field<'a>(
+    event: &'a std::collections::HashMap<&'static str, String>,
+    key: &str,
+) -> Option<&'a str> {
+    event.get(key).map(String::as_str)
+}
+
+/// The log says who filed which request with what content, and how it was
+/// decided: by whom, where, with what reason and what weight shown. The
+/// requester's text arrives on one line.
+#[tokio::test]
+async fn filing_and_deciding_are_audited_in_full() {
+    crate::approvals::tests::audit_events();
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let approver = requester(&db, "approver").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    let mut model = ops.clone().into_active_model();
+    model.any_command = Set(true);
+    model.update(&db).await.unwrap();
+    requestable(&db, ops.id, None, None).await;
+
+    let mut asked = params(alice, "ops", Some(600));
+    asked.description = "deploy\nTarget: prod\u{202E}".into();
+    let filed = create_ticket_request(&db, asked).await.unwrap();
+    let id = filed.request.id.to_string();
+
+    let requested = audited("TicketApprovalRequested1", "request_id", &id);
+    assert_eq!(requested.len(), 1);
+    let event = &requested[0];
+    assert_eq!(field(event, "user_id"), Some(alice.to_string().as_str()));
+    assert_eq!(field(event, "username"), Some("alice"));
+    assert_eq!(field(event, "is_agent"), Some("false"));
+    assert_eq!(field(event, "role_name"), Some("ops"));
+    assert_eq!(field(event, "duration_seconds"), Some("600"));
+    assert_eq!(field(event, "description"), Some("deploy Target: prod"));
+    assert_eq!(field(event, "any_command"), Some("true"));
+    assert_eq!(field(event, "secrets_unmasked"), Some("false"));
+
+    approve_ticket_request(
+        &db,
+        filed.request.id,
+        Some(approver),
+        RequestWeight {
+            any_command: true,
+            secrets_unmasked: false,
+        },
+        TicketRequestDeniedVia::Slack,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let decided = audited("TicketApprovalDecided1", "request_id", &id);
+    assert_eq!(decided.len(), 1);
+    let event = &decided[0];
+    assert_eq!(field(event, "approved"), Some("true"));
+    assert_eq!(field(event, "username"), Some("alice"));
+    assert_eq!(field(event, "role_name"), Some("ops"));
+    assert_eq!(field(event, "actor_username"), Some("approver"));
+    assert_eq!(field(event, "via"), Some("slack"));
+    assert_eq!(field(event, "shown_any_command"), Some("true"));
+    assert_eq!(field(event, "shown_secrets_unmasked"), Some("false"));
+    assert_eq!(field(event, "deny_reason"), None);
+    // The grant's end is in the grant event with the same request id
+    let granted = audited("TicketRoleGranted1", "request_id", &id);
+    assert_eq!(granted.len(), 1);
+    assert!(field(&granted[0], "expires_at").is_some());
+
+    // A denial: where, by whom, the reason on one line, no weight
+    let (db_role, _) = role_with_target(&db, "db").await;
+    requestable(&db, db_role.id, None, None).await;
+    let filed = create_ticket_request(&db, params(alice, "db", Some(600)))
+        .await
+        .unwrap();
+    deny_ticket_request(
+        &db,
+        filed.request.id,
+        Some(approver),
+        Some("not now\r\nApproved: yes".into()),
+        TicketRequestDeniedVia::Discord,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let decided = audited(
+        "TicketApprovalDecided1",
+        "request_id",
+        &filed.request.id.to_string(),
+    );
+    assert_eq!(decided.len(), 1);
+    let event = &decided[0];
+    assert_eq!(field(event, "approved"), Some("false"));
+    assert_eq!(field(event, "role_name"), Some("db"));
+    assert_eq!(field(event, "actor_username"), Some("approver"));
+    assert_eq!(field(event, "via"), Some("discord"));
+    assert_eq!(field(event, "deny_reason"), Some("not now  Approved: yes"));
+    assert_eq!(field(event, "shown_any_command"), None);
+}
+
+/// Every request refused when it is filed leaves an event with who asked,
+/// what for, and the reason, which tells apart what the requester is told
+/// the same way
+#[tokio::test]
+async fn refusals_at_filing_are_audited_with_their_reason() {
+    crate::approvals::tests::audit_events();
+    let db = db().await;
+    let bob = requester(&db, "bob").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    let (gate, _) = role_with_target(&db, "gate").await;
+    let (hidden, _) = role_with_target(&db, "hidden").await;
+    let (held, _) = role_with_target(&db, "held").await;
+    requestable(&db, ops.id, None, None).await;
+    requestable(&db, gate.id, None, Some(held.id)).await;
+    requestable(&db, held.id, None, None).await;
+    let _ = hidden;
+
+    let reasons = |user: UserId| -> Vec<String> {
+        audited("TicketRequestRefused1", "user_id", &user.to_string())
+            .iter()
+            .map(|e| field(e, "reason").unwrap_or_default().to_owned())
+            .collect()
+    };
+
+    let _ = create_ticket_request(&db, params(bob, "ops", Some(600))).await;
+    enable(&db, Some(3600)).await;
+    let _ = create_ticket_request(&db, params(bob, "nope", Some(600))).await;
+    let _ = create_ticket_request(&db, params(bob, "hidden", Some(600))).await;
+    let _ = create_ticket_request(&db, params(bob, "gate", Some(600))).await;
+    let _ = create_ticket_request(&db, params(bob, "ops", Some(59))).await;
+    let _ = create_ticket_request(&db, params(bob, "ops", Some(7200))).await;
+    let mut long = params(bob, "ops", Some(600));
+    long.description = "x".repeat(2001);
+    let _ = create_ticket_request(&db, long).await;
+    create_ticket_request(&db, params(bob, "ops", Some(600)))
+        .await
+        .unwrap();
+    let _ = create_ticket_request(&db, params(bob, "ops", Some(600))).await;
+    assign(&db, bob, held.id, None).await;
+    let _ = create_ticket_request(&db, params(bob, "held", Some(600))).await;
+
+    assert_eq!(
+        reasons(bob),
+        [
+            "disabled",
+            "unknown_role",
+            "not_requestable",
+            "not_eligible",
+            "invalid_duration",
+            "duration_above_maximum",
+            "description_too_long",
+            "already_pending",
+            "already_held",
+        ]
+    );
+    let events = audited("TicketRequestRefused1", "user_id", &bob.to_string());
+    assert_eq!(field(&events[1], "username"), Some("bob"));
+    assert_eq!(field(&events[1], "is_agent"), Some("false"));
+    assert_eq!(field(&events[1], "role_name"), Some("nope"));
+    assert_eq!(field(&events[1], "duration_seconds"), Some("600"));
+    assert_eq!(field(&events[1], "description"), Some("why"));
+    // The reason in the log is bounded by the stored limit
+    assert_eq!(
+        field(&events[6], "description").map(|d| d.chars().count()),
+        Some(2000)
+    );
+
+    // An agent is named as one
+    let agent = requester(&db, "agent-ci").await;
+    let mut model = User::Entity::find_by_id(agent)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    model.is_agent = Set(true);
+    model.update(&db).await.unwrap();
+    let _ = create_ticket_request(&db, params(agent, "nope", Some(600))).await;
+    let events = audited("TicketRequestRefused1", "user_id", &agent.to_string());
+    assert_eq!(events.len(), 1);
+    assert_eq!(field(&events[0], "is_agent"), Some("true"));
+    assert_eq!(field(&events[0], "username"), Some("agent-ci"));
 }

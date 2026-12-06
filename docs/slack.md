@@ -90,7 +90,7 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 
 監査ログには次のものが残ります。
 
-- `TicketApprovalDecided1`: 決定した Warpgate ユーザー
+- `TicketApprovalDecided1`: 決定した Warpgate ユーザー、決定した場所(`via` は `slack`)、承認では表示されていた重さ
 - `SlackTicketDecision1`: 押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
 - `SlackTicketDecisionRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`unlinked`、`own_request`、`cannot_approve` など)
 - `TicketRoleGranted1`: 承認で付与したロールと、その終わる時刻
