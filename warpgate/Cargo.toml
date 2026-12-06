@@ -69,7 +69,10 @@ warpgate-tls = { path = "../warpgate-tls" }
 yaml_serde = { version = "0.10", default-features = false }
 
 [dev-dependencies]
+poem.workspace = true
 tempfile = "3"
+tokio-rustls.workspace = true
+warpgate-common-http = { path = "../warpgate-common-http" }
 
 [features]
 default = ["sqlite"]

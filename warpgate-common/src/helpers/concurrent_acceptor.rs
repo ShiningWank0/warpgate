@@ -2,12 +2,13 @@ use std::future::Future;
 use std::io::Result as IoResult;
 use std::time::Duration;
 
+use futures::StreamExt;
+use futures::stream::{BoxStream, unfold};
 use poem::http::uri::Scheme;
 use poem::listener::Acceptor;
 use poem::web::{LocalAddr, RemoteAddr};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::helpers::net::connection_setup_slots;
@@ -26,10 +27,18 @@ const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// This prevents a stalled peer from holding up the queue
 ///
 /// Backpressure path is poem -> `connections` channel -> OS socket
+///
+/// The inner acceptor (and so the listen socket) is owned by this value and
+/// driven from [`Acceptor::accept`], not from a background task: dropping a
+/// `ConcurrentAcceptor` closes the socket before `drop` returns, so the same
+/// address can be bound again right away. Connections that already finished
+/// setup are not affected; ones still in setup are dropped.
 pub struct ConcurrentAcceptor<Io> {
     local_addr: Vec<LocalAddr>,
     connections: mpsc::Receiver<IoResult<Accepted<Io>>>,
-    accept_loop: JoinHandle<()>,
+    /// Takes one connection from the inner acceptor and spawns its setup per
+    /// item (`Err` = the inner accept failed)
+    accept_next: BoxStream<'static, IoResult<()>>,
 }
 
 impl<Io> ConcurrentAcceptor<Io>
@@ -37,7 +46,7 @@ where
     Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     /// accept connections from `inner` and map them via `setup`
-    pub fn new<A, F, Fut>(mut inner: A, setup: F) -> Self
+    pub fn new<A, F, Fut>(inner: A, setup: F) -> Self
     where
         A: Acceptor + 'static,
         F: FnMut(Accepted<A::Io>) -> Fut + Send + 'static,
@@ -45,50 +54,46 @@ where
     {
         let local_addr = inner.local_addr();
         let (tx, connections) = mpsc::channel(CONNECTION_BACKLOG);
+        let setups = connection_setup_slots();
 
-        let mut setup = setup;
-        let accept_loop = tokio::spawn(async move {
-            let setups = connection_setup_slots();
-            loop {
-                // The semaphore is never closed, but bail rather than unwrap.
-                let Ok(permit) = setups.clone().acquire_owned().await else {
-                    return;
-                };
-                let accepted = match inner.accept().await {
-                    Ok(accepted) => accepted,
+        // The state lives inside the stream between items, so a `next()`
+        // dropped mid-accept by `accept`'s select loses nothing.
+        let accept_next = unfold(
+            (inner, setup, tx, setups),
+            |(mut inner, mut setup, tx, setups)| async move {
+                // The semaphore is never closed, but end rather than unwrap.
+                let permit = setups.clone().acquire_owned().await.ok()?;
+                let result = match inner.accept().await {
+                    Ok(accepted) => {
+                        let prepared = setup(accepted);
+                        let tx = tx.clone();
+                        tokio::spawn(async move {
+                            match prepared.await {
+                                Ok(accepted) => {
+                                    let _ = tx.send(Ok(accepted)).await;
+                                }
+                                Err(error) => debug!("Dropping connection: {error:#}"),
+                            }
+                            drop(permit);
+                        });
+                        Ok(())
+                    }
                     Err(error) => {
-                        if tx.send(Err(error)).await.is_err() {
-                            return;
-                        }
                         tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
-                        continue;
+                        Err(error)
                     }
                 };
-                let prepared = setup(accepted);
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    match prepared.await {
-                        Ok(accepted) => {
-                            let _ = tx.send(Ok(accepted)).await;
-                        }
-                        Err(error) => debug!("Dropping connection: {error:#}"),
-                    }
-                    drop(permit);
-                });
-            }
-        });
+                Some((result, (inner, setup, tx, setups)))
+            },
+        )
+        .fuse()
+        .boxed();
 
         Self {
             local_addr,
             connections,
-            accept_loop,
+            accept_next,
         }
-    }
-}
-
-impl<Io> Drop for ConcurrentAcceptor<Io> {
-    fn drop(&mut self) {
-        self.accept_loop.abort();
     }
 }
 
@@ -103,9 +108,82 @@ where
     }
 
     async fn accept(&mut self) -> IoResult<Accepted<Io>> {
-        self.connections
-            .recv()
+        loop {
+            tokio::select! {
+                biased;
+                connection = self.connections.recv() => {
+                    return connection
+                        .unwrap_or_else(|| Err(std::io::Error::other("Listener stopped")));
+                }
+                Some(accepted) = self.accept_next.next() => accepted?,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use poem::listener::{Acceptor, Listener, TcpListener};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::ListenEndpoint;
+
+    async fn acceptor_on(endpoint: &ListenEndpoint) -> ConcurrentAcceptor<poem::listener::BoxIo> {
+        let inner = endpoint.poem_acceptor().await.unwrap();
+        ConcurrentAcceptor::new(inner, |accepted| async move { Ok(accepted) })
+    }
+
+    /// Accept one connection through `acceptor` and check bytes flow both
+    /// ways, so the inner acceptor is known to be in use.
+    async fn round_trip(
+        acceptor: &mut ConcurrentAcceptor<poem::listener::BoxIo>,
+        address: SocketAddr,
+    ) {
+        let (accepted, client) = timeout(Duration::from_secs(5), async {
+            tokio::join!(acceptor.accept(), TcpStream::connect(address))
+        })
+        .await
+        .expect("timed out accepting a connection");
+        let (mut server_side, ..) = accepted.unwrap();
+        let mut client = client.unwrap();
+        client.write_all(b"x").await.unwrap();
+        let mut byte = [0u8; 1];
+        server_side.read_exact(&mut byte).await.unwrap();
+        assert_eq!(&byte, b"x");
+    }
+
+    /// A listener restart drops the old acceptor and binds the same address
+    /// straight away, with nothing in between that would let another task
+    /// run. The old socket must already be closed by then, or the bind fails
+    /// with "address in use". On a single-threaded runtime nothing else can
+    /// run before the bind, so a socket closed later by some other task
+    /// fails this test every time.
+    #[tokio::test]
+    async fn dropping_the_acceptor_frees_the_address_immediately() {
+        let address = TcpListener::bind("127.0.0.1:0")
+            .into_acceptor()
             .await
-            .unwrap_or_else(|| Err(std::io::Error::other("Listener stopped")))
+            .unwrap()
+            .local_addr()
+            .into_iter()
+            .find_map(|address| address.0.as_socket_addr().copied())
+            .unwrap();
+        let endpoint = ListenEndpoint::from(address);
+
+        let mut acceptor = acceptor_on(&endpoint).await;
+        for rebind in 0..20 {
+            round_trip(&mut acceptor, address).await;
+            drop(acceptor);
+            acceptor = match endpoint.poem_acceptor().await {
+                Ok(inner) => ConcurrentAcceptor::new(inner, |accepted| async move { Ok(accepted) }),
+                Err(error) => panic!("rebind {rebind} failed: {error}"),
+            };
+        }
+        round_trip(&mut acceptor, address).await;
     }
 }
