@@ -199,6 +199,17 @@ impl SlackApi {
             .map(drop)
     }
 
+    /// Deletes one of the app's own messages (`chat:write`)
+    pub async fn delete_message(&self, channel: &str, ts: &str) -> Result<(), ApiError> {
+        self.call(
+            "chat.delete",
+            &self.tokens.bot,
+            Some(&serde_json::json!({"channel": channel, "ts": ts})),
+        )
+        .await
+        .map(drop)
+    }
+
     /// A message only `user` sees.
     pub async fn post_ephemeral(&self, body: &Value) -> Result<(), ApiError> {
         self.call("chat.postEphemeral", &self.tokens.bot, Some(body))

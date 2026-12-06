@@ -395,7 +395,7 @@ async fn current_approve_id(db: &DatabaseConnection, request_id: Uuid) -> Option
     let RequestSubject::Role(role) = &subject else {
         return None;
     };
-    let digest = warpgate_core::shown_role::load(db, role)
+    let digest = warpgate_core::shown_role::load(db, role, request.user_id)
         .await
         .unwrap()
         .digest();
@@ -1928,7 +1928,7 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
         .await
         .unwrap()
         .unwrap();
-    let shown = warpgate_core::shown_role::load(&db, &role_model)
+    let shown = warpgate_core::shown_role::load(&db, &role_model, agent)
         .await
         .unwrap();
     let parts = notify::reply_texts(ChatLanguage::En, id, &shown);
@@ -1963,7 +1963,7 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
     let mut model: Role::ActiveModel = role_model.into();
     model.any_command = Set(true);
     let role_model = model.update(&db).await.unwrap();
-    let shown = warpgate_core::shown_role::load(&db, &role_model)
+    let shown = warpgate_core::shown_role::load(&db, &role_model, agent)
         .await
         .unwrap();
     let parts = notify::reply_texts(ChatLanguage::Ja, id, &shown);

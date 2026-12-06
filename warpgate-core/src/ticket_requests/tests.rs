@@ -518,13 +518,16 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
 }
 
 /// What a chat post would show of the role now, as its digest
-async fn shown_digest(db: &DatabaseConnection, role: RoleId) -> String {
+async fn shown_digest(db: &DatabaseConnection, role: RoleId, requester: UserId) -> String {
     let role = Role::Entity::find_by_id(role)
         .one(db)
         .await
         .unwrap()
         .unwrap();
-    crate::shown_role::load(db, &role).await.unwrap().digest()
+    crate::shown_role::load(db, &role, requester)
+        .await
+        .unwrap()
+        .digest()
 }
 
 async fn set_role(
@@ -571,8 +574,9 @@ type Change<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
 /// An approver decides only on what the post in front of them showed of
 /// the role: when anything shown has changed since (a target added, renamed
 /// or removed, a command added, removed or changed, any command, secrets,
-/// the heavy mark, the name or the description), the approval is refused
-/// and nothing is granted. Each change is refused on its own.
+/// the heavy mark, the name or the description, or which targets the
+/// requester can reach already), the approval is refused and nothing is
+/// granted. Each change is refused on its own.
 #[tokio::test]
 async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
     let db = db().await;
@@ -708,9 +712,42 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
             "name",
             Box::pin(set_role(&db, id, |m| m.name = Set("ops2".into()))),
         ),
+        (
+            // A target the post showed as new is reachable now
+            "requester gained reach",
+            Box::pin(async {
+                let db_target = Target::Entity::find()
+                    .filter(Target::Column::Name.eq("db"))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let base = role(&db, "base").await;
+                TargetRoleAssignment::ActiveModel {
+                    target_id: Set(db_target.id),
+                    role_id: Set(base.id),
+                }
+                .insert(&db)
+                .await
+                .unwrap();
+                assign(&db, alice, base.id, None).await;
+            }),
+        ),
+        (
+            // A target the post showed as already reachable is new again:
+            // the role the requester reached it through has ended
+            "requester lost reach",
+            Box::pin(async {
+                UserRoleAssignment::Entity::delete_many()
+                    .filter(UserRoleAssignment::Column::UserId.eq(alice))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
     ];
     for (what, change) in changes.drain(..) {
-        let shown = shown_digest(&db, id).await;
+        let shown = shown_digest(&db, id, alice).await;
         change.await;
         assert!(
             matches!(
@@ -733,6 +770,7 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
     assert_eq!(
         UserRoleAssignment::Entity::find_active()
             .filter(UserRoleAssignment::Column::UserId.eq(alice))
+            .filter(UserRoleAssignment::Column::RoleId.eq(id))
             .count(&db)
             .await
             .unwrap(),
@@ -745,7 +783,10 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
     ));
 
     // The role as it is now: approved
-    let approved = approve(shown_digest(&db, id).await).await.unwrap().unwrap();
+    let approved = approve(shown_digest(&db, id, alice).await)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
 }
 

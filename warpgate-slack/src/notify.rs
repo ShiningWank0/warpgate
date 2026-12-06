@@ -4,9 +4,17 @@
 //! twice. Once a posted request is decided (here, in the admin interface or
 //! anywhere else), its message is updated with `chat.update`: the result,
 //! who decided, the deny reason, and no buttons.
+//!
+//! The role's targets and command lines follow in a reply in the message's
+//! thread, in one or more parts. Its parts are kept in `slack_replies` and
+//! rewritten in place when the role changes; the reply is queued in the
+//! outbox, so a failure is retried on its own and never holds up the
+//! message or its buttons.
 
 use sea_orm::sea_query::{Expr, OnConflict};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::warn;
@@ -15,11 +23,14 @@ use warpgate_common::ChatLanguage;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_core::secret_masking::mask_str;
-use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole, split_targets};
+use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
-use warpgate_db_entities::{Role, SlackCursor, SlackPost, TicketRequest, User};
+use warpgate_db_entities::{
+    Role, SlackCursor, SlackOutbox, SlackPost, SlackReply, TicketRequest, User,
+};
 
+use crate::api::ApiError;
 use crate::lang::{self, Msg};
 use crate::press::{Action, button_value, chat_request};
 use crate::text::{admin_link, fields, inline, plain};
@@ -183,10 +194,8 @@ pub(crate) async fn role_detail(
     request: &TicketRequest::Model,
     role: &Role::Model,
 ) -> Result<RoleDetail, sea_orm::DbErr> {
-    let shown = shown_role::load(&bot.db, role).await?;
-    let targets = shown_role::role_targets(&bot.db, role).await?;
-    let reachable = shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
-    let (new, reached) = split_targets(&targets, &reachable);
+    let shown = shown_role::load(&bot.db, role, request.user_id).await?;
+    let (targets, new, reached) = (&shown.targets, shown.new_targets(), &shown.reachable);
     let mut lines = vec![];
     if targets.is_empty() {
         lines.push(Msg::NoTargetsLine.text(l).into());
@@ -200,7 +209,7 @@ pub(crate) async fn role_detail(
     if !reached.is_empty() {
         lines.push(fill(
             Msg::ReachableTargetsLine.text(l),
-            &[("targets", &target_names(l, &reached))],
+            &[("targets", &target_names(l, reached))],
         ));
     }
     let what = if shown.any_command {
@@ -528,6 +537,10 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
                     .filter(SlackPost::Column::Id.eq(item.id))
                     .exec(&bot.db)
                     .await?;
+                // The message is posted: failing here must not post it again
+                if let Err(e) = queue_reply(&bot.db, item.request_id).await {
+                    warn!(error = %e, "Could not queue the reply under a Slack request message");
+                }
                 if decided {
                     finish(bot, item.id).await?;
                 }
@@ -566,6 +579,136 @@ pub async fn refresh(bot: &Bot, s: &Settings, post: &SlackPost::Model) {
     if let Err(e) = bot.api.update_message(&body).await {
         warn!(error = %e, "Could not update a Slack message to show a change");
     }
+    if let Err(e) = sync_replies(bot, s, post.request_id).await {
+        warn!(error = %e, "Could not update the reply under a Slack message; will retry");
+        if let Err(e) = queue_reply(&bot.db, post.request_id).await {
+            warn!(error = %e, "Could not queue the reply under a Slack request message");
+        }
+    }
+}
+
+/// The outbox kind of the reply under a request's message; its `ref_id` is
+/// the request id
+pub const KIND_REPLY: &str = "ticket_request_reply";
+
+/// Queues (or queues again, as due now) the reply under a request's message
+pub async fn queue_reply(
+    db: &impl sea_orm::ConnectionTrait,
+    request_id: Uuid,
+) -> Result<(), sea_orm::DbErr> {
+    let now = OffsetDateTime::now_utc();
+    SlackOutbox::Entity::insert(SlackOutbox::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set(KIND_REPLY.into()),
+        ref_id: Set(request_id.to_string()),
+        created: Set(now),
+        next_attempt_at: Set(now),
+        delivered_at: Set(None),
+        attempts: Set(0),
+    })
+    .on_conflict(
+        OnConflict::columns([SlackOutbox::Column::Kind, SlackOutbox::Column::RefId])
+            .value(SlackOutbox::Column::NextAttemptAt, now)
+            .value(
+                SlackOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(SlackOutbox::Column::Attempts, 0)
+            .to_owned(),
+    )
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReplyError {
+    #[error(transparent)]
+    Db(#[from] sea_orm::DbErr),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+}
+
+impl ReplyError {
+    pub fn is_permanent(&self) -> bool {
+        matches!(self, Self::Api(e) if e.is_permanent())
+    }
+}
+
+/// Makes the reply under a request's message show the role as it is now:
+/// parts already posted are edited, missing ones posted in the message's
+/// thread, surplus ones deleted. Every part posted is kept at once, so a
+/// retry continues where it stopped. Nothing to do before the message is
+/// posted, or for a request without a role.
+pub async fn sync_replies(bot: &Bot, s: &Settings, request_id: Uuid) -> Result<(), ReplyError> {
+    let Some(post) = SlackPost::Entity::find()
+        .filter(SlackPost::Column::RequestId.eq(request_id))
+        .one(&bot.db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(thread_ts) = post.message_ts.clone() else {
+        return Ok(());
+    };
+    let Some(request) = TicketRequest::Entity::find_by_id(request_id)
+        .one(&bot.db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let bodies = match request_subject(&bot.db, &request).await? {
+        RequestSubject::Role(role) => {
+            let shown = shown_role::load(&bot.db, &role, request.user_id).await?;
+            reply_bodies(s.language, request_id, &shown)
+        }
+        _ => vec![],
+    };
+    let existing = SlackReply::Entity::find()
+        .filter(SlackReply::Column::RequestId.eq(request_id))
+        .order_by_asc(SlackReply::Column::Part)
+        .all(&bot.db)
+        .await?;
+    for (i, body) in bodies.iter().enumerate() {
+        let part = i32::try_from(i + 1).unwrap_or(i32::MAX);
+        let mut body = body.clone();
+        if let Some(reply) = existing.iter().find(|r| r.part == part) {
+            if let Some(object) = body.as_object_mut() {
+                // Arguments of chat.postMessage only
+                object.remove("unfurl_links");
+                object.remove("unfurl_media");
+            }
+            insert(&mut body, "channel", json!(reply.channel_id));
+            insert(&mut body, "ts", json!(reply.message_ts));
+            bot.api.update_message(&body).await?;
+            continue;
+        }
+        insert(&mut body, "channel", json!(post.channel_id));
+        insert(&mut body, "thread_ts", json!(thread_ts));
+        let ts = bot.api.post_message(&body).await?;
+        SlackReply::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            request_id: Set(request_id),
+            part: Set(part),
+            channel_id: Set(post.channel_id.clone()),
+            thread_ts: Set(thread_ts.clone()),
+            message_ts: Set(ts),
+            created: Set(OffsetDateTime::now_utc()),
+        }
+        .insert(&bot.db)
+        .await?;
+    }
+    for reply in existing {
+        if usize::try_from(reply.part).is_ok_and(|p| p > bodies.len()) {
+            bot.api
+                .delete_message(&reply.channel_id, &reply.message_ts)
+                .await?;
+            SlackReply::Entity::delete_by_id(reply.id)
+                .exec(&bot.db)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Updates posted messages whose request was decided since.

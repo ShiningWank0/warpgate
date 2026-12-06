@@ -525,7 +525,7 @@ pub async fn approve_ticket_request(
     // Read in the write transaction, after the role row is locked
     let shown_role = match shown_digest {
         Some(digest) => {
-            let now = crate::shown_role::load(&txn, &role).await?;
+            let now = crate::shown_role::load(&txn, &role, request.user_id).await?;
             if now.digest() != digest {
                 return Err(WarpgateError::RequestChangedSinceShown);
             }

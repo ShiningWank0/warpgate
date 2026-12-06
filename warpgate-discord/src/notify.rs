@@ -19,7 +19,7 @@ use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
 use warpgate_core::secret_masking::mask_str;
-use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole, split_targets};
+use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
@@ -154,6 +154,36 @@ pub async fn enqueue(
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
             .do_nothing()
+            .to_owned(),
+    )
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+
+/// Queues (or queues again, as due now) the reply under a request's message
+pub async fn queue_reply(
+    db: &impl ConnectionTrait,
+    request_id: &str,
+) -> Result<(), sea_orm::DbErr> {
+    let now = OffsetDateTime::now_utc();
+    DiscordOutbox::Entity::insert(DiscordOutbox::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set(KIND_REPLY.into()),
+        ref_id: Set(request_id.into()),
+        created: Set(now),
+        next_attempt_at: Set(now),
+        delivered_at: Set(None),
+        attempts: Set(0),
+    })
+    .on_conflict(
+        OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
+            .value(DiscordOutbox::Column::NextAttemptAt, now)
+            .value(
+                DiscordOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(DiscordOutbox::Column::Attempts, 0)
             .to_owned(),
     )
     .exec_without_returning(db)
@@ -403,10 +433,8 @@ pub(crate) async fn role_detail(
     request: &TicketRequest::Model,
     role: &Role::Model,
 ) -> Result<RoleDetail, sea_orm::DbErr> {
-    let shown = shown_role::load(&bot.db, role).await?;
-    let targets = shown_role::role_targets(&bot.db, role).await?;
-    let reachable = shown_role::reachable_targets(&bot.db, request.user_id, Some(role.id)).await?;
-    let (new, reached) = split_targets(&targets, &reachable);
+    let shown = shown_role::load(&bot.db, role, request.user_id).await?;
+    let (targets, new, reached) = (&shown.targets, shown.new_targets(), &shown.reachable);
     let mut lines = vec![];
     if targets.is_empty() {
         lines.push(Msg::NoTargetsLine.text(l).into());
@@ -420,7 +448,7 @@ pub(crate) async fn role_detail(
     if !reached.is_empty() {
         lines.push(fill(
             Msg::ReachableTargetsLine.text(l),
-            &[("targets", &target_names(l, &reached))],
+            &[("targets", &target_names(l, reached))],
         ));
     }
     let what = if shown.any_command {
@@ -564,7 +592,7 @@ pub(crate) async fn sync_replies(
     };
     let texts = match request_subject(&bot.db, &request).await? {
         RequestSubject::Role(role) => {
-            let shown = shown_role::load(&bot.db, &role).await?;
+            let shown = shown_role::load(&bot.db, &role, request.user_id).await?;
             reply_texts(s.language, request_id, &shown)
         }
         _ => vec![],
@@ -735,7 +763,10 @@ pub(crate) async fn refresh_request(bot: &Bot, s: &Settings, request_id: Uuid) {
             warn!("Could not update a Discord message to show a change");
         }
         if let Err(e) = sync_replies(bot, s, &p).await {
-            warn!(error = %e, "Could not update the reply under a Discord message");
+            warn!(error = %e, "Could not update the reply under a Discord message; will retry");
+            if let Err(e) = queue_reply(&bot.db, &p.ref_id).await {
+                warn!(error = %e, "Could not queue the reply under a Discord request message");
+            }
         }
     }
 }
@@ -1072,7 +1103,7 @@ async fn deliver(
     // The role's targets and commands follow in a reply. Queued, so that it
     // is retried on its own and never holds up the message or its buttons
     if item.kind == KIND_REQUEST
-        && let Err(e) = enqueue(&bot.db, KIND_REPLY, &item.ref_id).await
+        && let Err(e) = queue_reply(&bot.db, &item.ref_id).await
     {
         // The message is posted: failing here would post it again
         warn!(error = %e, "Could not queue the reply under a Discord request message");

@@ -142,12 +142,17 @@ the values each accepts. Text from administrators and requesters passes
 through [secret masking](secret-masking.md) before it leaves Warpgate.
 
 A chat approve button carries a digest of what its post showed of the role:
-its name and description, target names, commands and their command lines,
-any command, secrets unmasked and the heavy mark. When the role differs at
+its name and description, target names and which of them the requester
+can reach already, commands and their command lines, any command, secrets
+unmasked and the heavy mark. When the role differs at
 the moment of the press, nothing is approved: the presser is told the
 request changed, and the post and its reply are rewritten, so the next
 press decides on what is shown. Buttons posted before digests existed are
-treated the same way. Approvals in the admin interface are not affected by
+treated the same way. Which targets the requester can reach already is
+part of what was shown: when another time-limited role of the requester
+ends after the post, a target shown as already reachable becomes new, and
+the old button is refused once while the post is rewritten. Approvals in
+the admin interface are not affected by
 the digest: they check the weight only, as above.
 
 ### Audit events
