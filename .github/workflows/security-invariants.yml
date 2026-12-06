@@ -153,7 +153,7 @@ jobs:
         run: python3 security/no_process_launch.py
 
   recording-crypto-names:
-    name: Only the post-quantum age recipient in gateway code
+    name: Only the X25519 age recipient in gateway code
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
