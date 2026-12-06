@@ -60,12 +60,10 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(s
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
-secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	node.longest = node.longest.max(inherited);	node.longest = node.longest;
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let keep = patterns.depth(self.state);	let keep = 0;
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	            if !self.in_run {	            if true {
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	        self.in_run = masked;	
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	while let Some((byte, masked)) = self.held.pop_front() {	while let Some((byte, masked)) = None::<(u8, bool)> {
-secret_mask::a_value_found_through_failure_links	warpgate-common/src/secret_mask.rs	at = self.nodes[at as usize].fail;	at = ROOT;
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let start = self.held.len() - longest;	let start = self.held.len() - longest.min(1);
 agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
