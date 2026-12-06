@@ -55,6 +55,15 @@ impl DiscordCommentKind {
             Self::AgentReport => "agent_report",
         }
     }
+
+    /// The permission needed to read the comments on this kind of item:
+    /// the same one that is needed to see the item itself.
+    const fn read_permission(self) -> AdminPermission {
+        match self {
+            Self::TicketRequest => AdminPermission::TicketRequestsManage,
+            Self::AgentReport => AdminPermission::SessionsView,
+        }
+    }
 }
 
 #[derive(Object)]
@@ -242,7 +251,7 @@ impl Api {
         kind: Query<DiscordCommentKind>,
         ref_id: Query<Uuid>,
     ) -> Result<CommentsResponse, WarpgateError> {
-        admin.require(AdminPermission::SessionsView)?;
+        admin.require(kind.0.read_permission())?;
         let db = &admin.services().db;
         let comments = DiscordComment::Entity::find()
             .filter(DiscordComment::Column::Kind.eq(kind.0.stored()))
@@ -270,7 +279,21 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
-    use super::is_snowflake;
+    use warpgate_common::AdminPermission;
+
+    use super::{DiscordCommentKind, is_snowflake};
+
+    #[test]
+    fn comments_need_the_permission_of_their_item() {
+        assert!(matches!(
+            DiscordCommentKind::TicketRequest.read_permission(),
+            AdminPermission::TicketRequestsManage
+        ));
+        assert!(matches!(
+            DiscordCommentKind::AgentReport.read_permission(),
+            AdminPermission::SessionsView
+        ));
+    }
 
     #[test]
     fn discord_ids() {
