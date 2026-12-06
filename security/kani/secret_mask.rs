@@ -232,7 +232,7 @@ fn is_input(out: &Tokens, input: &[u8; INPUT]) -> bool {
 /// `b` is found while `aba` is still unfinished: its match is inherited
 /// from the tail `b` of `ab`.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(10)]
 fn a_value_inside_an_unfinished_longer_one() {
     let (long, short, table) = aba_b();
     let (input, out) = masks_like_the_definition(&[&long, &short], &table);
@@ -245,7 +245,7 @@ fn a_value_inside_an_unfinished_longer_one() {
 
 /// After `aa`, an `a` falls back to `aa`, so `aab` is still found in `aaab`.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(10)]
 fn a_value_found_after_a_fallback() {
     let (long, short, table) = aab_ba();
     let (input, out) = masks_like_the_definition(&[&long, &short], &table);
@@ -255,7 +255,7 @@ fn a_value_found_after_a_fallback() {
 
 /// `ba` starts inside `abb` before `abb` is given up: `abaz` masks `ba`.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(10)]
 fn a_value_starting_inside_an_unfinished_longer_one() {
     let (long, short, table) = abb_ba();
     let (input, _) = masks_like_the_definition(&[&long, &short], &table);
