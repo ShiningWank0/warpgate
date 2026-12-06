@@ -15,6 +15,7 @@ use uuid::Uuid;
 use warpgate_common::try_block;
 use warpgate_db_entities::Recording;
 
+use super::encryption::{EncryptingStream, Protection};
 use super::storage::RecordingSink;
 use super::{Error, LiveMap, Result};
 
@@ -52,13 +53,26 @@ pub struct RawRecordingWriter {
 }
 
 impl RawRecordingWriter {
+    /// With an encrypted `protection`, the file's header is written before
+    /// this returns, so a key the library refuses or a sink that cannot be
+    /// written fails the recording's start
     pub(crate) async fn new(
         mut sink: RecordingSink,
         live: Option<LiveMap>,
         shutdown: WriterShutdown,
         ticket: WriterTicket,
+        protection: &Protection,
     ) -> Result<Self> {
         let recording_id = ticket.recording_id();
+        let mut output = match protection.keys() {
+            None => Output::Plain,
+            Some(keys) => {
+                let mut stream = EncryptingStream::start(keys)?;
+                sink.write_all(&Bytes::from(stream.take())).await?;
+                sink.flush().await?;
+                Output::Encrypted(stream)
+            }
+        };
         let (sender, mut receiver) = mpsc::channel::<Bytes>(RECORDING_QUEUE_CAPACITY);
         let (drop_signal, mut drop_receiver) = mpsc::channel(1);
         let WriterShutdown { token, tracker } = shutdown;
@@ -94,7 +108,7 @@ impl RawRecordingWriter {
                     tokio::select! {
                         data = receiver.recv() => match data {
                             Some(bytes) => {
-                                sink.write_all(&bytes).await?;
+                                output.write(&mut sink, bytes).await?;
                             }
                             None => break,
                         },
@@ -105,8 +119,12 @@ impl RawRecordingWriter {
 
                 // Drain receiver in case writer was shut down
                 while let Ok(bytes) = receiver.try_recv() {
-                    sink.write_all(&bytes).await?;
+                    output.write(&mut sink, bytes).await?;
                 }
+                // Only a file written in full is closed: after a failed write
+                // an encrypted file stays without its last chunk, and reads
+                // as truncated rather than complete
+                output.finish(&mut sink).await?;
                 Ok::<(), anyhow::Error>(())
             } catch (error: anyhow::Error) {
                 written = false;
@@ -151,6 +169,37 @@ impl Drop for RawRecordingWriter {
     fn drop(&mut self) {
         let signal = std::mem::replace(&mut self.drop_signal, mpsc::channel(1).0);
         tokio::spawn(async move { signal.send(()).await });
+    }
+}
+
+/// What the writer task puts in the sink: the items as they are, or the
+/// ciphertext of them. Items are handled whole, one at a time, so a stream
+/// can be closed and a next one started at any item boundary.
+enum Output {
+    Plain,
+    Encrypted(EncryptingStream),
+}
+
+impl Output {
+    async fn write(&mut self, sink: &mut RecordingSink, item: Bytes) -> Result<()> {
+        match self {
+            Self::Plain => sink.write_all(&item).await,
+            Self::Encrypted(stream) => {
+                stream.write_item(&item)?;
+                let ciphertext = stream.take();
+                if ciphertext.is_empty() {
+                    return Ok(());
+                }
+                sink.write_all(&Bytes::from(ciphertext)).await
+            }
+        }
+    }
+
+    async fn finish(&mut self, sink: &mut RecordingSink) -> Result<()> {
+        match std::mem::replace(self, Self::Plain) {
+            Self::Plain => Ok(()),
+            Self::Encrypted(stream) => sink.write_all(&Bytes::from(stream.finish()?)).await,
+        }
     }
 }
 

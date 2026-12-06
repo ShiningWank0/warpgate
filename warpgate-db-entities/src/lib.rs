@@ -34,6 +34,7 @@ macro_rules! with_every_entity {
             ProviderSync,
             PublicKeyCredential,
             Recording,
+            RecordingKey,
             RegisteredCommand,
             RequestableRole,
             Role,

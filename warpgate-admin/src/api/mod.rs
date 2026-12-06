@@ -14,6 +14,7 @@ mod fork_name_checks;
 mod fork_target_keys;
 mod gitops;
 mod masked_secrets;
+mod recording_keys;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
 // by the Stage 3 endpoint migration; until every handler is moved onto these, parts of the
@@ -114,6 +115,7 @@ pub fn get() -> impl OpenApi {
             slack::Api,
             chat_settings::Api,
             masked_secrets::Api,
+            recording_keys::Api,
         ),
         (
             appearance_marks::Api,

@@ -393,6 +393,7 @@ mod tests {
             metadata: "{}".into(),
             generation,
             node_id: None,
+            encryption: None,
         }
     }
 

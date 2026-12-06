@@ -49,6 +49,8 @@ struct FakeS3 {
     failed_parts: Vec<String>,
     /// (key, part number, body length) of every accepted part.
     parts: Vec<(String, u32, usize)>,
+    /// (key, part number, body) of every accepted part.
+    part_bodies: Vec<(String, u32, Vec<u8>)>,
     failed_completes: Vec<String>,
     completed: Vec<String>,
     aborted: Vec<String>,
@@ -63,8 +65,9 @@ impl FakeS3 {
         path: &str,
         query: &str,
         range: Option<&str>,
-        len: usize,
+        body: Vec<u8>,
     ) -> Response {
+        let len = body.len();
         let part = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("partNumber="))
@@ -95,6 +98,7 @@ impl FakeS3 {
                     return fail();
                 }
                 self.parts.push((path.into(), n, len));
+                self.part_bodies.push((path.into(), n, body));
                 Response::builder()
                     .header("ETag", format!("\"{n}\""))
                     .body("")
@@ -276,12 +280,7 @@ async fn serve(s3: Arc<std::sync::Mutex<FakeS3>>) -> std::net::SocketAddr {
     let app = poem::endpoint::make(move |mut request: Request| {
         let s3 = s3.clone();
         async move {
-            let len = request
-                .take_body()
-                .into_vec()
-                .await
-                .map(|b| b.len())
-                .unwrap_or_default();
+            let body = request.take_body().into_vec().await.unwrap_or_default();
             let uri = request.uri();
             let range = request.headers().get("range").and_then(|v| v.to_str().ok());
             s3.lock().unwrap().handle(
@@ -289,7 +288,7 @@ async fn serve(s3: Arc<std::sync::Mutex<FakeS3>>) -> std::net::SocketAddr {
                 uri.path(),
                 uri.query().unwrap_or_default(),
                 range,
-                len,
+                body,
             )
         }
     });
@@ -465,6 +464,7 @@ async fn a_failed_local_write_does_not_end() {
         RecordingCompletion::new(h.db.clone(), model.id)
             .register_writer()
             .await,
+        &encryption::Protection::plain_for_tests(),
     )
     .await
     .unwrap();
@@ -769,5 +769,499 @@ async fn a_screen_failure_stops_snapshots_and_keeps_every_byte() {
         assert_eq!(resizes, if fail_on_resize { 3 } else { 2 });
         assert_eq!(snapshots, 1, "only the keyframe before the failure");
         assert_eq!(snapshots_after_failure, 0);
+    }
+}
+
+/// Recordings encrypted to registered keys. Keys are made inside the tests.
+mod encrypted {
+    use std::collections::HashSet;
+
+    use warpgate_db_entities::RecordingKey;
+
+    use super::*;
+    use crate::recordings::encryption::test_keys::{decrypt, identity, stored};
+    use crate::recordings::encryption::{EncryptionError, RecordingEncryption, fingerprint};
+
+    const WINDOW: usize = 16;
+
+    async fn set_keys(h: &Harness, keys: &[&age::pq::Identity]) {
+        RecordingKey::Entity::delete_many()
+            .exec(&h.db)
+            .await
+            .unwrap();
+        for (i, id) in keys.iter().enumerate() {
+            stored(id, &format!("key {i}"))
+                .into_active_model()
+                .insert(&h.db)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn set_encryption(h: &Harness, on: bool) {
+        let mut parameters = Parameters::Entity::get(&h.db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.recordings_encryption_enable = Set(on);
+        parameters.update(&h.db).await.unwrap();
+    }
+
+    /// Pseudo-random items, each with a marker, some larger than a 64 KiB
+    /// chunk
+    fn items(seed: u64, count: usize) -> Vec<Vec<u8>> {
+        // xorshift64: enough for test data
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..count)
+            .map(|i| {
+                let len = if i % 5 == 0 {
+                    60_000 + (next() % 80_000) as usize
+                } else {
+                    (next() % 3_000) as usize
+                };
+                let mut item = format!("MARKER-{seed}-{i}:").into_bytes();
+                item.extend((0..len).map(|_| next() as u8));
+                item
+            })
+            .collect()
+    }
+
+    fn files_under(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = vec![];
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    files.push((path, bytes));
+                }
+            }
+        }
+        files
+    }
+
+    /// No 16-byte run of `plain` appears in `stored`
+    fn assert_none_of(plain: &[u8], stored: &[u8], what: &str) {
+        let windows: HashSet<&[u8]> = plain.windows(WINDOW).collect();
+        if let Some(at) = stored.windows(WINDOW).position(|w| windows.contains(w)) {
+            panic!("plaintext in {what} at byte {at}");
+        }
+    }
+
+    fn assert_no_plaintext_on_disk(h: &Harness, plain: &[&[u8]]) {
+        for (path, bytes) in files_under(&h.root) {
+            if path.extension().is_some_and(|e| e == "yaml") {
+                continue;
+            }
+            for plain in plain {
+                assert_none_of(plain, &bytes, &path.display().to_string());
+            }
+        }
+    }
+
+    async fn write_all(writer: &RawRecordingWriter, items: &[Vec<u8>]) {
+        for item in items {
+            writer.write(item).await.unwrap();
+        }
+    }
+
+    /// Lets the writer tasks catch up with the queue
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    /// Round trip and no plaintext on disk, on local storage and on the S3
+    /// scratch and uploaded parts: every file decrypts with either key to
+    /// exactly the bytes written, and no 16-byte run of them is ever stored
+    #[tokio::test]
+    async fn every_file_decrypts_to_what_was_written_and_nothing_else_is_stored() {
+        for s3 in [None, Some(FakeS3::default())] {
+            let remote = s3.is_some();
+            let h = Harness::new(s3).await;
+            let (one, two) = (identity(), identity());
+            set_keys(&h, &[&one, &two]).await;
+            set_encryption(&h, true).await;
+
+            let recording: TwoFiles = h
+                .recordings
+                .start(&h.session_id, ())
+                .await
+                .unwrap()
+                .unwrap();
+            let data = items(1, 40);
+            let index = items(2, 15);
+            write_all(&recording.data, &data).await;
+            write_all(&recording.index, &index).await;
+            let (data, index) = (data.concat(), index.concat());
+
+            // During the session, with full chunks already written
+            settle().await;
+            assert_no_plaintext_on_disk(&h, &[&data, &index]);
+
+            let model = h.recording().await;
+            let described = RecordingEncryption::parse(model.encryption.as_deref()).unwrap();
+            assert_eq!(
+                described.fingerprints,
+                vec![
+                    fingerprint(&one.to_public().to_string()),
+                    fingerprint(&two.to_public().to_string())
+                ]
+            );
+
+            drop(recording);
+            h.wait_for_writers(0).await;
+            assert!(h.ended().await.is_some());
+            assert_no_plaintext_on_disk(&h, &[&data, &index]);
+
+            for (file, plain) in [
+                (RecordingFile::NDJsonData, &data),
+                (RecordingFile::Index, &index),
+            ] {
+                let stored = if remote {
+                    let s3 = h.s3();
+                    let mut parts: Vec<_> = s3
+                        .part_bodies
+                        .iter()
+                        .filter(|(key, _, _)| key.ends_with(file.filename()))
+                        .collect();
+                    parts.sort_by_key(|(_, n, _)| *n);
+                    parts
+                        .into_iter()
+                        .flat_map(|(_, _, body)| body.clone())
+                        .collect()
+                } else {
+                    std::fs::read(find_file(&h.root, &model.name, file.filename())).unwrap()
+                };
+                assert_none_of(plain, &stored, "the stored file");
+                for id in [&one, &two] {
+                    let (decrypted, error) = decrypt(&stored, id);
+                    assert_eq!(error, None);
+                    assert!(decrypted == *plain, "{} differs", file.filename());
+                }
+                assert!(decrypt(&stored, &identity()).1.is_some());
+            }
+        }
+    }
+
+    /// The terminal recorder's masked output (base64 inside JSON lines) is
+    /// encrypted like any other item
+    #[tokio::test]
+    async fn a_terminal_recording_keeps_its_text_off_the_disk() {
+        let h = Harness::new(None).await;
+        let one = identity();
+        set_keys(&h, &[&one]).await;
+        set_encryption(&h, true).await;
+        let recorder: TerminalRecorder = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        let text = b"the quick brown fox [MASKED] jumps over the lazy dog\r\n";
+        recorder.write_pty_resize(80, 24).await.unwrap();
+        for _ in 0..3000 {
+            recorder
+                .write(TerminalRecordingStreamId::Output, text)
+                .await
+                .unwrap();
+        }
+        settle().await;
+        let encoded = data_encoding::BASE64.encode(text);
+        let check = |what: &str| {
+            for (path, bytes) in files_under(&h.root) {
+                for needle in [&text[..20], &encoded.as_bytes()[..20], b"\"time\""] {
+                    assert!(
+                        !bytes.windows(needle.len()).any(|w| w == needle),
+                        "{what}: {} holds plaintext",
+                        path.display()
+                    );
+                }
+            }
+        };
+        check("during the session");
+        drop(recorder);
+        h.wait_for_writers(0).await;
+        check("after the end");
+
+        let model = h.recording().await;
+        let stored = std::fs::read(find_file(
+            &h.root,
+            &model.name,
+            RecordingFile::NDJsonData.filename(),
+        ))
+        .unwrap();
+        let (plain, error) = decrypt(&stored, &one);
+        assert_eq!(error, None);
+        let outputs = String::from_utf8(plain)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<TerminalRecordingItem>(line).unwrap())
+            .filter(|item| matches!(item, TerminalRecordingItem::Data { .. }))
+            .count();
+        assert_eq!(outputs, 3000);
+    }
+
+    /// With encryption on and no usable key, `start` fails before anything
+    /// is created, so the session is refused
+    #[tokio::test]
+    async fn a_recording_without_a_usable_key_is_refused() {
+        let h = Harness::new(None).await;
+        set_encryption(&h, true).await;
+        let refused = |result: Result<Option<TwoFiles>>| match result {
+            Err(Error::Encryption(error)) => error,
+            Err(other) => panic!("unexpected error {other}"),
+            Ok(_) => panic!("not refused"),
+        };
+
+        assert!(matches!(
+            refused(h.recordings.start(&h.session_id, ()).await),
+            EncryptionError::NoKey
+        ));
+
+        let (one, two, three) = (identity(), identity(), identity());
+        let mut broken = stored(&one, "broken");
+        broken.public_key = broken.public_key.to_uppercase();
+        broken.into_active_model().insert(&h.db).await.unwrap();
+        assert!(matches!(
+            refused(h.recordings.start(&h.session_id, ()).await),
+            EncryptionError::InvalidKey
+        ));
+
+        set_keys(&h, &[&one, &two, &three]).await;
+        assert!(matches!(
+            refused(h.recordings.start(&h.session_id, ()).await),
+            EncryptionError::TooManyKeys
+        ));
+
+        assert!(
+            Recording::Entity::find()
+                .one(&h.db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            files_under(&h.root)
+                .iter()
+                .all(|(path, _)| path.extension().is_some_and(|e| e == "yaml")),
+            "a refused recording left files"
+        );
+    }
+
+    /// The scan is not vacuous: it finds the items of a plain recording
+    #[tokio::test]
+    #[should_panic(expected = "plaintext in")]
+    async fn the_scan_finds_plaintext_when_unencrypted() {
+        let h = Harness::new(None).await;
+        let recording: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        let data = items(4, 5);
+        write_all(&recording.data, &data).await;
+        drop(recording);
+        h.wait_for_writers(0).await;
+        assert_no_plaintext_on_disk(&h, &[&data.concat()]);
+    }
+
+    /// With keys registered and encryption off, recordings are plain
+    #[tokio::test]
+    async fn encryption_off_records_as_before() {
+        let h = Harness::new(None).await;
+        set_keys(&h, &[&identity()]).await;
+        let recording: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        recording.data.write(b"plain\n").await.unwrap();
+        drop(recording);
+        h.wait_for_writers(0).await;
+        let model = h.recording().await;
+        assert_eq!(model.encryption, None);
+        let stored = std::fs::read(find_file(
+            &h.root,
+            &model.name,
+            RecordingFile::NDJsonData.filename(),
+        ))
+        .unwrap();
+        assert_eq!(stored, b"plain\n");
+    }
+
+    /// A sink that cannot take the header refuses the recording at start
+    #[tokio::test]
+    async fn a_sink_that_cannot_be_written_fails_the_start() {
+        let h = Harness::new(Some(FakeS3::default())).await;
+        let model = Recording::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            started: Set(OffsetDateTime::now_utc()),
+            session_id: Set(h.session_id),
+            name: Set("broken".into()),
+            kind: Set(RecordingKind::Terminal),
+            metadata: Set("{}".into()),
+            generation: Set(RECORDING_GENERATION),
+            ..Default::default()
+        }
+        .insert(&h.db)
+        .await
+        .unwrap();
+        let scratch = h.root.join("read-only-scratch");
+        std::fs::write(&scratch, b"").unwrap();
+        let sink = RecordingSink::Remote {
+            // Read-only, so writing to it fails.
+            scratch: tokio::fs::File::open(&scratch).await.unwrap(),
+            scratch_path: scratch.clone(),
+            upload: None,
+        };
+        let one = identity();
+        let protection = encryption::Protection::resolve(true, &[stored(&one, "one")]).unwrap();
+        let result = RawRecordingWriter::new(
+            sink,
+            None,
+            WriterShutdown {
+                token: h.recordings.shutdown.clone(),
+                tracker: h.recordings.shutdown_tracker.clone(),
+            },
+            RecordingCompletion::new(h.db.clone(), model.id)
+                .register_writer()
+                .await,
+            &protection,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&scratch).unwrap(), b"");
+    }
+
+    /// What a service stop does (SIGTERM or SIGINT make `run` call
+    /// `SessionRecordings::shutdown`): every open file gets its last chunk,
+    /// so nothing written before the stop is lost, even the part that was
+    /// still held in memory
+    #[tokio::test]
+    async fn a_graceful_shutdown_finishes_every_file() {
+        let h = Harness::new(None).await;
+        let one = identity();
+        set_keys(&h, &[&one]).await;
+        set_encryption(&h, true).await;
+        let recording: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        let data = items(3, 12);
+        write_all(&recording.data, &data).await;
+        recording.index.write(b"short index\n").await.unwrap();
+        settle().await;
+        let model = h.recording().await;
+        let path = |file: RecordingFile| find_file(&h.root, &model.name, file.filename());
+        // The index is shorter than a chunk: only its header is on disk yet
+        let (held, error) = decrypt(&std::fs::read(path(RecordingFile::Index)).unwrap(), &one);
+        assert!(held.is_empty() && error.is_some());
+
+        // The session is still open while the gateway stops
+        h.recordings.shutdown().await;
+
+        for (file, plain) in [
+            (RecordingFile::NDJsonData, data.concat()),
+            (RecordingFile::Index, b"short index\n".to_vec()),
+        ] {
+            let (decrypted, error) = decrypt(&std::fs::read(path(file)).unwrap(), &one);
+            assert_eq!(error, None, "{} not finished", file.filename());
+            assert!(decrypted == plain, "{} lost data", file.filename());
+        }
+        assert!(matches!(
+            recording.data.write(b"after").await,
+            Err(Error::Closed)
+        ));
+    }
+
+    /// Each recording keeps the keys it started with; a later one uses the
+    /// keys registered then
+    #[tokio::test]
+    async fn a_key_change_applies_to_recordings_started_later() {
+        let h = Harness::new(None).await;
+        let (old, new) = (identity(), identity());
+        set_keys(&h, &[&old]).await;
+        set_encryption(&h, true).await;
+        let first: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        set_keys(&h, &[&new]).await;
+        let second: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        first.data.write(b"first\n").await.unwrap();
+        second.data.write(b"second\n").await.unwrap();
+        drop((first, second));
+        h.wait_for_writers(0).await;
+
+        let mut seen = 0;
+        for model in Recording::Entity::find().all(&h.db).await.unwrap() {
+            let described = RecordingEncryption::parse(model.encryption.as_deref()).unwrap();
+            let stored = std::fs::read(find_file(
+                &h.root,
+                &model.name,
+                RecordingFile::NDJsonData.filename(),
+            ))
+            .unwrap();
+            let (opens, other) =
+                if described.fingerprints == [fingerprint(&old.to_public().to_string())] {
+                    (&old, &new)
+                } else {
+                    (&new, &old)
+                };
+            let (plain, error) = decrypt(&stored, opens);
+            assert_eq!(error, None);
+            assert!(plain == b"first\n" || plain == b"second\n");
+            assert_eq!(plain == b"first\n", std::ptr::eq(opens, &old));
+            assert!(decrypt(&stored, other).1.is_some());
+            seen += 1;
+        }
+        assert_eq!(seen, 2);
+    }
+
+    /// Live viewers get the plaintext from memory while only ciphertext is
+    /// stored
+    #[tokio::test]
+    async fn live_chunks_come_from_memory() {
+        let h = Harness::new(None).await;
+        set_keys(&h, &[&identity()]).await;
+        set_encryption(&h, true).await;
+        let recording: TwoFiles = h
+            .recordings
+            .start(&h.session_id, ())
+            .await
+            .unwrap()
+            .unwrap();
+        recording.data.write(b"before join\n").await.unwrap();
+        let model = h.recording().await;
+        let mut live = h.recordings.subscribe_live(&model.id).await.unwrap();
+        recording.data.write(b"after join\n").await.unwrap();
+        let chunk = live.recv().await.unwrap();
+        assert_eq!(&chunk.data[..], b"after join\n");
+        assert_eq!(
+            chunk.offset,
+            (b"before join\n".len() + b"after join\n".len()) as u64
+        );
     }
 }
