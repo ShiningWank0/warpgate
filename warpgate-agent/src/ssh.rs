@@ -1,30 +1,33 @@
-//! Running the system `ssh` with a ticket.
+//! Running the system `ssh` as the agent, with its own SSH key.
 //!
-//! Warpgate takes an SSH ticket as the user name `ticket-<secret>`. To keep the
-//! secret out of the process list, the user name goes into a private ssh_config
-//! file (mode 0600 in a mode-0700 directory, removed afterwards) passed with
-//! `-F`; nothing secret is on the command line. `-F` also makes ssh ignore the
-//! user's and the system's ssh_config, and the file pins the gateway host key in
-//! a dedicated known-hosts file: no trust on first use, no agent, no forwarding.
+//! The agent logs in as `<agent>:<target>` with a private key its operator
+//! made with the standard OpenSSH tools; only the path to that file is passed
+//! to `ssh`, which reads it itself. This program creates no keys and talks to
+//! no SSH agent or keychain.
+//!
+//! One connection per target: the first command opens a background "master"
+//! connection (`ControlMaster`, `ControlPersist`, see ssh_config(5)) and every
+//! command runs as a new session over it, until the master is closed or has
+//! been idle for the chosen time. Warpgate thus sees one SSH session from this
+//! client and keeps one connection to the target for it.
+//!
+//! Each invocation writes its own ssh_config (passed with `-F`, so the user's
+//! and the system's files are not read) and pins the gateway host key in a
+//! dedicated known-hosts file: no trust on first use, no SSH agent, no
+//! forwarding. The control sockets live in a private directory (mode 0700).
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind as IoErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use data_encoding::{BASE64, BASE64_NOPAD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{AgentError, ErrorKind, Result};
-use crate::secret::Secret;
-
-/// When set, the binary acts as `SSH_ASKPASS` and answers every prompt with an
-/// empty line. A ticket needs no password; this only keeps ssh from opening the
-/// terminal.
-pub const ASKPASS_ENV: &str = "WARPGATE_AGENT_ASKPASS";
-
 /// The name ssh sees for the gateway, used for the pinned host key.
 pub const HOST_ALIAS: &str = "warpgate-gateway";
 
@@ -113,32 +116,95 @@ pub fn parse_host_keys(text: &str) -> Result<Vec<HostKey>> {
     Ok(keys)
 }
 
-/// The secret goes into ssh_config verbatim, so only the characters Warpgate
-/// generates are accepted.
-fn check_ticket_secret(secret: &Secret) -> Result<()> {
-    let s = secret.expose();
-    if s.is_empty() || s.len() > 256 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(AgentError::new(
-            ErrorKind::Server,
-            "the gateway returned a ticket in an unexpected format",
-        ));
-    }
-    Ok(())
+/// Where the agent logs in: its own name and the target, as Warpgate's
+/// `<user>:<target>` selector. ssh_config expands `%` tokens and `${…}` in
+/// `User`, so names that could carry either, or break the line, are refused.
+#[derive(Clone, Debug)]
+pub struct Login {
+    pub agent: String,
+    pub target: String,
 }
 
-pub fn render_config(host: &str, port: u16, ticket: &Secret, known_hosts: &Path) -> Result<String> {
-    check_ticket_secret(ticket)?;
-    let known_hosts = known_hosts
-        .to_str()
-        .filter(|p| !p.contains(['"', '\n', '%']))
-        .ok_or_else(|| {
-            AgentError::config("the temporary directory path cannot be used in ssh_config")
-        })?;
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| !c.is_control() && !c.is_whitespace() && !"%$\"'\\#".contains(c))
+}
+
+impl Login {
+    pub fn new(agent: &str, target: &str) -> Result<Self> {
+        if !safe_name(agent) || agent.contains(':') {
+            return Err(AgentError::config(format!(
+                "agent name {agent:?} cannot be used as an SSH user name"
+            )));
+        }
+        if !safe_name(target) {
+            return Err(AgentError::new(
+                ErrorKind::NotAllowed,
+                format!("target name {target:?} cannot be used in an SSH user name"),
+            ));
+        }
+        Ok(Self {
+            agent: agent.into(),
+            target: target.into(),
+        })
+    }
+
+    fn user(&self) -> String {
+        format!("{}:{}", self.agent, self.target)
+    }
+}
+
+/// A path that ssh_config takes literally inside double quotes.
+fn config_path(path: &Path, what: &str) -> Result<String> {
+    path.to_str()
+        .filter(|p| !p.is_empty() && !p.contains(['"', '\n', '%', '$']))
+        .map(str::to_string)
+        .ok_or_else(|| AgentError::config(format!("the {what} path cannot be used in ssh_config")))
+}
+
+/// What one ssh invocation is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Opens the shared connection and keeps it for `idle` after its last use.
+    /// The only role that reads the private key.
+    Master { idle: Duration },
+    /// Runs one command over the shared connection, or controls it (`-O`).
+    /// It carries no key: should the shared connection be gone, ssh's
+    /// fallback to a new connection fails to log in instead of opening a
+    /// second one.
+    Client,
+}
+
+pub struct Settings<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub login: &'a Login,
+    pub key_file: &'a Path,
+    pub control_dir: &'a Path,
+}
+
+pub fn render_config(settings: &Settings<'_>, role: Role, known_hosts: &Path) -> Result<String> {
+    let known_hosts = config_path(known_hosts, "temporary directory")?;
+    let control_dir = config_path(settings.control_dir, "state directory")?;
+    let (identity, control) = match role {
+        Role::Master { idle } => (
+            format!("\"{}\"", config_path(settings.key_file, "SSH key file")?),
+            format!(
+                "ControlMaster yes\n  ControlPersist {}",
+                idle.as_secs().max(1)
+            ),
+        ),
+        Role::Client => ("none".to_string(), "ControlMaster no".to_string()),
+    };
     Ok(format!(
         "Host {HOST_ALIAS}
   HostName {host}
   Port {port}
-  User ticket-{ticket}
+  User {user}
   HostKeyAlias {HOST_ALIAS}
   UserKnownHostsFile \"{known_hosts}\"
   GlobalKnownHostsFile /dev/null
@@ -146,14 +212,16 @@ pub fn render_config(host: &str, port: u16, ticket: &Secret, known_hosts: &Path)
   CheckHostIP no
   UpdateHostKeys no
   VerifyHostKeyDNS no
-  PreferredAuthentications keyboard-interactive,password
-  PubkeyAuthentication no
-  HostbasedAuthentication no
-  GSSAPIAuthentication no
-  PasswordAuthentication yes
-  NumberOfPasswordPrompts 1
+  PreferredAuthentications publickey
+  PubkeyAuthentication yes
+  IdentityFile {identity}
   IdentitiesOnly yes
   IdentityAgent none
+  HostbasedAuthentication no
+  GSSAPIAuthentication no
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  BatchMode yes
   ForwardAgent no
   ForwardX11 no
   ForwardX11Trusted no
@@ -163,16 +231,17 @@ pub fn render_config(host: &str, port: u16, ticket: &Secret, known_hosts: &Path)
   PermitLocalCommand no
   ProxyCommand none
   ProxyJump none
-  ControlMaster no
-  ControlPath none
+  {control}
+  ControlPath \"{control_dir}/%C\"
   RequestTTY no
-  BatchMode no
   ConnectTimeout 20
   ServerAliveInterval 15
   ServerAliveCountMax 4
   LogLevel ERROR
 ",
-        ticket = ticket.expose()
+        host = settings.host,
+        port = settings.port,
+        user = settings.login.user(),
     ))
 }
 
@@ -187,16 +256,73 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
         .map_err(|e| AgentError::config(format!("cannot write {}: {e}", path.display())))
 }
 
+/// Room ssh needs in a Unix socket path (104 bytes on macOS, 108 on Linux)
+/// after the directory: `/`, the 40 hex digits of `%C`, and the temporary
+/// suffix it adds while binding (inferred from OpenSSH's behaviour, not from
+/// its manual).
+const SOCKET_PATH_MAX: usize = 104;
+const SOCKET_NAME_ROOM: usize = 1 + 40 + 17;
+
+/// Creates or checks the directory for the control sockets: owned by this
+/// user and closed to everyone else, since whoever can reach a socket can run
+/// commands as the agent.
+pub fn prepare_control_dir(dir: &Path, uid: u32) -> Result<()> {
+    if dir.as_os_str().len() + SOCKET_NAME_ROOM > SOCKET_PATH_MAX {
+        return Err(AgentError::config(format!(
+            "{} is too long for SSH control sockets",
+            dir.display()
+        ))
+        .hint("set WARPGATE_AGENT_STATE_DIR to a shorter path"));
+    }
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| AgentError::config(format!("cannot create {}: {e}", dir.display())))?;
+        }
+        Err(e) => {
+            return Err(AgentError::config(format!(
+                "cannot inspect {}: {e}",
+                dir.display()
+            )));
+        }
+        Ok(_) => {}
+    }
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| AgentError::config(format!("cannot inspect {}: {e}", dir.display())))?;
+    if !meta.is_dir() {
+        return Err(AgentError::config(format!(
+            "{} is not a directory",
+            dir.display()
+        )));
+    }
+    if meta.uid() != uid {
+        return Err(AgentError::config(format!(
+            "{} is not owned by the current user",
+            dir.display()
+        )));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(
+            AgentError::config(format!("{} is open to other users", dir.display()))
+                .hint(format!("chmod 700 {}", dir.display())),
+        );
+    }
+    Ok(())
+}
+
 /// Files for one ssh invocation. Removed when dropped.
-pub struct Session {
+pub struct Invocation {
     /// Held so the directory is removed on drop.
     #[cfg_attr(not(test), allow(dead_code))]
     dir: tempfile::TempDir,
     pub config: PathBuf,
 }
 
-impl Session {
-    pub fn prepare(host: &str, port: u16, keys: &[HostKey], ticket: &Secret) -> Result<Self> {
+impl Invocation {
+    pub fn prepare(settings: &Settings<'_>, keys: &[HostKey], role: Role) -> Result<Self> {
         if keys.is_empty() {
             return Err(AgentError::config("the gateway SSH host key is not configured").hint(
                 "set WARPGATE_AGENT_SSH_HOST_KEY to the gateway's public host key (Warpgate admin UI → SSH keys)",
@@ -216,7 +342,7 @@ impl Session {
         lines.push('\n');
         write_private(&known_hosts, &lines)?;
         let config = dir.path().join("ssh_config");
-        write_private(&config, &render_config(host, port, ticket, &known_hosts)?)?;
+        write_private(&config, &render_config(settings, role, &known_hosts)?)?;
         Ok(Self { dir, config })
     }
 
@@ -224,34 +350,113 @@ impl Session {
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
+
+    fn base(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .arg("-F")
+            .arg(&self.config)
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("SSH_ASKPASS")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// `ssh -M -N -f`: logs in, then goes to the background as the master.
+    pub fn open_command(&self, program: &Path, log: &Path) -> Result<Command> {
+        // stderr goes to a file: a pipe would stay open in the background
+        // master, so reading it would not end
+        let log = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(log)
+            .map_err(|e| AgentError::config(format!("cannot create {}: {e}", log.display())))?;
+        let mut command = self.base(program);
+        command
+            .args(["-M", "-N", "-f", "--", HOST_ALIAS])
+            .stdout(Stdio::null())
+            .stderr(log);
+        Ok(command)
+    }
+
+    /// `ssh -O <check|exit>` on the master.
+    pub fn control_command(&self, program: &Path, operation: &str) -> Command {
+        let mut command = self.base(program);
+        command
+            .args(["-O", operation, "--", HOST_ALIAS])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// One remote command over the master. stdin, stdout and stderr are the
+    /// remote command's.
+    pub fn exec_command(&self, program: &Path, remote_command: &[String]) -> Command {
+        let mut command = self.base(program);
+        command
+            .arg("-T")
+            .arg("--")
+            .arg(HOST_ALIAS)
+            .args(remote_command)
+            .stdin(Stdio::inherit());
+        command
+    }
 }
 
-/// The ssh command line. It holds no secret: see the module comment.
-pub fn command(program: &Path, session: &Session, remote_command: &[String]) -> Result<Command> {
-    let askpass = std::env::current_exe()
-        .map_err(|e| AgentError::config(format!("cannot locate this executable: {e}")))?;
-    let mut command = Command::new(program);
-    command
-        .arg("-F")
-        .arg(&session.config)
-        .arg("-T")
-        .arg("--")
-        .arg(HOST_ALIAS)
-        .args(remote_command)
-        .env_remove("SSH_AUTH_SOCK")
-        .env("SSH_ASKPASS", askpass)
-        .env("SSH_ASKPASS_REQUIRE", "force")
-        .env(ASKPASS_ENV, "1");
-    Ok(command)
+fn spawn_error(e: std::io::Error) -> AgentError {
+    AgentError::new(ErrorKind::Ssh, format!("cannot run ssh: {e}"))
+        .hint("install the OpenSSH client or set WARPGATE_AGENT_SSH_PROGRAM")
 }
 
-/// Runs ssh and returns the remote command's exit status.
-pub fn run(mut command: Command) -> Result<u8> {
+/// Whether a master is running for this login.
+pub fn is_open(program: &Path, invocation: &Invocation) -> Result<bool> {
+    let status = invocation
+        .control_command(program, "check")
+        .status()
+        .map_err(spawn_error)?;
+    Ok(status.success())
+}
+
+/// Opens the master. `log` receives ssh's messages, shown if it fails.
+pub fn open(program: &Path, invocation: &Invocation, log: &Path) -> Result<()> {
+    let status = invocation
+        .open_command(program, log)?
+        .status()
+        .map_err(spawn_error)?;
+    if status.success() {
+        return Ok(());
+    }
+    let detail = fs::read_to_string(log).unwrap_or_default();
+    let detail = detail.trim();
+    Err(AgentError::new(
+        ErrorKind::Ssh,
+        if detail.is_empty() {
+            "ssh could not connect to or log in to the gateway".to_string()
+        } else {
+            format!("ssh could not connect to or log in to the gateway: {detail}")
+        },
+    )
+    .hint(
+        "check WARPGATE_AGENT_SSH_HOST/PORT, the pinned host key, WARPGATE_AGENT_SSH_KEY_FILE, that its public key is registered for this agent, and that a role grants the target",
+    ))
+}
+
+/// Asks the master to exit. `false` if none was running.
+pub fn close(program: &Path, invocation: &Invocation) -> Result<bool> {
+    Ok(invocation
+        .control_command(program, "exit")
+        .status()
+        .map_err(spawn_error)?
+        .success())
+}
+
+/// Runs one command and returns its exit status.
+pub fn exec(program: &Path, invocation: &Invocation, remote_command: &[String]) -> Result<u8> {
+    let mut command = invocation.exec_command(program, remote_command);
     command.stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| {
-        AgentError::new(ErrorKind::Ssh, format!("cannot run ssh: {e}"))
-            .hint("install the OpenSSH client or set WARPGATE_AGENT_SSH_PROGRAM")
-    })?;
+    let mut child = command.spawn().map_err(spawn_error)?;
     // ssh's standard error is passed on unchanged as it arrives; only the
     // gateway's refusal line is looked for in it
     let relay = child
@@ -280,13 +485,14 @@ fn outcome(code: Option<i32>, refusal: Option<String>) -> Result<u8> {
         .reason(reason)),
         (Some(255), None) => Err(AgentError::new(
             ErrorKind::Ssh,
-            "ssh could not connect to or authenticate with the gateway",
+            "ssh could not run the command over the gateway connection",
         )
-        .hint(
-            "check WARPGATE_AGENT_SSH_HOST/PORT and the pinned host key; a ticket is spent on the first attempt, so file a new request",
-        )),
+        .hint("run `warpgate-agent session close <target>` and try again")),
         (Some(code), _) => Ok(u8::try_from(code).unwrap_or(1)),
-        (None, _) => Err(AgentError::new(ErrorKind::Ssh, "ssh was terminated by a signal")),
+        (None, _) => Err(AgentError::new(
+            ErrorKind::Ssh,
+            "ssh was terminated by a signal",
+        )),
     }
 }
 
@@ -366,7 +572,7 @@ pub const GATEWAY_REASONS: [&str; 11] = [
     "invalid_value",
 ];
 
-/// What the agent can do about a refusal. Every refusal spends the ticket
+/// What the agent can do about a refusal
 const fn refusal_hint(reason: &str) -> &'static str {
     match reason.as_bytes() {
         b"channel_not_allowed" => {
@@ -382,21 +588,16 @@ const fn refusal_hint(reason: &str) -> &'static str {
             "the gateway could not check the request; retry later, and tell an administrator (warpgate-agent report) if it persists"
         }
         b"malformed_request" | b"request_too_long" => {
-            "send `-- <command> key=value ...` with single spaces, using a registered command; a retry needs a new request"
+            "send `-- <command> key=value ...` with single spaces, using a registered command"
         }
         b"command_not_available" => {
-            "use only the registered commands your roles assign for this target; a retry needs a new request"
+            "use only the registered commands your roles assign for this target"
         }
         b"unknown_argument" | b"duplicate_argument" | b"missing_argument" | b"invalid_value" => {
-            "give each of the command's arguments exactly once, as key=value with a value of its type; a retry needs a new request"
+            "give each of the command's arguments exactly once, as key=value with a value of its type"
         }
-        _ => "the gateway refused the command; see the line above; a retry needs a new request",
+        _ => "the gateway refused the command; see the line above",
     }
-}
-
-pub fn askpass_main() -> ExitCode {
-    println!();
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -470,8 +671,18 @@ mod tests {
     const ED25519: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBUZoVIBr4mI4/W2WHLWW+UdB89RtMqfMq9KB/Ag6FHi comment";
 
-    fn ticket() -> Secret {
-        Secret::new("0123456789abcdef0123456789abcdef".into())
+    fn login() -> Login {
+        Login::new("agent-ci", "web-1").unwrap()
+    }
+
+    fn settings<'a>(login: &'a Login, dir: &'a Path) -> Settings<'a> {
+        Settings {
+            host: "gw.example.net",
+            port: 2222,
+            login,
+            key_file: Path::new("/keys/id_ed25519"),
+            control_dir: dir,
+        }
     }
 
     #[test]
@@ -502,57 +713,100 @@ mod tests {
 
     #[test]
     fn config_pins_the_host_and_disables_everything_else() {
-        let rendered =
-            render_config("gw.example.net", 2222, &ticket(), Path::new("/p/kh")).unwrap();
-        for line in [
-            "HostName gw.example.net",
-            "Port 2222",
-            "User ticket-0123456789abcdef0123456789abcdef",
-            "UserKnownHostsFile \"/p/kh\"",
-            "GlobalKnownHostsFile /dev/null",
-            "StrictHostKeyChecking yes",
-            "ForwardAgent no",
-            "ClearAllForwardings yes",
-            "IdentityAgent none",
-            "PubkeyAuthentication no",
-            "ProxyCommand none",
-            "PermitLocalCommand no",
-            "RequestTTY no",
-            "ControlMaster no",
-        ] {
-            assert!(rendered.contains(line), "{line}");
+        let login = login();
+        let dir = Path::new("/run/wga");
+        let master = render_config(
+            &settings(&login, dir),
+            Role::Master {
+                idle: Duration::from_secs(600),
+            },
+            Path::new("/p/kh"),
+        )
+        .unwrap();
+        let client =
+            render_config(&settings(&login, dir), Role::Client, Path::new("/p/kh")).unwrap();
+        for rendered in [&master, &client] {
+            for line in [
+                "HostName gw.example.net",
+                "Port 2222",
+                "User agent-ci:web-1",
+                "UserKnownHostsFile \"/p/kh\"",
+                "GlobalKnownHostsFile /dev/null",
+                "StrictHostKeyChecking yes",
+                "PreferredAuthentications publickey",
+                "IdentitiesOnly yes",
+                "IdentityAgent none",
+                "PasswordAuthentication no",
+                "KbdInteractiveAuthentication no",
+                "BatchMode yes",
+                "ForwardAgent no",
+                "ClearAllForwardings yes",
+                "ProxyCommand none",
+                "PermitLocalCommand no",
+                "RequestTTY no",
+                "ControlPath \"/run/wga/%C\"",
+            ] {
+                assert!(rendered.contains(line), "{line}");
+            }
         }
+        assert!(master.contains("IdentityFile \"/keys/id_ed25519\""));
+        assert!(master.contains("ControlMaster yes"));
+        assert!(master.contains("ControlPersist 600"));
+        // Only the master reads the key; a client cannot log in on its own
+        assert!(client.contains("IdentityFile none"));
+        assert!(client.contains("ControlMaster no"));
+        assert!(!client.contains("ControlPersist"));
+        assert!(!client.contains("/keys/"));
     }
 
     #[test]
-    fn a_ticket_that_could_inject_config_is_refused() {
-        for bad in ["", "abc\nProxyCommand x", "abc def", "abc%h", "abc\"", "ä"] {
+    fn names_that_could_inject_config_are_refused() {
+        for bad in [
+            "",
+            "a b",
+            "a\nProxyCommand x",
+            "a%h",
+            "a${HOME}",
+            "a\"",
+            "-oProxyCommand",
+            "a#b",
+        ] {
+            assert!(Login::new("agent-ci", bad).is_err(), "{bad:?}");
+            assert!(Login::new(bad, "web").is_err(), "{bad:?}");
+        }
+        assert!(Login::new("agent:x", "web").is_err());
+        assert!(Login::new("agent-ci", "web.prod_1").is_ok());
+        let login = login();
+        for bad_path in ["/a\"b", "/a%d", "/a$HOME", "/a\nb"] {
+            let mut s = settings(&login, Path::new("/run/wga"));
+            s.key_file = Path::new(bad_path);
             assert!(
-                render_config("h", 22, &Secret::new(bad.into()), Path::new("/p")).is_err(),
-                "{bad:?}"
+                render_config(
+                    &s,
+                    Role::Master {
+                        idle: Duration::from_secs(1)
+                    },
+                    Path::new("/p")
+                )
+                .is_err(),
+                "{bad_path:?}"
             );
         }
     }
 
     #[test]
-    fn the_secret_is_never_on_the_command_line() {
+    fn commands_carry_no_agent_socket_and_one_session_each() {
         let keys = parse_host_keys(ED25519).unwrap();
-        let secret = ticket();
-        let session = Session::prepare("gw.example.net", 2222, &keys, &secret).unwrap();
-        let cmd = command(
-            Path::new("ssh"),
-            &session,
-            &["uptime".to_string(), "-p".to_string()],
-        )
-        .unwrap();
+        let login = login();
+        let control = tempfile::tempdir().unwrap();
+        let invocation =
+            Invocation::prepare(&settings(&login, control.path()), &keys, Role::Client).unwrap();
+        let cmd =
+            invocation.exec_command(Path::new("ssh"), &["uptime".to_string(), "-p".to_string()]);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(
-            args.iter().all(|a| !a.contains(secret.expose())),
-            "{args:?}"
-        );
         assert_eq!(args[0], "-F");
         let host = args.iter().position(|a| a == HOST_ALIAS).unwrap();
         assert_eq!(args[host - 1], "--");
@@ -567,27 +821,134 @@ mod tests {
             })
             .collect();
         assert!(envs.contains(&("SSH_AUTH_SOCK".into(), None)));
-        assert!(
-            envs.iter()
-                .all(|(_, v)| v.as_deref().is_none_or(|v| !v.contains(secret.expose())))
-        );
+
+        let open = invocation
+            .open_command(Path::new("ssh"), &control.path().join("log"))
+            .unwrap();
+        let args: Vec<String> = open
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(&args[2..], ["-M", "-N", "-f", "--", HOST_ALIAS]);
 
         // Private files, removed afterwards
-        let dir_mode = fs::metadata(session.path()).unwrap().permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(invocation.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(dir_mode, 0o700);
-        let file_mode = fs::metadata(&session.config).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&invocation.config)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(file_mode, 0o600);
-        let known = fs::read_to_string(session.path().join("known_hosts")).unwrap();
-        assert!(known.starts_with("warpgate-gateway ssh-ed25519 "));
-        let dir = session.path().to_path_buf();
-        drop(session);
+        let dir = invocation.path().to_path_buf();
+        drop(invocation);
         assert!(!exists(&dir));
     }
 
     #[test]
-    fn no_host_key_no_connection() {
+    fn the_control_directory_is_private() {
+        // The system temporary directory can be too long for sockets (macOS).
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let me = fs::metadata(base.path()).unwrap().uid();
+        let dir = base.path().join("s");
+        prepare_control_dir(&dir, me).unwrap();
         assert_eq!(
-            Session::prepare("h", 22, &[], &ticket())
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // Again: already there
+        prepare_control_dir(&dir, me).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_control_dir(&dir, me).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(prepare_control_dir(&dir, me + 1).is_err());
+        let long = base.path().join("x".repeat(80));
+        assert!(prepare_control_dir(&long, me).is_err());
+    }
+
+    /// The installed OpenSSH client reads both configurations as meant
+    /// (`ssh -G` prints the result and connects nowhere). Skipped without ssh.
+    #[test]
+    fn openssh_reads_the_configuration() {
+        let ssh = Path::new("/usr/bin/ssh");
+        if !ssh.exists() {
+            return;
+        }
+        let login = login();
+        let keys = parse_host_keys(ED25519).unwrap();
+        for role in [
+            Role::Master {
+                idle: Duration::from_secs(600),
+            },
+            Role::Client,
+        ] {
+            let invocation =
+                Invocation::prepare(&settings(&login, Path::new("/run/wga")), &keys, role).unwrap();
+            let output = Command::new(ssh)
+                .arg("-G")
+                .arg("-F")
+                .arg(&invocation.config)
+                .arg(HOST_ALIAS)
+                .env_remove("SSH_AUTH_SOCK")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            assert!(
+                output.status.success(),
+                "{role:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for line in [
+                "user agent-ci:web-1",
+                "hostname gw.example.net",
+                "port 2222",
+                "batchmode yes",
+                "identitiesonly yes",
+                "identityagent none",
+                "forwardagent no",
+                "clearallforwardings yes",
+                "stricthostkeychecking true",
+                "permitlocalcommand no",
+                "requesttty false",
+                "passwordauthentication no",
+                "kbdinteractiveauthentication no",
+            ] {
+                assert!(
+                    text.lines().any(|l| l == line),
+                    "{role:?}: {line:?} missing:\n{text}"
+                );
+            }
+            let master = matches!(role, Role::Master { .. });
+            assert_eq!(
+                text.lines().any(|l| l == "identityfile /keys/id_ed25519"),
+                master,
+                "{text}"
+            );
+            assert!(
+                text.lines().any(|l| l
+                    == if master {
+                        "controlmaster true"
+                    } else {
+                        "controlmaster false"
+                    }),
+                "{text}"
+            );
+            assert!(
+                text.lines().any(|l| l.starts_with("controlpath /run/wga/")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_host_key_no_connection() {
+        let login = login();
+        assert_eq!(
+            Invocation::prepare(&settings(&login, Path::new("/run/wga")), &[], Role::Client)
                 .err()
                 .map(|e| e.kind),
             Some(ErrorKind::Config)

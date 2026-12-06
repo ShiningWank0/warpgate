@@ -10,6 +10,7 @@
         type AgentCredentialModel,
         type AgentModel,
         api,
+        type ExistingPublicKeyCredential,
         type Role,
         type UserRoleAssignmentResponse,
     } from 'admin/lib/api'
@@ -37,6 +38,9 @@
     let allRoles: Role[] = $state([])
     let agentRoles: UserRoleAssignmentResponse[] = $state([])
     let credentials: AgentCredentialModel[] = $state([])
+    let sshKeys: ExistingPublicKeyCredential[] = $state([])
+    let newKeyLabel = $state('')
+    let newKey = $state('')
 
     // 0: the credential does not expire (unless the server requires an
     // expiry: agents.credential_max_lifetime)
@@ -70,9 +74,48 @@
             allRoles = await api.getRoles()
             agentRoles = await api.getUserRoles({ id: params.id })
             credentials = await api.getAgentCredentials({ id: params.id })
+            sshKeys = await api.getPublicKeyCredentials({ userId: params.id })
         } catch (err) {
             error = await stringifyError(err)
             throw err
+        }
+    }
+
+    async function addSshKey() {
+        error = null
+        try {
+            await api.createPublicKeyCredential({
+                userId: params.id,
+                newPublicKeyCredential: {
+                    label: newKeyLabel,
+                    opensshPublicKey: newKey.trim(),
+                },
+            })
+            newKeyLabel = ''
+            newKey = ''
+            sshKeys = await api.getPublicKeyCredentials({ userId: params.id })
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
+
+    async function deleteSshKey(key: ExistingPublicKeyCredential) {
+        if (
+            !confirm(
+                `Delete SSH key "${key.label}"? The agent can no longer log in with it.`,
+            )
+        ) {
+            return
+        }
+        error = null
+        try {
+            await api.deletePublicKeyCredential({
+                userId: params.id,
+                id: key.id,
+            })
+            sshKeys = await api.getPublicKeyCredentials({ userId: params.id })
+        } catch (err) {
+            error = await stringifyError(err)
         }
     }
 
@@ -191,7 +234,7 @@
                     <h1>{agent.username}</h1>
                     <div class="text-muted">
                         <span class="badge bg-info">Agent</span>
-                        no web sign-in, no admin roles, tickets only
+                        SSH key login only, no web sign-in, no admin roles
                     </div>
                 </div>
             </div>
@@ -211,8 +254,8 @@
                     placeholder="for example 100.64.0.0/10"
                 />
                 <small class="form-text text-muted">
-                    Applies to the agent API and to ticket use. Leave empty for
-                    no restriction.
+                    Applies to SSH logins and the agent API. Leave empty for no
+                    restriction.
                 </small>
             </FormGroup>
             <div class="d-flex gap-2">
@@ -233,9 +276,8 @@
 
             <h4 class="mt-5">Access roles</h4>
             <p class="text-muted">
-                The targets of these roles are all the agent may ask for. A
-                human approves each request unless the target needs no approval
-                and <code>agents.auto_approve</code> is on.
+                The agent logs in to the targets of these roles with its SSH
+                key.
             </p>
             <div class="list-group list-group-flush">
                 {#each allRoles as role (role.id)}
@@ -251,7 +293,73 @@
                 {/each}
             </div>
 
-            <h4 class="mt-5">Credentials</h4>
+            <h4 class="mt-5">SSH keys</h4>
+            <p class="text-muted">
+                Make the key pair on the agent's machine with
+                <code>ssh-keygen</code>
+                and paste only the public key here.
+            </p>
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Label</th>
+                        <th>Public key</th>
+                        <th>Last used</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each sshKeys as key (key.id)}
+                        <tr>
+                            <td>{key.label}</td>
+                            <td class="text-break">
+                                <code
+                                    >{key.opensshPublicKey.slice(0, 48)}…</code
+                                >
+                            </td>
+                            <td>
+                                {#if key.lastUsed}
+                                    <RelativeDate date={key.lastUsed} />
+                                {:else}
+                                    never
+                                {/if}
+                            </td>
+                            <td>
+                                <Button
+                                    size="sm"
+                                    color="danger"
+                                    on:click={() => deleteSshKey(key)}
+                                    disabled={!$adminPermissions.usersEdit}
+                                    >Delete</Button
+                                >
+                            </td>
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+            {#if $adminPermissions.usersEdit}
+                <FormGroup floating label="Key label">
+                    <Input bind:value={newKeyLabel} />
+                </FormGroup>
+                <FormGroup floating label="Public key">
+                    <Input
+                        bind:value={newKey}
+                        placeholder="ssh-ed25519 AAAA…"
+                    />
+                </FormGroup>
+                <AsyncButton
+                    color="primary"
+                    click={addSshKey}
+                    disabled={!newKeyLabel || !newKey.trim()}
+                    >Add SSH key</AsyncButton
+                >
+            {/if}
+
+            <h4 class="mt-5">API credentials</h4>
+            <p class="text-muted">
+                For the agent API only (requests and reports). They do not log
+                in over SSH.
+            </p>
             {#if issuedSecret}
                 <Alert color="warning">
                     <p>

@@ -1,6 +1,8 @@
-//! Configuration from `KEY=VALUE` files and the environment. The credential is
-//! read only from `WARPGATE_AGENT_TOKEN` or from a file named by
-//! `WARPGATE_AGENT_TOKEN_FILE`, never from the command line.
+//! Configuration from `KEY=VALUE` files and the environment. The API credential
+//! is read only from `WARPGATE_AGENT_TOKEN` or from a file named by
+//! `WARPGATE_AGENT_TOKEN_FILE`, never from the command line. The SSH key is
+//! only ever named by its path (`WARPGATE_AGENT_SSH_KEY_FILE`): `ssh` reads it,
+//! this program does not.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,9 +27,12 @@ pub const ENV_SSH_HOST: &str = "WARPGATE_AGENT_SSH_HOST";
 pub const ENV_SSH_PORT: &str = "WARPGATE_AGENT_SSH_PORT";
 pub const ENV_SSH_HOST_KEY: &str = "WARPGATE_AGENT_SSH_HOST_KEY";
 pub const ENV_SSH_PROGRAM: &str = "WARPGATE_AGENT_SSH_PROGRAM";
+pub const ENV_SSH_KEY_FILE: &str = "WARPGATE_AGENT_SSH_KEY_FILE";
+pub const ENV_NAME: &str = "WARPGATE_AGENT_NAME";
+pub const ENV_STATE_DIR: &str = "WARPGATE_AGENT_STATE_DIR";
 
 /// Keys a config file may set. The credential itself is not one of them.
-const FILE_KEYS: [&str; 7] = [
+const FILE_KEYS: [&str; 10] = [
     ENV_URL,
     ENV_TOKEN_FILE,
     ENV_CA_FILE,
@@ -35,19 +40,52 @@ const FILE_KEYS: [&str; 7] = [
     ENV_SSH_PORT,
     ENV_SSH_HOST_KEY,
     ENV_SSH_PROGRAM,
+    ENV_SSH_KEY_FILE,
+    ENV_NAME,
+    ENV_STATE_DIR,
 ];
 
 #[derive(Debug)]
 pub struct Config {
     /// `https://host[:port][/prefix]` without a trailing slash
     pub base_url: Url,
-    pub token: Secret,
+    /// For the agent API (requests, reports, `whoami`). SSH does not use it.
+    pub token: Option<Secret>,
     pub ca_file: Option<PathBuf>,
     pub ssh_host: String,
     pub ssh_port: u16,
     /// Empty when not configured; only `ssh` needs it.
     pub ssh_host_keys: Vec<HostKey>,
     pub ssh_program: PathBuf,
+    /// The private key `ssh` logs in with. Checked when SSH is used.
+    pub ssh_key_file: Option<PathBuf>,
+    /// The agent's user name; asked from the gateway (`whoami`) when unset.
+    pub name: Option<String>,
+    /// Where the SSH control sockets live.
+    pub state_dir: PathBuf,
+    pub uid: u32,
+}
+
+impl Config {
+    pub fn token(&self) -> Result<&Secret> {
+        self.token.as_ref().ok_or_else(|| {
+            AgentError::config("no agent credential configured").hint(format!(
+                "set {ENV_TOKEN_FILE} to a file (mode 0600) holding the credential an administrator issued"
+            ))
+        })
+    }
+
+    /// The private key file: owned by this user and closed to others, as
+    /// `ssh` itself expects. Only its metadata is read here.
+    pub fn ssh_key_file(&self) -> Result<&Path> {
+        let path = self.ssh_key_file.as_deref().ok_or_else(|| {
+            AgentError::config(format!("{ENV_SSH_KEY_FILE} is not set")).hint(
+                "make a key on this machine with ssh-keygen, have an administrator register its .pub file for this agent, and set WARPGATE_AGENT_SSH_KEY_FILE to the private key's path",
+            )
+        })?;
+        check_file_permissions(path, Sensitivity::Secret, self.uid)?;
+        Ok(path)
+    }
 }
 
 /// The raw settings, file values overridden by the environment.
@@ -218,7 +256,7 @@ pub fn parse_base_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub fn read_token(settings: &Settings, uid: u32) -> Result<Secret> {
+pub fn read_token(settings: &Settings, uid: u32) -> Result<Option<Secret>> {
     let token = match (settings.get(ENV_TOKEN), settings.get(ENV_TOKEN_FILE)) {
         (Some(_), Some(_)) => {
             return Err(AgentError::config(format!(
@@ -233,11 +271,7 @@ pub fn read_token(settings: &Settings, uid: u32) -> Result<Secret> {
                 .map_err(|e| AgentError::config(format!("cannot read {}: {e}", path.display())))?;
             Secret::new(text.trim().to_string())
         }
-        (None, None) => {
-            return Err(AgentError::config("no agent credential configured").hint(format!(
-                "set {ENV_TOKEN_FILE} to a file (mode 0600) holding the credential an administrator issued"
-            )));
-        }
+        (None, None) => return Ok(None),
     };
     if !token.expose().starts_with(TOKEN_PREFIX)
         || token.expose().len() <= TOKEN_PREFIX.len()
@@ -250,7 +284,21 @@ pub fn read_token(settings: &Settings, uid: u32) -> Result<Secret> {
             "the configured credential is not an agent credential (expected {TOKEN_PREFIX}…)"
         )));
     }
-    Ok(token)
+    Ok(Some(token))
+}
+
+fn default_state_dir() -> Result<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join("warpgate-agent"))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".cache").join("warpgate-agent"))
+        })
+        .ok_or_else(|| {
+            AgentError::config("no place for SSH control sockets")
+                .hint(format!("set {ENV_STATE_DIR} to a private directory"))
+        })
 }
 
 /// Host names and addresses only: no whitespace, no ssh_config `%` tokens.
@@ -298,6 +346,15 @@ pub fn build(settings: &Settings) -> Result<Config> {
     let ssh_program = settings
         .get(ENV_SSH_PROGRAM)
         .map_or_else(|| PathBuf::from("ssh"), PathBuf::from);
+    let state_dir = match settings.get(ENV_STATE_DIR) {
+        Some(dir) => PathBuf::from(dir),
+        None => default_state_dir()?,
+    };
+    if !state_dir.is_absolute() {
+        return Err(AgentError::config(format!(
+            "{ENV_STATE_DIR} must be an absolute path"
+        )));
+    }
     Ok(Config {
         base_url,
         token,
@@ -306,6 +363,13 @@ pub fn build(settings: &Settings) -> Result<Config> {
         ssh_port,
         ssh_host_keys,
         ssh_program,
+        ssh_key_file: settings.get(ENV_SSH_KEY_FILE).map(PathBuf::from),
+        name: settings
+            .get(ENV_NAME)
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty()),
+        state_dir,
+        uid,
     })
 }
 
@@ -381,7 +445,7 @@ mod tests {
 
         let token =
             read_token(&settings(&[(ENV_TOKEN_FILE, good.to_str().unwrap())]), uid).unwrap();
-        assert_eq!(token.expose(), "wgagent_0123abcd");
+        assert_eq!(token.unwrap().expose(), "wgagent_0123abcd");
         let error =
             read_token(&settings(&[(ENV_TOKEN_FILE, open.to_str().unwrap())]), uid).unwrap_err();
         assert!(error.message.contains("too open"));
@@ -408,7 +472,8 @@ mod tests {
             )
             .is_err()
         );
-        assert!(read_token(&settings(&[]), uid).unwrap_err().hint.is_some());
+        // No API credential: fine until the agent API is used
+        assert!(read_token(&settings(&[]), uid).unwrap().is_none());
     }
 
     #[test]

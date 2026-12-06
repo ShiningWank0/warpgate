@@ -1,56 +1,58 @@
 # Agent accounts
 
 An agent account is an identity for a non-human client, such as an automation
-job or an AI agent. An administrator creates the account and issues it one
-credential. With that credential the agent can only ask for time-boxed access
-and use what a human granted. The `warpgate-agent` command-line client wraps
-the whole flow.
+job or an AI agent. An administrator creates the account, grants it access
+roles and registers its SSH public key. The agent logs in on the SSH listener
+with that key, like a person with a key, and reaches the targets of its roles.
+A separate API credential lets it file requests and reports. The
+`warpgate-agent` command-line client wraps both.
 
 ## What an agent can and cannot do
 
 | An agent can | An agent cannot |
 | --- | --- |
-| Identify itself (`whoami`) | Sign in to the web interface or hold a cookie session |
-| List the targets its access roles grant | See or request targets outside its roles, even when users may request any target |
-| Request a ticket for one of those targets, with a duration and a reason | Request permanent access, or be approved for it |
-| Read the status of its own requests | Read other identities' requests or any other API |
-| Activate its own approved request and receive the ticket once | Log in to SSH or any other listener with a password, key, OTP, certificate, SSO or user API token |
-| Use the ticket on the target's listener | Hold an admin role or any admin permission |
-| File reports and read its own reports back | Read other agents' reports |
+| Log in on the SSH listener with a registered SSH public key | Log in with a password, OTP, certificate, SSO, ticket-less web approval or user API token |
+| Reach the SSH targets of its access roles | Reach targets outside its roles |
+| Run many commands over one SSH connection | Sign in to the web interface or hold a cookie session |
+| With its API credential: identify itself (`whoami`), list its targets, request a role for a limited time and follow the request, file and read its own reports | Use the API credential to log in over SSH, or reach any API outside the agent API |
+| | Hold an admin role or any admin permission |
+| | Read other agents' reports |
 
 These properties are enforced by the gateway, not by the client:
 
-* An agent credential (`wgagent_…` in the `X-Warpgate-Token` header) reaches
-  only nine endpoints under `/@warpgate/api/agent/`. The allow-list is one
-  function, `warpgate_common::agent_policy::agent_endpoint`, consulted before
-  any handler runs. Every other path returns 403 and emits
-  `AgentRequestRefused1`. A unit test walks every route registered in the user
-  and admin APIs, so an endpoint added later is denied to agents unless it is
-  put on the list.
-* An agent credential is never a "full user", so user-scoped and admin
-  handlers reject it on their own as well.
-* The admin API refuses to give an agent a password, OTP, public key, SSO
-  identity, client certificate, LDAP link or admin role. Independently, the
-  credential checks of every login path refuse agent accounts, an agent's
-  admin permission set is always empty, and a user API token never acts for
-  an agent.
-* An agent's request is approved automatically only if the same request from
-  a human would be **and** the operator set `agents.auto_approve: true`. A
-  target with `ticket_require_approval` always waits for a human. Agents and
-  people go through the same rules in
-  `warpgate_common::ticket_request_policy`: `may_request_target`,
-  `may_request_permanent` and `auto_approves_request` add the agent
-  conditions to the human rule. Kani proves they are never wider for agents
-  than for people (`security/kani/ticket_requests.rs`).
-* An approval is not a standing grant. Activation decides again, from the
-  state at that moment, whether the requester could still request the target
-  (`may_request_target`): an agent whose role was removed after approval
-  cannot activate it, and gets 403 with `TicketActivationRefused1` in the
-  audit log. The same holds for people on a target since limited to role
-  holders.
-* Agent requests must name a duration. Tickets are capped by the target's and
-  the global maximum, and their lifetime starts at activation.
-* Admin-issued tickets for an agent need an expiry.
+* **SSH login is a person's login, restricted to keys.** An agent logs in
+  through the same code as a person: the credential policy, MFA enforcement,
+  the entry-point rules and the account's allowed IP ranges all apply. The
+  only difference is that a public key is the one credential an agent
+  account can log in with (`get_credential_policy` and `user_for_login` in
+  `warpgate-core/src/config_providers/db.rs`). A password, OTP, web approval
+  or any other kind is refused for an agent even if one existed. If MFA is
+  required for SSH, an agent that holds only a key is refused, as a person
+  with only a key would be.
+* **Roles decide the targets.** After login the agent selects a target with
+  `<agent>:<target>` as the SSH user name, and the gateway checks the agent's
+  roles exactly as for a person.
+* **Roles decide the commands.** The gateway checks every request in the
+  session against the agent's roles, as for a person. A role without "any
+  command" lets the agent run only the registered commands assigned to it:
+  no shell, terminal, subsystem or forwarding of any kind. See
+  [registered commands](registered-commands.md) (Japanese).
+* **The API credential stays narrow.** An agent credential (`wgagent_…` in
+  the `X-Warpgate-Token` header) reaches only the endpoints under
+  `/@warpgate/api/agent/`. The allow-list is one function,
+  `warpgate_common::agent_policy::agent_endpoint`, consulted before any
+  handler runs. Every other path returns 403 and emits `AgentRequestRefused1`.
+  A unit test walks every route registered in the user and admin APIs, so an
+  endpoint added later is denied to agents unless it is put on the list. The
+  API credential is not an SSH credential.
+* The admin API refuses to give an agent a password, OTP, SSO identity,
+  client certificate, LDAP link or admin role. It accepts SSH public keys. An
+  agent's admin permission set is always empty, and a user API token never
+  acts for an agent.
+* **Requests ask for a role.** With its API credential an agent can ask for
+  one of the roles it may request, for a limited time and with a reason. A
+  human approves or denies it. Approval gives the role to the agent's own
+  login until the grant ends; there is no ticket or secret to hand over.
 
 Human accounts and their API tokens are unchanged. Note that a user API token
 is not subject to the MFA gate, which applies to cookie sessions, and acts with
@@ -87,17 +89,13 @@ interface, so a compromised administrator session cannot widen them.
 > `credential_max_lifetime: 30d` under `agents:` to keep the earlier mandatory
 > expiry.
 
-Enable self-service tickets (`ticket_self_service_enabled`). For SSH, the
-[short-lived access settings](ssh-short-lived-access.md) apply to agents too;
-`ssh.ticket_max_ttl` with a single use per ticket is recommended.
-
 Model the tiers with targets and roles:
 
-| Tier | Target setting | Agent role |
-| --- | --- | --- |
-| Read-only | `ticket_require_approval: false` | Granted; auto-approved only with `agents.auto_approve: true` |
-| Change | `ticket_require_approval: true` | Granted; a human approves each request |
-| Administrative (root) | any | Never granted to an agent |
+| Tier | Agent role |
+| --- | --- |
+| Read-only | Granted; the target account can only read |
+| Change | Granted only while needed, by request and human approval |
+| Administrative (root) | Never granted to an agent |
 
 ## Setting up an agent
 
@@ -107,30 +105,40 @@ Model the tiers with targets and roles:
    ["100.64.0.0/10"]}`. Names are `agent-` followed by lowercase letters,
    digits and hyphens; the prefix is reserved for agents, so the agent is
    recognisable wherever a username appears, including approval
-   notifications. `allowed_ip_ranges` restricts both the agent API and
-   ticket use. Agents can also be declared in
-   [`deploy/access`](../deploy/access/README.md). The Warpgate GitOps
-   provider does not manage users and therefore not agents either.
+   notifications. `allowed_ip_ranges` restricts SSH logins and the agent API.
+   Agents can also be declared in [`deploy/access`](../deploy/access/README.md).
+   The Warpgate GitOps provider does not manage users and therefore not
+   agents either.
 2. **Grant access roles** on the agent's page (or
    `POST /@warpgate/admin/api/users/<agent id>/roles/<role id>`). Default
    roles are not granted to agents.
-3. **Issue a credential** on the agent's page, or
+3. **Make the key on the agent's machine.** The agent's operator runs, on the
+   machine where the agent runs:
+
+   ```sh
+   ssh-keygen -t ed25519 -f ~/.config/warpgate-agent/id_ed25519 -C agent-backup
+   ```
+
+   The private key never leaves that machine. Warpgate and `warpgate-agent`
+   see only the public key and the path to the private key file;
+   `warpgate-agent` creates no keys and uses no key agent or keychain.
+4. **Register the public key** on the agent's page under *SSH keys*, or
+   `POST /@warpgate/admin/api/users/<agent id>/credentials/public-keys` with
+   `{"label": "backup host", "openssh_public_key": "ssh-ed25519 AAAA…"}`.
+   Delete it there to stop the key at the next login.
+5. **Issue an API credential** if the agent files requests or reports: on the
+   agent's page under *API credentials*, or
    `POST /@warpgate/admin/api/agents/<agent id>/credentials` with
    `{"label": "ci", "allowed_source_ranges": ["100.64.0.0/10"]}`. By
    default the credential does not expire and works until it is revoked; add
    `"expiry": "<RFC 3339>"` to give it one. When the operator sets
    `agents.credential_max_lifetime`, an expiry is required and capped by it.
-   Time limits on access belong on tickets, which have their own maxima. The
-   secret is shown once and stored only as a SHA-256 hash; the call needs a
-   recent sign-in when made from the web interface. Hand the secret to the
-   agent through your secret store.
-4. **Rotate** from time to time: issue a second credential (an agent holds at
-   most two usable credentials, counting those that do not expire), switch
-   the agent, then revoke the old one.
-   The agent's page shows the last use time and source address of each
-   credential.
-5. **Revoke** a credential or delete the agent at any time; it stops working
-   at the next request. Deleting the agent also closes its sessions.
+   The secret is shown once and stored only as a SHA-256 hash; the call needs
+   a recent sign-in when made from the web interface. Hand the secret to the
+   agent through your secret store. An agent holds at most two usable API
+   credentials, so it can rotate: issue a second, switch, revoke the old one.
+6. **Revoke** a key or credential, or delete the agent, at any time. Deleting
+   the agent also closes its sessions.
 
 The gateway's SSH host public key, which the agent pins, is listed under
 *Manage → SSH keys* in the admin interface.
@@ -174,12 +182,12 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
-| `TicketActivationRefused1` | An approved request was not activated because its requester may no longer request the target |
 
-Requests, approvals and tickets produce the existing
-`TicketApprovalRequested1`, `TicketApprovalDecided1` and `TicketCreated1`
-events, and sessions the existing session events, all under the agent's
-username.
+SSH logins and commands produce the existing session events under the
+agent's username: one session per SSH connection, an `SshExecRequested1` event
+and an exec recording for every command run in it. An agent's role
+requests, the refusals at filing and the decisions are in the audit log like
+a person's; see [Audit events](ssh-short-lived-access.md#audit-events).
 
 ## The `warpgate-agent` client
 
@@ -199,17 +207,21 @@ owned by the user and not writable by others.
 | Setting | Meaning |
 | --- | --- |
 | `WARPGATE_AGENT_URL` | `https://` URL of the gateway. Plain HTTP is refused. |
-| `WARPGATE_AGENT_TOKEN_FILE` | File holding the agent credential; owned by the user, mode 0600. |
-| `WARPGATE_AGENT_TOKEN` | The credential itself (environment only, never in the config file). |
-| `WARPGATE_AGENT_CA_FILE` | PEM bundle to trust *instead of* the system store, for a private CA. TLS verification cannot be turned off. |
+| `WARPGATE_AGENT_SSH_KEY_FILE` | Path of the agent's private key; owned by the user, mode 0600. Needed to open an SSH connection. Only the path is used: the client passes it to `ssh`. |
 | `WARPGATE_AGENT_SSH_HOST` | SSH listener host (default: the URL's host). |
 | `WARPGATE_AGENT_SSH_PORT` | SSH listener port (default 2222). |
-| `WARPGATE_AGENT_SSH_HOST_KEY` | The gateway's SSH host public key(s), `ssh-ed25519 AAAA…`; several separated by `;` or newlines. Required for `ssh`. |
+| `WARPGATE_AGENT_SSH_HOST_KEY` | The gateway's SSH host public key(s), `ssh-ed25519 AAAA…`; several separated by `;` or newlines. Required for `ssh` and `session`. |
 | `WARPGATE_AGENT_SSH_PROGRAM` | The OpenSSH client to run (default `ssh`). |
+| `WARPGATE_AGENT_NAME` | The agent's username. Optional: without it, `ssh` asks the agent API (`whoami`, needs the API credential). |
+| `WARPGATE_AGENT_STATE_DIR` | Private directory for the SSH control sockets (default `$XDG_RUNTIME_DIR/warpgate-agent`, else `~/.cache/warpgate-agent`). Created with mode 0700; refused if it belongs to someone else or others can access it, or if it is too long for a socket path. |
+| `WARPGATE_AGENT_TOKEN_FILE` | File holding the API credential; owned by the user, mode 0600. Needed for the API commands only. |
+| `WARPGATE_AGENT_TOKEN` | The API credential itself (environment only, never in the config file). |
+| `WARPGATE_AGENT_CA_FILE` | PEM bundle to trust *instead of* the system store, for a private CA. TLS verification cannot be turned off. |
 
-There is no command-line option for the credential. The host key is pinned
-from configuration rather than learned on first use; `whoami` prints its
-`SHA256:` fingerprint so it can be compared with the admin interface.
+There is no command-line option for the credential or the key. The host key
+is pinned from configuration rather than learned on first use; `whoami`
+prints its `SHA256:` fingerprint so it can be compared with the admin
+interface.
 
 ### Commands
 
@@ -217,25 +229,69 @@ Every command accepts `--json`.
 
 | Command | Does |
 | --- | --- |
-| `whoami` | Shows the agent and credential behind the configured secret |
-| `targets` | Lists requestable targets, their maximum duration and whether a human approves |
+| `ssh <target> [--idle 10m] -- <command…>` | Runs one command on the target over the shared connection, opening it first if needed |
+| `session open <target> [--idle 10m]` | Opens the shared connection now |
+| `session check <target>` | Tells whether it is open |
+| `session close <target>` | Closes it, which ends the Warpgate session |
+| `whoami` | Shows the agent and API credential |
+| `targets` | Lists the targets the agent's roles give it now |
+| `roles` | Lists the roles the agent may request, with their longest duration |
 | `requests` | Lists the agent's recent requests |
-| `request <target> --duration <d> --reason <text>` | Files a request |
-| `status <id>` | Shows a request's status: `pending`, `approved`, `activated` or `denied`; for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`) |
+| `request <role> [--duration <d>] --reason <text>` | Asks for a role for a limited time (the gateway's default duration when none is given) |
+| `status <id>` | Shows a request's status (`pending`, `approved` with the end of the grant, `denied`; `activated` only for old ticket requests); for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`) |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
-| `activate <id> --secret-file <path>` | Activates an approved request and writes the ticket secret to a new mode-0600 file (never to standard output) |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
-| `ssh <target> [--duration 10m] [--reason <text> \| --request <id>] [--timeout 15m] -- <command…>` | Requests (or reuses an approved request), waits, activates and runs one command |
 
-`ssh` runs the system OpenSSH client once, without a terminal, agent,
-forwarding, or the user's ssh_config. Warpgate reads an SSH ticket from the
-user name, so the client writes it into a private ssh_config file (mode 0600
-in a mode-0700 temporary directory, deleted afterwards) instead of the
-command line, where other local users could see it. As with plain `ssh`, the
-command words are joined with spaces and run by the target account's shell;
-quote accordingly. A ticket is spent by the connection, so retrying needs a
-new request.
+### One connection, many commands
+
+`ssh` uses OpenSSH connection sharing. The first command for a target starts
+a background `ssh` (the *master*) that logs in to Warpgate as
+`<agent>:<target>` with the agent's key and stays connected. Each command
+then runs as a separate `ssh` client that sends its command over the
+master's connection. Warpgate sees one SSH session from the agent; it keeps
+one connection to the target for that session, and checks, records and
+audits every command in it. The master exits after `--idle` without
+commands, or at `session close`.
+
+Every `ssh` run uses a private ssh_config file (mode 0600 in a mode-0700
+temporary directory, deleted afterwards), never the user's or the system's
+ssh_config. It pins the gateway's host key, offers only the configured key,
+and turns off the key agent, password and keyboard-interactive login, agent
+forwarding, port forwarding, local commands and the terminal. Only the
+master reads the private key; the command clients carry no key. As with plain
+`ssh`, the command words are joined with spaces and run by the target
+account's shell; quote accordingly.
+
+What the OpenSSH manual pages (`ssh(1)`, `ssh_config(5)`, OpenSSH 10) state,
+and what this design relies on:
+
+* `ControlMaster yes` makes the master listen on the control socket;
+  `ControlPersist <time>` keeps it in the background until the connection
+  has been idle that long.
+* With `ControlMaster no`, a client uses an existing master and "falls back
+  to connecting normally" if the socket does not exist or is not listening.
+* `ControlPath` should include `%C` (a hash of the local host, remote host,
+  port, user and jump host) and be in a directory not writable by other
+  users.
+* `ssh -O check` and `ssh -O exit` ask the master whether it is running and
+  tell it to exit; `-M`, `-N` and `-f` start a master without a command in
+  the background.
+* `IdentityAgent none` keeps ssh from using a key agent; `IdentitiesOnly yes`
+  offers only the configured identity; `IdentityFile none` loads none;
+  `BatchMode yes` never prompts; `-F` replaces the per-user configuration and
+  skips the system-wide one.
+
+What follows from that by inference, not from the manuals:
+
+* Because the command clients have `IdentityFile none`, the fallback above
+  cannot log in, so a client never opens a second connection by accident: a
+  missing master shows as an `ssh` error (exit code 12).
+* Anyone who can connect to the control socket can run commands over the
+  agent's connection, which is why the state directory must be private.
+* ssh adds a temporary suffix to the socket name while it creates it, and
+  socket paths are limited (104 bytes on macOS, 108 on Linux), so the client
+  refuses a state directory longer than 46 bytes.
 
 ### Output and exit codes
 
@@ -243,23 +299,23 @@ With `--json`, a command prints one JSON object: `{"ok": true, "data": …}` or
 `{"ok": false, "error": {"kind", "reason", "message", "hint", "request_id",
 "exit_code"}}`. `reason`, when present, is a stable code finer than `kind`
 (see below); `hint` says what the agent can do next. For `ssh` the object goes to standard error, because standard
-output belongs to the remote command; its `data` has `request`,
-`remote_exit_status` and `ticket_expires_at`.
+output belongs to the remote command; its `data` has `target`, `connection`
+(`opened` or `reused`) and `remote_exit_status`.
 
 | Code | `kind` | Meaning and next step |
 | --- | --- | --- |
 | 0 | | Success |
 | 2 | | Invalid command line |
-| 3 | `config` | Missing or unsafe configuration (e.g. a credential file readable by others) |
-| 4 | `auth` | Credential unknown, expired, revoked or used from a disallowed address: ask for a new one |
-| 5 | `not_allowed` | Target not granted or unknown, not this agent's request, or self-service disabled; or the gateway refused the SSH command (`reason` says why, see below) |
+| 3 | `config` | Missing or unsafe configuration (e.g. a key or credential file readable by others, a shared state directory) |
+| 4 | `auth` | API credential unknown, expired, revoked or used from a disallowed address: ask for a new one |
+| 5 | `not_allowed` | Role or target unknown or not this agent's, not this agent's request, or outside the agent API; or the gateway refused the SSH command (`reason` says why, see below) |
 | 6 | `denied` | A human denied the request; `reason` says where (see below) |
-| 7 | `expired` | Request already activated, or its target is gone: file a new request |
+| 7 | `expired` | An old ticket request, already used: request a role instead |
 | 8 | `timeout` | Still pending: a human must approve it; `wait` again |
 | 9 | `network` | Gateway unreachable or TLS failed |
 | 10 | `server` | Unexpected answer from the gateway |
-| 11 | `rejected` | The gateway refused the parameters (duration, reason, …) |
-| 12 | `ssh` | `ssh` could not connect or authenticate (exit 255) |
+| 11 | `rejected` | The gateway refused the parameters (duration, reason, …); `reason` `already_held` when the agent already holds the role (no request needed) |
+| 12 | `ssh` | `ssh` could not connect or log in (unregistered key, no role for the target, MFA required, disallowed address), or the shared connection went away (exit 255) |
 
 `ssh` otherwise exits with the remote command's status. A remote status can
 coincide with the codes above; use `--json` when the difference matters.
@@ -291,7 +347,7 @@ without passing the command on to the target. OpenSSH prints the line like
 any remote error output and exits with 255:
 
 ```text
-warpgate: refused: operation_not_available: No such operation is available to you on this target.
+warpgate: refused: command_not_available: No such command is available to you on this target.
 ```
 
 The gateway does not answer with an SSH request failure here: OpenSSH drops
@@ -308,48 +364,53 @@ target or the gateway's configuration.
 | `reason` | Refused because | What to do |
 | --- | --- | --- |
 | `channel_not_allowed` | The target's channel policy does not allow this kind of request | Do not retry; ask an administrator or use another target |
-| `operations_unavailable` | The target has named operations but cannot run them as set up (channel policy not exec-only, or a catalog that does not load) | Tell an administrator |
-| `malformed_request` | The target only runs named operations, and the command is not `operation key=value …` | Send an operation name and arguments, single spaces |
+| `registered_commands_only` | The agent's roles allow only registered commands on this target, and the request was a shell, terminal, subsystem or forwarding | Send `-- <command> key=value …` |
+| `no_access` | The agent no longer holds a role that includes the target (removed, or the grant ended) | Do not retry; request the role again or ask an administrator |
+| `check_failed` | The gateway could not read the permissions | Retry later; tell an administrator if it persists |
+| `malformed_request` | The request is not `<command> key=value …` | Send a command name and arguments, single spaces |
 | `request_too_long` | Longer than the gateway accepts (2048 bytes) | Shorten it |
-| `operation_not_available` | No such operation for this agent: not in the catalog, or a change operation that is not allowed | Use only the operations the operator listed |
-| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the operation's declaration | Give each argument once, with a value of its type |
+| `command_not_available` | No such registered command, or one the agent's roles do not assign (the two are not told apart) | Use only the registered commands the roles assign |
+| `unknown_argument`, `duplicate_argument`, `missing_argument`, `invalid_value` | The arguments do not match the command's declaration | Give each argument once, with a value of its type |
 
-The connection spends the ticket, so any retry needs a new request. See
-[named operations](named-operations.md) for which codes are merged and why.
+The permissions are checked before the arguments, so an unassigned command
+with wrong arguments is also `command_not_available`. The audit record keeps
+the finer reason (`unknown_command`, `not_permitted`, …). See
+[registered commands](registered-commands.md) (Japanese) for how roles
+assign commands. A refused command does not close the shared connection: the
+next command runs as usual.
+
 A refusal line alone is not trusted: the remote command's own output could
 contain one, so it counts only when ssh exits with 255. A command on the
 target that prints such a line and exits with 255 looks the same to the
 client. Exit 255 without such a line stays `ssh` (exit 12): ssh could not
-connect or authenticate, or the ticket was refused at the SSH listener, where
-the gateway gives no reason.
+log in (the gateway gives no reason at the SSH listener), or the shared
+connection went away.
 
 ### Example
 
 ```sh
 export WARPGATE_AGENT_URL=https://gateway.example.net
-export WARPGATE_AGENT_TOKEN_FILE=$HOME/.config/warpgate-agent/token
+export WARPGATE_AGENT_NAME=agent-backup
+export WARPGATE_AGENT_SSH_KEY_FILE=$HOME/.config/warpgate-agent/id_ed25519
 export WARPGATE_AGENT_SSH_HOST_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…'
 
-warpgate-agent targets
-# db-replica   Ssh   max 1800s   human approval
-
-warpgate-agent ssh db-replica --duration 10m \
-    --reason "check replication lag for ticket OPS-123" -- \
-    sudo -n /usr/local/bin/replication-status
-# pending approval: a human must approve request 3f6c… in the Warpgate admin UI; …
-# (an administrator approves under Status → Requests)
+warpgate-agent ssh db-replica -- sudo -n /usr/local/bin/replication-status
 # replica lag: 0s
+warpgate-agent ssh db-replica -- df -h /var/lib/postgresql
+# (same connection, same Warpgate session)
+warpgate-agent session close db-replica
 ```
 
 ## What remains the operator's job
 
 * **Network reachability.** Expose the gateway's HTTPS and SSH listeners to
   agents only over the private network (for example the tailnet), and limit
-  the agent to it in two places. The agent's own allowed IP ranges apply to
-  everything it does, the agent API and the use of its tickets on the
-  listeners. A credential's `allowed_source_ranges` apply only to calls to the
-  agent API made with that credential (requests, activation); they do not
-  restrict where a ticket, once handed out, is used.
+  the agent to it. The agent's allowed IP ranges apply to its SSH logins and
+  to the agent API. A credential's `allowed_source_ranges` apply only to
+  calls made with that API credential.
+* **The private key.** It stays on the agent's machine, readable only by the
+  account the agent runs as. Delete its public key in Warpgate when the
+  machine is retired or the key may have leaked.
 * **The target-side account.** The gateway connects to the target as the
   account configured on the target, not as the agent. Give that account only
   what the tier needs: for a read-only tier, no write access; for commands
@@ -362,4 +423,4 @@ warpgate-agent ssh db-replica --duration 10m \
 * **Process lifetime on the target.** A forced disconnect ends the session,
   but processes deliberately detached on the target can outlive it; use the
   target's service manager or cgroup limits.
-* **Secret delivery and storage** of the credential on the agent's host.
+* **Secret delivery and storage** of the API credential on the agent's host.

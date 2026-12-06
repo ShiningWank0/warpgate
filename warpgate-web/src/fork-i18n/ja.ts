@@ -371,18 +371,26 @@ const ja: Record<string, string> = {
         '処理済みのチケット申請がここに表示されます',
     // admin/config/agents/Agent.svelte
     Agent: 'エージェント',
-    'no web sign-in, no admin roles, tickets only':
-        'Web ログイン不可、管理者ロールなし、チケットのみ',
+    'SSH key login only, no web sign-in, no admin roles':
+        'SSH 鍵でのログインのみ、Web ログイン不可、管理者ロールなし',
     General: '一般',
     'Allowed source networks': '許可する送信元ネットワーク',
     'for example 100.64.0.0/10': '例：100.64.0.0/10',
-    'Applies to the agent API and to ticket use. Leave empty for no restriction.':
-        'エージェント API とチケットの使用に適用されます。制限しない場合は空欄のままにしてください。',
+    'Applies to SSH logins and the agent API. Leave empty for no restriction.':
+        'SSH ログインとエージェント API に適用されます。制限しない場合は空欄のままにしてください。',
     'Delete agent': 'エージェントを削除',
-    'The targets of these roles are all the agent may ask for. A human approves each request unless the target needs no approval and':
-        'エージェントが申請できるのは、これらのロールのターゲットのみです。ターゲットが承認不要で、かつ',
-    'is on.': 'が有効な場合を除き、各申請は人間が承認します。',
-    Credentials: '認証情報',
+    'The agent logs in to the targets of these roles with its SSH key.':
+        'エージェントは SSH 鍵で、これらのロールのターゲットにログインします。',
+    "Make the key pair on the agent's machine with": 'エージェントのマシンで',
+    'and paste only the public key here.':
+        'を使って鍵ペアを作り、ここには公開鍵だけを貼り付けてください。',
+    'Key label': '鍵のラベル',
+    'Add SSH key': 'SSH 鍵を追加',
+    'Delete SSH key "{0}"? The agent can no longer log in with it.':
+        'SSH 鍵「{0}」を削除しますか？エージェントはこの鍵でログインできなくなります。',
+    'API credentials': 'API 認証情報',
+    'For the agent API only (requests and reports). They do not log in over SSH.':
+        'エージェント API（申請と報告）専用です。SSH のログインには使えません。',
     'Copy this credential now. It is shown only once and cannot be recovered.':
         'この認証情報を今すぐコピーしてください。表示されるのは一度だけで、復元することはできません。',
     Expires: '有効期限',
@@ -405,8 +413,8 @@ const ja: Record<string, string> = {
     // admin/config/agents/Agents.svelte
     agents: 'エージェント',
     'Add an agent': 'エージェントを追加',
-    'Agents are non-human identities. They cannot sign in to this interface or hold admin roles. With their credential they can only request time-limited tickets for the targets their access roles grant.':
-        'エージェントは人間以外の ID です。この画面にログインしたり、管理者ロールを持ったりすることはできません。認証情報を使って、アクセスロールで許可されたターゲットに対する期限付きチケットを申請することだけができます。',
+    'Agents are non-human identities. They log in over SSH with their own key to the targets of their access roles. They cannot sign in to this interface or hold admin roles.':
+        'エージェントは人間以外の ID です。自分の鍵で SSH にログインし、アクセスロールのターゲットに接続します。この画面にログインしたり、管理者ロールを持ったりすることはできません。',
     used: '最終使用',
     'never used': '未使用',
     '{0} live credential{1}': '有効な認証情報 {0} 件',

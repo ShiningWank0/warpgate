@@ -752,4 +752,127 @@ mod db_tests {
                 .is_none()
         );
     }
+
+    /// An agent logs in on SSH with a registered public key, like a person,
+    /// and with nothing else: not on the web interface, not with a password
+    /// or OTP that slipped past the admin API, and not by in-browser approval.
+    #[tokio::test]
+    async fn security_invariant_agents_log_in_with_a_public_key_only() {
+        use std::collections::HashSet;
+
+        use data_encoding::BASE64;
+        use warpgate_common::auth::{AuthCredential, CredentialKind, CredentialPolicyResponse};
+        use warpgate_common::{Protocol, UserPublicKeyCredential};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let bot = account(&db, "agent-bot", true).await;
+        let key = format!("ssh-ed25519 {}", BASE64.encode(&[7u8; 51]));
+        warpgate_db_entities::PublicKeyCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(bot),
+            date_added: Set(Some(OffsetDateTime::now_utc())),
+            last_used: Set(None),
+            label: Set("ci".into()),
+            ..warpgate_db_entities::PublicKeyCredential::ActiveModel::from(
+                UserPublicKeyCredential {
+                    key: key.clone().into(),
+                },
+            )
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let password = Uuid::new_v4().to_string();
+        warpgate_db_entities::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(bot),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password(&password)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let provider = DatabaseConfigProvider::new(&db);
+        let (kind, base64) = key.split_once(' ').unwrap();
+        let offered = AuthCredential::PublicKey {
+            kind: kind.parse().unwrap(),
+            public_key_bytes: BASE64.decode(base64.as_bytes()).unwrap().into(),
+        };
+        assert!(
+            provider
+                .validate_credential("agent-bot", &offered)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            provider
+                .validate_public_key_offer(
+                    "agent-bot",
+                    &kind.parse().unwrap(),
+                    &BASE64.decode(base64.as_bytes()).unwrap()
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            provider
+                .validate_credential(
+                    "agent-bot",
+                    &AuthCredential::Password(warpgate_common::Secret::new(password))
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // On SSH the only way in is the key
+        let ssh = [
+            CredentialKind::Password,
+            CredentialKind::PublicKey,
+            CredentialKind::Totp,
+            CredentialKind::WebUserApproval,
+        ];
+        let policy = provider
+            .get_credential_policy("agent-bot", &ssh)
+            .await
+            .unwrap()
+            .unwrap();
+        let with = |kinds: &[CredentialKind]| {
+            policy.is_sufficient(
+                Protocol::Ssh,
+                &kinds.iter().copied().collect::<HashSet<_>>(),
+            )
+        };
+        assert!(matches!(
+            with(&[CredentialKind::PublicKey]),
+            CredentialPolicyResponse::Ok
+        ));
+        // Nothing else is offered: no password or OTP prompt, no in-browser
+        // approval (other kinds are refused by `validate_credential` above)
+        let CredentialPolicyResponse::Need(offered) = with(&[]) else {
+            panic!("a login without a credential is not sufficient")
+        };
+        assert_eq!(offered, HashSet::from([CredentialKind::PublicKey]));
+
+        // Where keys are not accepted (the web interface), no login at all
+        assert!(
+            provider
+                .get_credential_policy(
+                    "agent-bot",
+                    &[
+                        CredentialKind::Password,
+                        CredentialKind::Totp,
+                        CredentialKind::Sso,
+                        CredentialKind::WebUserApproval,
+                    ]
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }
