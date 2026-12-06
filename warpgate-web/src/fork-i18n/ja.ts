@@ -24,14 +24,14 @@
 // Fragments: some texts are pieces of one sentence split by a link or <em>/<strong>/<code> element. Read the source file to see the whole sentence and translate each piece so the pieces read naturally IN THE SAME ORDER (Japanese word order may force you to move words between pieces; that is fine as long as each piece is placed where the English piece was).
 //
 // Terms
-// target ターゲット / target group ターゲットグループ / role ロール / access role アクセスロール / admin role 管理者ロール / admin, administrator 管理者 / user ユーザー / agent エージェント
+// target ターゲット / target group ターゲットグループ / role ロール / access role アクセスロール / admin role 管理権限ロール / admin, administrator 管理者 / user ユーザー / agent エージェント
 // ticket チケット / self-service セルフサービス / ticket request, request (for a ticket) 申請 / requests (status page of ticket requests) 申請 / approve 承認 / deny 却下 / approval 承認 / pending 保留中 (awaiting: 対応待ち)
 // session セッション / recording 録画 (session recordings) / log ログ / audit log 監査ログ
 // credential 認証情報 / password パスワード / public key 公開鍵 / private key 秘密鍵 / key 鍵 / certificate 証明書 / host key ホスト鍵 / known hosts 既知のホスト / passphrase パスフレーズ
 // one-time password, OTP ワンタイムパスワード (OTP alone stays OTP) / MFA 多要素認証 / second factor 2 要素目 / API token API トークン / token トークン / secret シークレット / secret backend シークレットバックエンド
 // log in / sign in ログイン / log out ログアウト / authentication 認証 / authorize 許可 / permission 権限 / policy ポリシー / auth policy 認証ポリシー
 // settings, config, configuration 設定 / parameters パラメーター / options オプション / GitOps GitOps / sync 同期 / dry run ドライラン / managed (by GitOps) GitOps 管理 / unmanaged 管理外 / prune 削除（prune）only where needed
-// create 作成 / add 追加 / edit 編集 / update 更新 / save 保存 / delete 削除 / remove 外す (from a list/assignment) / revoke 失効 / cancel キャンセル / close 閉じる / copy コピー / download ダウンロード / import インポート / export エクスポート / generate 生成 / apply 適用 / test connection 接続テスト / enable 有効にする / enabled 有効 / disabled 無効 / default デフォルト / optional 任意 / required 必須
+// create 作成 / add 追加 / edit 編集 / update 更新 / save 保存 / delete 削除 / remove 外す (from a list/assignment) / revoke 失効 / cancel キャンセル / close 閉じる / copy コピー / download ダウンロード / import インポート / export エクスポート / generate 生成 (button: 作成) / apply 適用 / test connection 接続テスト / enable 有効にする / enabled 有効 / disabled 無効 / default デフォルト / optional 任意 / required 必須
 // expiry, expires 有効期限 / expired 期限切れ / never なし (as a value) / unlimited 無制限 / duration 期間 / timeout タイムアウト
 // host ホスト / port ポート / address アドレス / protocol プロトコル / source IP 送信元 IP / bandwidth 帯域幅 / rate limit レート制限 / lockout ロックアウト / block ブロック / brute-force ブルートフォース
 // web terminal / Web SSH Web ターミナル / in-browser ブラウザー内 / browser ブラウザー / connection instructions 接続方法 / port forwarding ポートフォワーディング / reverse proxy リバースプロキシ
@@ -102,7 +102,7 @@ const ja: Record<string, string> = {
     // admin/Log.svelte
     'user audit log: UID': 'ユーザー監査ログ：UID',
     'access role audit log: ID': 'アクセスロール監査ログ：ID',
-    'admin role audit log: ID': '管理者ロール監査ログ：ID',
+    'admin role audit log: ID': '管理権限ロール監査ログ：ID',
     log: 'ログ',
     'Audit log only': '監査ログのみ',
     'This is the global system and session log. Tick "audit log only" for important events. You can forward this log to your SIEM.':
@@ -141,25 +141,28 @@ const ja: Record<string, string> = {
     Remove: '削除',
     'Delete role {0}?': 'ロール {0} を削除しますか？',
     // admin/config/AccessRoles.svelte
-    roles: 'ロール',
+    roles: 'アクセスロール',
+    'which targets users can connect to':
+        '接続できるターゲットを決めるロールです。管理画面の権限は「管理権限ロール」で決めます。',
     'Add a role': 'ロールを追加',
     // admin/config/AdminRole.svelte
-    'admin role': '管理者ロール',
+    'admin role': '管理権限ロール',
     Permissions: '権限',
     'This admin role has no users assigned to it':
-        'この管理者ロールに割り当てられたユーザーはいません',
-    'Delete admin role {0}?': '管理者ロール {0} を削除しますか？',
+        'この管理権限ロールに割り当てられたユーザーはいません',
+    'Delete admin role {0}?': '管理権限ロール {0} を削除しますか？',
     'You hold this admin role, so you cannot delete it or take permissions away from it. Another administrator can.':
-        'この管理者ロールはあなた自身に割り当てられているため、削除することも権限を減らすこともできません。ほかの管理者なら行えます。',
+        'この管理権限ロールはあなた自身に割り当てられているため、削除することも権限を減らすこともできません。ほかの管理者なら行えます。',
     // admin/config/AdminRolePermissionsBadge.svelte
     permission: '権限',
     permissions: '権限',
     // admin/config/AdminRoles.svelte
     'You have no permission to manage admin roles.':
-        '管理者ロールを管理する権限がありません。',
-    'admin roles': '管理者ロール',
-    'permissions for administrators': '管理者の権限',
-    'No admin roles defined': '管理者ロールが定義されていません',
+        '管理権限ロールを管理する権限がありません。',
+    'admin roles': '管理権限ロール',
+    'permissions for administrators':
+        '管理画面で操作できる範囲を決めるロールです。ターゲットへの接続は「アクセスロール」で決めます。',
+    'No admin roles defined': '管理権限ロールが定義されていません',
     // admin/config/ClientKeyModal.svelte
     'Add a key by': '鍵の追加方法',
     'Pasting a private key': '秘密鍵を貼り付ける',
@@ -180,7 +183,7 @@ const ja: Record<string, string> = {
     'Recording encryption': '録画の暗号化',
     'LDAP servers': 'LDAP サーバー',
     // admin/config/CreateAdminRole.svelte
-    'create admin role': '管理者ロールを作成',
+    'create admin role': '管理権限ロールを作成',
     // admin/config/CreateRole.svelte
     'add a role': 'ロールを追加',
     'Create role': 'ロールを作成',
@@ -253,7 +256,7 @@ const ja: Record<string, string> = {
     Users: 'ユーザー',
     Agents: 'エージェント',
     'Access roles': 'アクセスロール',
-    'Admin roles': '管理者ロール',
+    'Admin roles': '管理権限ロール',
     Tickets: 'チケット',
     'SSH keys': 'SSH 鍵',
     Policies: 'ポリシー',
@@ -297,7 +300,7 @@ const ja: Record<string, string> = {
     'Cancelling deletes the new key. The target keeps its old key.':
         'キャンセルすると新しい鍵は削除され、ターゲットは古い鍵のままです。',
     // admin/config/SSHKeys.svelte
-    Generate: '生成',
+    Generate: '作成',
     Import: 'インポート',
     "These are Warpgate's internal SSH private keys that it uses to connect to SSH targets. You can import your existing private keys if needed.":
         'これらは Warpgate が SSH ターゲットへの接続に使用する内部の SSH 秘密鍵です。必要に応じて既存の秘密鍵をインポートできます。',
@@ -361,7 +364,7 @@ const ja: Record<string, string> = {
     // admin/config/agents/Agent.svelte
     Agent: 'エージェント',
     'SSH key alone, no second factor, no web sign-in, no admin roles':
-        'SSH 鍵だけでログイン、2 つ目の要素なし、Web ログイン不可、管理者ロールなし',
+        'SSH 鍵だけでログイン、2 つ目の要素なし、Web ログイン不可、管理権限ロールなし',
     General: '一般',
     'Allowed source networks': '許可する送信元ネットワーク',
     'for example 100.64.0.0/10': '例：100.64.0.0/10',
@@ -403,7 +406,7 @@ const ja: Record<string, string> = {
     agents: 'エージェント',
     'Add an agent': 'エージェントを追加',
     'Agents are non-human identities. They log in over SSH with their own key to the targets of their access roles. They cannot sign in to this interface or hold admin roles.':
-        'エージェントは人間以外の ID です。自分の鍵で SSH にログインし、アクセスロールのターゲットに接続します。この画面にログインしたり、管理者ロールを持ったりすることはできません。',
+        'エージェントは人間以外の ID です。自分の鍵で SSH にログインし、アクセスロールのターゲットに接続します。この画面にログインしたり、管理権限ロールを持ったりすることはできません。',
     used: '最終使用',
     'never used': '未使用',
     '{0} live credential{1}': '有効な認証情報 {0} 件',
@@ -1086,7 +1089,7 @@ const ja: Record<string, string> = {
         'は、このユーザーがアクセスできるターゲットを決めます。ユーザーとターゲットの両方に同じアクセスロールを追加すると、アクセスが許可されます。',
     Expired: '期限切れ',
     'Assigning an': 'このユーザーに',
-    'Admin role': '管理者ロール',
+    'Admin role': '管理権限ロール',
     'will give this user access to this admin area. The default':
         'を割り当てると、この管理画面にアクセスできるようになります。デフォルトの',
     'role gives full access, but you can create more limited roles.':
@@ -1098,7 +1101,7 @@ const ja: Record<string, string> = {
     'Custom...': 'カスタム…',
     'Delete user {0}?': 'ユーザー {0} を削除しますか？',
     'You cannot delete your own user or remove your own admin roles. Another administrator can.':
-        '自分自身のユーザーを削除することや、自分の管理者ロールを外すことはできません。ほかの管理者なら行えます。',
+        '自分自身のユーザーを削除することや、自分の管理権限ロールを外すことはできません。ほかの管理者なら行えます。',
     Permanent: '無期限',
     // admin/config/users/Users.svelte
     users: 'ユーザー',
@@ -1187,7 +1190,7 @@ const ja: Record<string, string> = {
     Terminate: '終了',
     Approve: '承認',
     'Edit configuration': '設定の編集',
-    'Manage admin roles': '管理者ロールの管理',
+    'Manage admin roles': '管理権限ロールの管理',
     // admin/log-viewer/LogViewer.svelte
     'Search...': '検索…',
     'Clear view and reload latest log':
@@ -1201,8 +1204,8 @@ const ja: Record<string, string> = {
     'until {0}': '、期限：{0}',
     Revoked: '失効：',
     'access role from': 'アクセスロール、対象ユーザー：',
-    'admin role to': '管理者ロール、対象ユーザー：',
-    'admin role from': '管理者ロール、対象ユーザー：',
+    'admin role to': '管理権限ロール、対象ユーザー：',
+    'admin role from': '管理権限ロール、対象ユーザー：',
     'Created user': 'ユーザーを作成：',
     'Deleted user': 'ユーザーを削除：',
     Authenticated: '認証成功：',
