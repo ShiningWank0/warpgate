@@ -374,7 +374,7 @@ mod tests {
         use age::secrecy::ExposeSecret;
         let secret = identity().to_string().expose_secret().to_owned();
         let q = "q".repeat(58);
-        for other in [
+        let others = [
             // Post-quantum, tag and plugin recipients have their own prefixes
             format!("age1pq1{q}"),
             format!("age1tag1{q}"),
@@ -383,11 +383,13 @@ mod tests {
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA".to_owned(),
             // A private key pasted by mistake
             secret,
-        ] {
+        ];
+        // Failures name the case by number, so the test key is never printed
+        for (case, other) in others.iter().enumerate() {
             assert_eq!(
-                parse_key(KIND, &other).err(),
+                parse_key(KIND, other).err(),
                 Some(KeyError::NotThisKind(kind_name(KIND))),
-                "{other}"
+                "case {case}"
             );
         }
     }
