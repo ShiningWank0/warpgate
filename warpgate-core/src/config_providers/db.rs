@@ -10,9 +10,10 @@ use time::OffsetDateTime;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
-    AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential, CredentialKind,
-    CredentialPolicy, EntryPointPolicy, MfaEnforcementPolicy, PerProtocolCredentialPolicy,
-    SsoIdentity, StoredCredential, StoredCredentialFingerprint, StoredCredentialKind,
+    AgentKeyPolicy, AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential,
+    CredentialKind, CredentialPolicy, EntryPointPolicy, MfaEnforcementPolicy,
+    PerProtocolCredentialPolicy, SsoIdentity, StoredCredential, StoredCredentialFingerprint,
+    StoredCredentialKind,
 };
 use warpgate_common::helpers::hash::{hash_secret, verify_password_hash};
 use warpgate_common::helpers::otp::verify_totp;
@@ -644,7 +645,14 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         }
 
-        let user_model_is_agent = user_model.is_agent;
+        // An agent cannot answer a second factor, so none is asked of it: its
+        // registered key alone logs it in on SSH. In exchange nothing else
+        // ever does. People's policies (per-protocol requirements, enforced
+        // MFA, disabled entry points) do not apply to it.
+        if user_model.is_agent {
+            return Ok(Some(Box::new(AgentKeyPolicy)));
+        }
+
         let user = user_model.load_details(db).await?;
 
         let mut available_credential_types = user
@@ -652,15 +660,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             .iter()
             .map(UserAuthCredential::kind)
             .collect::<HashSet<_>>();
-        if user_model_is_agent {
-            // Everything below (per-protocol requirements, enforced MFA,
-            // disabled entry points) applies to an agent as to a person, but
-            // an agent satisfies it with a public key only: no password, OTP,
-            // SSO or in-browser approval.
-            available_credential_types.retain(|kind| *kind == CredentialKind::PublicKey);
-        } else {
-            available_credential_types.insert(CredentialKind::WebUserApproval);
-        }
+        available_credential_types.insert(CredentialKind::WebUserApproval);
 
         let supported_credential_types = supported_credential_types
             .iter()

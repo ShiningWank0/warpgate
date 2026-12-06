@@ -29,7 +29,7 @@
 | Kani | 登録コマンド: 宣言した引数はちょうど 1 回ずつ与えられ、重複・不足・未知の引数は拒否される |
 | Kani | 登録コマンド: 定義の各要素は argv のちょうど 1 要素になり、引数の値はその要素の中にだけ入る（固定長の小さな配列で検証） |
 | Kani | 登録コマンド: 使える文字はどれも、sh・bash・zsh・dash・fish・csh で特別な意味を持たない。各要素を単一引用符で囲んで空白でつないだ行をシェルが読むと、確かめた argv そのものに戻る。空の要素を含む argv からは行を作らない（Kani は 2 バイトの要素 2 個で行の形を 1 バイトずつ確かめ、ほかの形の読み戻しは乱数の Rust のテスト） |
-| SQLite | エージェントは SSH 公開鍵でだけログインでき、パスワードなどほかの認証情報ではログインできない。有効期限のない認証情報も、使える認証情報の上限（2 つ）に数える |
+| SQLite | エージェントは SSH で登録済みの公開鍵だけでログインでき、人に 2 つ目の要素が要る設定でも要らない。パスワード・ワンタイムコード・ほかの認証情報、Web、公開鍵を受け付けない入口ではログインできない。人のログインは変わらない。有効期限のない認証情報も、使える認証情報の上限（2 つ）に数える |
 | SQLite | エージェントの報告は件数上限を超えて保存されず、他のエージェントの申請やセッションを参照できない。エージェントを削除しても報告は残り、保存期間を過ぎた報告は削除される |
 | 模擬 Discord | 通知にメンション・書式・リンクが効かず、トークンが含まれない。同じ申請への同時の承認・却下は 1 回だけ効き、紐づけのない人・申請者本人・対象外の申請の押下は断られる。スレッドの発言は bot 自身や他の場所の発言を除いて記録される |
 | SQLite | 事前検証後に有効期限や残回数が変わっても、消費時の状態を使う |
@@ -83,7 +83,7 @@ flowchart LR
 | 申請できるロールの設定の変更 | `warpgate-admin/src/api/requestable_roles.rs`（`AccessRolesAssign` 権限、監査イベント `RequestableRoleChanged1`） | e2e。証明の範囲外 |
 | エージェント認証情報が届く API（許可リスト） | `warpgate-common/src/agent_policy.rs` の `agent_endpoint` | Rust（登録済みの全ルートを巡回）、e2e。文字列の照合なので証明の範囲外 |
 | エージェント認証情報の有効期限 | `agent_policy.rs` の `credential_is_current`、`check_credential_expiry` | Kani、SQLite |
-| エージェントのログイン（SSH 公開鍵だけ。ほかは人と同じ規則） | `warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
+| エージェントのログイン（SSH の登録済み公開鍵だけ。2 つ目の要素なし） | `warpgate-common/src/auth/policy.rs` の `AgentKeyPolicy`、`warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
 | `warpgate-agent` の ssh 設定（ホスト鍵の固定、鍵エージェントと転送なし、接続の共有） | `warpgate-agent/src/ssh.rs` の `render_config`、`prepare_control_dir` | Rust（手元の OpenSSH の `ssh -G` で読ませる）、e2e |
 | Slack・Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数で行う | Kani、Rust、模擬 Slack・模擬 Discord |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |

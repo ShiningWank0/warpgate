@@ -875,4 +875,311 @@ mod db_tests {
                 .is_none()
         );
     }
+
+    // Second factor: where a person needs one and an agent does not.
+
+    const SSH_KINDS: [warpgate_common::auth::CredentialKind; 4] = [
+        warpgate_common::auth::CredentialKind::Password,
+        warpgate_common::auth::CredentialKind::PublicKey,
+        warpgate_common::auth::CredentialKind::Totp,
+        warpgate_common::auth::CredentialKind::WebUserApproval,
+    ];
+
+    /// Every login credential an account could hold, written straight to the
+    /// database (past the admin API), with a policy asking for a key and a
+    /// one-time code on SSH; MFA is required everywhere. Returns the key as
+    /// the client offers it and the password.
+    async fn second_factor_setup(
+        db: &DatabaseConnection,
+        username: &str,
+        is_agent: bool,
+    ) -> (warpgate_common::auth::AuthCredential, String) {
+        use data_encoding::BASE64;
+        use warpgate_common::UserPublicKeyCredential;
+        use warpgate_common::auth::AuthCredential;
+
+        let mut parameters = warpgate_db_entities::Parameters::Entity::get(db)
+            .await
+            .unwrap()
+            .into_active_model();
+        parameters.mfa_enforcement = Set(warpgate_db_entities::Parameters::MfaEnforcement::Require);
+        parameters.update(db).await.unwrap();
+
+        let id = account(db, username, is_agent).await;
+        let mut user = User::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        user.credential_policy = Set(serde_json::json!({"ssh": ["publickey", "otp"]}));
+        user.update(db).await.unwrap();
+
+        let seed = u8::from(is_agent) + 1;
+        let key = format!("ssh-ed25519 {}", BASE64.encode(&[seed; 51]));
+        warpgate_db_entities::PublicKeyCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(id),
+            date_added: Set(Some(OffsetDateTime::now_utc())),
+            last_used: Set(None),
+            label: Set("key".into()),
+            ..warpgate_db_entities::PublicKeyCredential::ActiveModel::from(
+                UserPublicKeyCredential {
+                    key: key.clone().into(),
+                },
+            )
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        let password = Uuid::new_v4().to_string();
+        warpgate_db_entities::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(id),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password(&password)),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        warpgate_db_entities::OtpCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(id),
+            secret_key: Set(vec![1; 20]),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+
+        let (kind, base64) = key.split_once(' ').unwrap();
+        let offered = AuthCredential::PublicKey {
+            kind: kind.parse().unwrap(),
+            public_key_bytes: BASE64.decode(base64.as_bytes()).unwrap().into(),
+        };
+        (offered, password)
+    }
+
+    fn kinds(
+        kinds: &[warpgate_common::auth::CredentialKind],
+    ) -> std::collections::HashSet<warpgate_common::auth::CredentialKind> {
+        kinds.iter().copied().collect()
+    }
+
+    /// Where a person's SSH login needs a key and a one-time code (by their
+    /// policy and by required MFA), an agent's registered key alone logs it in.
+    #[tokio::test]
+    async fn security_invariant_an_agent_logs_in_with_its_key_alone_where_people_need_a_second_factor()
+     {
+        use warpgate_common::Protocol;
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let (key, _) = second_factor_setup(&db, "agent-bot", true).await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        assert!(
+            provider
+                .validate_credential("agent-bot", &key)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let policy = provider
+            .get_credential_policy("agent-bot", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            policy.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::PublicKey])),
+            CredentialPolicyResponse::Ok
+        ));
+        // Asked for nothing but the key
+        let CredentialPolicyResponse::Need(needed) =
+            policy.is_sufficient(Protocol::Ssh, &kinds(&[]))
+        else {
+            panic!("no credential is not enough");
+        };
+        assert_eq!(needed, kinds(&[CredentialKind::PublicKey]));
+    }
+
+    /// A person under the same policy and required MFA still needs the second
+    /// factor: the key alone is not enough.
+    #[tokio::test]
+    async fn security_invariant_a_persons_login_still_needs_the_second_factor() {
+        use warpgate_common::Protocol;
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let (key, _) = second_factor_setup(&db, "person", false).await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        assert!(
+            provider
+                .validate_credential("person", &key)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let policy = provider
+            .get_credential_policy("person", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        let CredentialPolicyResponse::Need(needed) =
+            policy.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::PublicKey]))
+        else {
+            panic!("a person's key alone must not be enough");
+        };
+        assert!(needed.contains(&CredentialKind::Totp), "{needed:?}");
+        assert!(matches!(
+            policy.is_sufficient(
+                Protocol::Ssh,
+                &kinds(&[CredentialKind::PublicKey, CredentialKind::Totp])
+            ),
+            CredentialPolicyResponse::Ok
+        ));
+    }
+
+    /// On SSH a password, a one-time code or an in-browser approval never logs
+    /// an agent in, even when the account holds such credentials.
+    #[tokio::test]
+    async fn security_invariant_an_agent_is_refused_with_a_password_on_ssh() {
+        use warpgate_common::auth::{AuthCredential, CredentialKind, CredentialPolicyResponse};
+        use warpgate_common::{Protocol, Secret};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let (_, password) = second_factor_setup(&db, "agent-bot", true).await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        for credential in [
+            AuthCredential::Password(Secret::new(password)),
+            AuthCredential::Otp(Secret::new("000000".into())),
+        ] {
+            assert!(
+                provider
+                    .validate_credential("agent-bot", &credential)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let policy = provider
+            .get_credential_policy("agent-bot", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        for valid in [
+            kinds(&[CredentialKind::Password]),
+            kinds(&[CredentialKind::Totp]),
+            kinds(&[CredentialKind::WebUserApproval]),
+            kinds(&[
+                CredentialKind::Password,
+                CredentialKind::Totp,
+                CredentialKind::WebUserApproval,
+                CredentialKind::Sso,
+                CredentialKind::Certificate,
+            ]),
+        ] {
+            assert!(
+                !matches!(
+                    policy.is_sufficient(Protocol::Ssh, &valid),
+                    CredentialPolicyResponse::Ok
+                ),
+                "{valid:?}"
+            );
+        }
+    }
+
+    /// No web login for an agent: no policy at all for the web's credential
+    /// kinds, and the agent's policy refuses every protocol but SSH, even
+    /// with a valid key.
+    #[tokio::test]
+    async fn security_invariant_an_agent_is_refused_on_the_web() {
+        use warpgate_common::Protocol;
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        second_factor_setup(&db, "agent-bot", true).await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        // The kinds the web login passes
+        assert!(
+            provider
+                .get_credential_policy(
+                    "agent-bot",
+                    &[
+                        CredentialKind::Password,
+                        CredentialKind::Sso,
+                        CredentialKind::Totp,
+                    ]
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let policy = provider
+            .get_credential_policy("agent-bot", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        let everything = kinds(&[
+            CredentialKind::Password,
+            CredentialKind::PublicKey,
+            CredentialKind::Certificate,
+            CredentialKind::Totp,
+            CredentialKind::Sso,
+            CredentialKind::WebUserApproval,
+        ]);
+        for protocol in Protocol::all().filter(|p| *p != Protocol::Ssh) {
+            assert!(
+                matches!(
+                    policy.is_sufficient(protocol, &everything),
+                    CredentialPolicyResponse::Refused
+                ),
+                "{protocol:?}"
+            );
+        }
+    }
+
+    /// Where public keys are not offered (an SSH listener without them, or any
+    /// other listener), an agent cannot log in at all.
+    #[tokio::test]
+    async fn security_invariant_an_agent_is_refused_where_public_keys_are_not_offered() {
+        use warpgate_common::auth::CredentialKind;
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        second_factor_setup(&db, "agent-bot", true).await;
+        let provider = DatabaseConfigProvider::new(&db);
+
+        for supported in [
+            &[][..],
+            &[CredentialKind::Password][..],
+            &[CredentialKind::Password, CredentialKind::Totp][..],
+            &[
+                CredentialKind::Password,
+                CredentialKind::Totp,
+                CredentialKind::WebUserApproval,
+            ][..],
+            &[CredentialKind::Certificate][..],
+        ] {
+            assert!(
+                provider
+                    .get_credential_policy("agent-bot", supported)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{supported:?}"
+            );
+        }
+    }
 }

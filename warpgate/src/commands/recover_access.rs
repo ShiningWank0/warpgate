@@ -1,6 +1,6 @@
 use anyhow::Result;
 use dialoguer::theme::ColorfulTheme;
-use sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use tracing::info;
 use uuid::Uuid;
 use warpgate_common::auth::CredentialKind;
@@ -23,7 +23,10 @@ pub async fn command(params: &GlobalParams, username: Option<&String>) -> Result
     let theme = ColorfulTheme::default();
     let db = &services.db;
 
+    // An agent logs in with its SSH key alone; a password is never one of
+    // its credentials, so agents are not offered here.
     let users = User::Entity::find()
+        .filter(User::Column::IsAgent.eq(false))
         .order_by_asc(User::Column::Username)
         .all(db)
         .await?;

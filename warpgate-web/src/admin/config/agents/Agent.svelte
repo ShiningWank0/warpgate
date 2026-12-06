@@ -234,7 +234,7 @@
                     <h1>{agent.username}</h1>
                     <div class="text-muted">
                         <span class="badge bg-info">Agent</span>
-                        SSH key login only, no web sign-in, no admin roles
+                        SSH key alone, no second factor, no web sign-in, no admin roles
                     </div>
                 </div>
             </div>

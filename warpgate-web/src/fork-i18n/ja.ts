@@ -371,8 +371,8 @@ const ja: Record<string, string> = {
         '処理済みのチケット申請がここに表示されます',
     // admin/config/agents/Agent.svelte
     Agent: 'エージェント',
-    'SSH key login only, no web sign-in, no admin roles':
-        'SSH 鍵でのログインのみ、Web ログイン不可、管理者ロールなし',
+    'SSH key alone, no second factor, no web sign-in, no admin roles':
+        'SSH 鍵だけでログイン、2 つ目の要素なし、Web ログイン不可、管理者ロールなし',
     General: '一般',
     'Allowed source networks': '許可する送信元ネットワーク',
     'for example 100.64.0.0/10': '例：100.64.0.0/10',

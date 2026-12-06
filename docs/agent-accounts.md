@@ -20,15 +20,18 @@ A separate API credential lets it file requests and reports. The
 
 These properties are enforced by the gateway, not by the client:
 
-* **SSH login is a person's login, restricted to keys.** An agent logs in
-  through the same code as a person: the credential policy, MFA enforcement,
-  the entry-point rules and the account's allowed IP ranges all apply. The
-  only difference is that a public key is the one credential an agent
-  account can log in with (`get_credential_policy` and `user_for_login` in
-  `warpgate-core/src/config_providers/db.rs`). A password, OTP, web approval
-  or any other kind is refused for an agent even if one existed. If MFA is
-  required for SSH, an agent that holds only a key is refused, as a person
-  with only a key would be.
+* **SSH login is the registered key, alone.** An agent cannot answer a
+  second factor, so none is asked of it: on the SSH listener its registered
+  public key alone logs it in, whatever MFA enforcement or credential policy
+  says for people. In exchange nothing else ever logs an agent in: not a
+  password, one-time code, SSO identity, in-browser approval or client
+  certificate, even if one existed for the account, and not the web
+  interface or any other listener. Where public keys are not offered, an
+  agent cannot log in at all. The account's allowed IP ranges still apply.
+  The rule is `AgentKeyPolicy` (`warpgate-common/src/auth/policy.rs`),
+  chosen for every agent by `get_credential_policy`, with `user_for_login`
+  refusing any other credential (`warpgate-core/src/config_providers/db.rs`).
+  People's logins are unchanged.
 * **Roles decide the targets.** After login the agent selects a target with
   `<agent>:<target>` as the SSH user name, and the gateway checks the agent's
   roles exactly as for a person.
@@ -315,7 +318,7 @@ output belongs to the remote command; its `data` has `target`, `connection`
 | 9 | `network` | Gateway unreachable or TLS failed |
 | 10 | `server` | Unexpected answer from the gateway |
 | 11 | `rejected` | The gateway refused the parameters (duration, reason, …); `reason` `already_held` when the agent already holds the role (no request needed) |
-| 12 | `ssh` | `ssh` could not connect or log in (unregistered key, no role for the target, MFA required, disallowed address), or the shared connection went away (exit 255) |
+| 12 | `ssh` | `ssh` could not connect or log in (unregistered key, no role for the target, disallowed address), or the shared connection went away (exit 255) |
 
 `ssh` otherwise exits with the remote command's status. A remote status can
 coincide with the codes above; use `--json` when the difference matters.
