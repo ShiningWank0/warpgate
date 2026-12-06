@@ -39,6 +39,8 @@ struct AdminRoleDataRequest {
 
     recordings_view: bool,
 
+    /// No effect: tickets for a target are no longer issued. Kept so that
+    /// stored roles and clients keep their shape
     tickets_create: bool,
     tickets_delete: bool,
 

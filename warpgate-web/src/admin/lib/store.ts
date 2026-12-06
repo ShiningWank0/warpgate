@@ -98,16 +98,12 @@ export const ADMIN_PERMISSIONS = [
         label: 'View',
         category: 'Recordings' as const,
     },
-    {
-        key: 'ticketsCreate' as const,
-        label: 'Create',
-        category: 'Tickets' as const,
-    },
+    // `ticketsCreate` is not listed: tickets are no longer issued, so it has
+    // no effect
     {
         key: 'ticketsDelete' as const,
         label: 'Delete',
         category: 'Tickets' as const,
-        deps: ['ticketsCreate'] as AdminRolePermissionKey[],
     },
     {
         key: 'configEdit' as const,

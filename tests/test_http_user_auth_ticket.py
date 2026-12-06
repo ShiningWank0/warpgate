@@ -2,6 +2,7 @@ import requests
 from uuid import uuid4
 
 from .api_client import admin_client, sdk
+from .util import seed_ticket
 from .approval_util import create_password_user, create_postgres_target
 from .conftest import WarpgateProcess
 from .test_http_common import *  # noqa
@@ -58,10 +59,7 @@ class TestHTTPUserAuthTicket:
                 )
             )
             api.add_target_role(other_target.id, role.id)
-            secret = api.create_ticket(sdk.CreateTicketRequest(
-                target_name=echo_target.name,
-                username=user.username,
-            )).secret
+            secret = seed_ticket(api, target_name=echo_target.name, username=user.username).secret
 
         # ---
 
@@ -146,9 +144,7 @@ class TestHTTPUserAuthTicket:
         with admin_client(url) as api:
             user, role = create_password_user(api)
             target = create_postgres_target(api, role, 1, require_approval=False)
-            ticket = api.create_ticket(sdk.CreateTicketRequest(
-                target_name=target.name, username=user.username, number_of_uses=1,
-            ))
+            ticket = seed_ticket(api, target_name=target.name, username=user.username, number_of_uses=1)
 
             session = requests.Session()
             session.verify = False
@@ -183,9 +179,7 @@ class TestHTTPUserAuthTicket:
                     tls=sdk.Tls(mode=sdk.TlsMode.DISABLED, verify=False),
                 )),
             ))
-            secret = api.create_ticket(sdk.CreateTicketRequest(
-                target_name=target.name, username=user.username, number_of_uses=1,
-            )).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username, number_of_uses=1).secret
 
         # An unauthenticated session id, planted in the victim's browser
         attacker = requests.Session()

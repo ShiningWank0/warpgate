@@ -290,6 +290,8 @@ pub struct AdminRole {
 
     pub recordings_view: bool,
 
+    /// No effect: tickets for a target are no longer issued. Kept so that
+    /// stored roles and clients keep their shape
     pub tickets_create: bool,
     pub tickets_delete: bool,
 
@@ -317,6 +319,7 @@ pub enum AdminPermission {
     SessionsTerminate,
     ApproveSessions,
     RecordingsView,
+    /// No effect: tickets for a target are no longer issued
     TicketsCreate,
     TicketsDelete,
     ConfigEdit,

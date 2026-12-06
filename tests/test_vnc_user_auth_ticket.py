@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from .api_client import admin_client, sdk
 from .conftest import VNC_BACKEND_SIZE, ProcessManager, WarpgateProcess
-from .util import wait_port
+from .util import seed_ticket, wait_port
 from .vnc_client import VncClient
 
 
@@ -44,12 +44,7 @@ class Test:
             )
             api.add_target_role(target.id, role.id)
 
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=target.name,
-                    username=user.username,
-                )
-            ).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username).secret
 
         # A ticket is presented as the username; the password is unused.
         client = VncClient(

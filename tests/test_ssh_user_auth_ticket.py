@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
-from .util import wait_port
+from .util import seed_ticket, wait_port
 
 
 def _create_user_and_target(api, ssh_port):
@@ -65,12 +65,7 @@ class Test:
                 user.id, sdk.NewPasswordCredential(password="123")
             )
 
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=ssh_target.name,
-                    username=user.username,
-                )
-            ).secret
+            secret = seed_ticket(api, target_name=ssh_target.name, username=user.username).secret
 
             ssh_client = processes.start_ssh_client(
                 f"ticket-{secret}@localhost",
@@ -104,13 +99,7 @@ class Test:
         with admin_client(url) as api:
             user, ssh_target = _create_user_and_target(api, ssh_port)
 
-            created = api.create_ticket(
-                sdk.CreateTicketRequest(
-                    target_name=ssh_target.name,
-                    username=user.username,
-                    number_of_uses=1,
-                )
-            )
+            created = seed_ticket(api, target_name=ssh_target.name, username=user.username, number_of_uses=1)
             ticket_id, secret = created.ticket.id, created.secret
             assert _uses_left(api, ticket_id) == 1
 
@@ -180,17 +169,8 @@ def test_short_lived_ticket_policy(processes, wg_c_ed25519_pubkey, timeout):
         api.create_password_credential(
             user.id, sdk.NewPasswordCredential(password="123")
         )
-        short_ticket = api.create_ticket(
-            sdk.CreateTicketRequest(
-                target_name=target.name,
-                username=user.username,
-                number_of_uses=1,
-                expiry=datetime.now(timezone.utc) + timedelta(minutes=2),
-            )
-        )
-        unlimited_ticket = api.create_ticket(
-            sdk.CreateTicketRequest(target_name=target.name, username=user.username)
-        )
+        short_ticket = seed_ticket(api, target_name=target.name, username=user.username, number_of_uses=1, expiry=datetime.now(timezone.utc) + timedelta(minutes=2))
+        unlimited_ticket = seed_ticket(api, target_name=target.name, username=user.username)
 
     def connect(selector):
         client = processes.start_ssh_client(

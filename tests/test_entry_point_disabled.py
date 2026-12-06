@@ -9,7 +9,7 @@ import requests
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
 from .test_api import _audited, _create_user_api_token
-from .util import wait_port
+from .util import seed_ticket, wait_port
 
 ADMIN_HEADERS = {"X-Warpgate-Token": "token-value"}
 
@@ -128,9 +128,7 @@ class TestSsh:
             refusals = _refusals(api, user.username, "login")
             assert refusals and refusals[0]["protocol"] == "SSH"
 
-            secret = api.create_ticket(
-                sdk.CreateTicketRequest(target_name=target.name, username=user.username)
-            ).secret
+            secret = seed_ticket(api, target_name=target.name, username=user.username).secret
             client = processes.start_ssh_client(
                 f"ticket-{secret}@localhost",
                 "-p",

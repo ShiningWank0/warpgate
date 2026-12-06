@@ -14,6 +14,9 @@ use warpgate_resources::ResourceKind;
 
 use crate::resources::audit::{ChangedBy, ResourceChange, RowKind, Subject};
 
+/// Longest user or target name from a refused request that is logged
+const MAX_REQUESTED_NAME_CHARS: usize = 200;
+
 /// What happened to a session's request for an administrator's approval
 #[derive(Clone, Copy)]
 pub enum SessionApprovalStep {
@@ -171,6 +174,15 @@ pub enum AuditEvent {
         username: String,
         target: String,
         actor_user_id: UserId,
+    },
+    /// Tickets for a target are no longer issued: a request to create one
+    /// was refused. The user and the target are as the request names them
+    TicketCreationRefused {
+        actor_user_id: UserId,
+        user_id: Option<UserId>,
+        username: Option<String>,
+        target_id: Option<TargetId>,
+        target_name: Option<String>,
     },
     TicketDeleted {
         ticket_id: Uuid,
@@ -876,6 +888,38 @@ impl AuditEvent {
                     target = %target,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created ticket"
+                );
+            }
+            Self::TicketCreationRefused {
+                actor_user_id,
+                user_id,
+                username,
+                target_id,
+                target_name,
+            } => {
+                // Untrusted names: one line, bounded
+                let shown = |text: &Option<String>| {
+                    text.as_deref().map_or_else(String::new, |text| {
+                        warpgate_common::fork_names::one_line(
+                            &text
+                                .chars()
+                                .take(MAX_REQUESTED_NAME_CHARS)
+                                .collect::<String>(),
+                        )
+                    })
+                };
+                let related: Vec<UserId> =
+                    std::iter::once(*actor_user_id).chain(*user_id).collect();
+                info!(
+                    target: "audit",
+                    _type = "TicketCreationRefused1",
+                    actor_user_id = %actor_user_id,
+                    user_id = %user_id.map_or_else(String::new, |id| id.to_string()),
+                    username = %shown(username),
+                    target_id = %target_id.map_or_else(String::new, |id| id.to_string()),
+                    target_name = %shown(target_name),
+                    related_users = %format_related_ids(&related),
+                    "Refused: tickets for a target are no longer issued"
                 );
             }
             Self::TicketDeleted {

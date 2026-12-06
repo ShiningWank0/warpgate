@@ -916,6 +916,7 @@
         "operationId": "get_tickets"
       },
       "post": {
+        "summary": "Refused: tickets for a target are no longer issued",
         "requestBody": {
           "content": {
             "application/json; charset=utf-8": {
@@ -927,21 +928,8 @@
           "required": true
         },
         "responses": {
-          "201": {
-            "description": "",
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/TicketAndSecret"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": ""
-          },
-          "400": {
-            "description": "",
+          "403": {
+            "description": "Tickets for a target are no longer issued",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -949,9 +937,6 @@
                 }
               }
             }
-          },
-          "404": {
-            "description": ""
           }
         },
         "security": [
@@ -7718,7 +7703,8 @@
             "type": "boolean"
           },
           "tickets_create": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "No effect: tickets for a target are no longer issued. Kept so that\nstored roles and clients keep their shape"
           },
           "tickets_delete": {
             "type": "boolean"
@@ -7809,7 +7795,8 @@
             "type": "boolean"
           },
           "tickets_create": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "No effect: tickets for a target are no longer issued. Kept so that\nstored roles and clients keep their shape"
           },
           "tickets_delete": {
             "type": "boolean"
@@ -8679,6 +8666,7 @@
       "CreateTicketRequest": {
         "type": "object",
         "title": "CreateTicketRequest",
+        "description": "Accepted so that a refused request can be recorded with what it named.\nNothing in it is acted on",
         "properties": {
           "username": {
             "type": "string"
@@ -13032,22 +13020,6 @@
           "created": {
             "type": "string",
             "format": "date-time"
-          }
-        }
-      },
-      "TicketAndSecret": {
-        "type": "object",
-        "title": "TicketAndSecret",
-        "required": [
-          "ticket",
-          "secret"
-        ],
-        "properties": {
-          "ticket": {
-            "$ref": "#/components/schemas/Ticket"
-          },
-          "secret": {
-            "type": "string"
           }
         }
       },
