@@ -29,6 +29,28 @@ chat_messages! {
     DurationLine => "Duration: {duration}", "期間：{duration}";
     ReasonLine => "Reason: {reason}", "理由：{reason}";
     RequestLine => "Request: `{id}`", "申請 ID：`{id}`";
+    NewTargetsLine => "New targets: {targets}", "新たに使えるターゲット：{targets}";
+    ReachableTargetsLine => "Already reachable: {targets}", "すでに使えるターゲット：{targets}";
+    NoTargetsLine => "Targets: none", "ターゲット：なし";
+    MoreTargets => "+{n} more", "ほか {n} 件";
+    RunsLine => "Runs: {what}; secrets {secrets}", "実行できるもの：{what}／シークレット：{secrets}";
+    AnyCommand => "any command", "任意のコマンド";
+    RegisteredCommands => "{n} registered commands (listed in the reply)",
+        "登録コマンド {n} 件（返信に一覧）";
+    NoCommands => "no commands", "コマンドなし";
+    NotMasked => "not masked", "マスクなし";
+    Masked => "masked", "マスクあり";
+    RoleDescriptionLine => "Role description: {text}", "ロールの説明：{text}";
+    ReplyTitle => "Commands of role {role}, request {id} ({part}/{parts})",
+        "申請 {id} のロール {role} のコマンド（{part}/{parts}）";
+    ReplyTargetsTitle => "Targets ({n}):", "ターゲット（{n} 件）：";
+    ReplyCommandsTitle => "Commands:", "コマンド：";
+    ReplyAnyCommand => "No restriction: any command may run on the role's targets.",
+        "制限なし：ロールのターゲットで任意のコマンドを実行できます。";
+    ReplyNoCommands => "No commands: the role allows nothing on its targets.",
+        "コマンドなし：ロールのターゲットでは何も実行できません。";
+    ReplyBroken => "{name}: the definition does not parse; it runs nothing",
+        "{name}：定義を解釈できないため、何も実行しません";
     ApproveButton => "Approve", "承認";
     DenyButton => "Deny", "却下";
     DecideInAdmin => "Decide in the Warpgate admin interface ({refusal}).",
@@ -69,6 +91,8 @@ chat_messages! {
         "この申請はもう承認できません（ロールが申請の対象外になった、申請者が条件を満たさなくなった、またはターゲットへの申請です）";
     RefusedHeavierThanShown => "the request changed: its role now allows more than the message showed; look at the updated message and press again",
         "申請の内容が変わりました。ロールが表示より強い権限になっています。更新されたメッセージを確認して、もう一度押してください";
+    RefusedChangedSinceShown => "the request changed: the role is not what the message showed; look at the updated message and press again",
+        "申請の内容が変わりました。ロールがメッセージの表示と違います。更新されたメッセージを確認して、もう一度押してください";
     RefusedNotPending => "the request was already decided", "申請はすでに承認または却下されています";
     RefusedUnlinked => "your Discord account is not linked to a Warpgate user",
         "Discord アカウントが Warpgate ユーザーに紐付けられていません";

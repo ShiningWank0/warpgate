@@ -64,19 +64,26 @@ impl Api {
         /// The approver was shown that the role shows secrets unmasked
         #[oai(default)]
         secrets_unmasked: Query<bool>,
+        /// The approver was shown that the role is marked heavy
+        #[oai(default)]
+        heavy: Query<bool>,
     ) -> Result<ApproveTicketRequestResponse, WarpgateError> {
         admin.require(AdminPermission::TicketRequestsManage)?;
 
         let uid = admin_user_id(&admin);
+        // The heavy mark grants nothing: it is audited as shown but not
+        // compared (`RequestWeight::exceeds` ignores it)
         let shown = RequestWeight {
             any_command: any_command.0,
             secrets_unmasked: secrets_unmasked.0,
+            heavy: heavy.0,
         };
         let approved = match approve_ticket_request(
             &admin.services().db,
             id.0,
             uid,
             shown,
+            None,
             TicketRequestDeniedVia::Admin,
         )
         .await

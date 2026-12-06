@@ -359,6 +359,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="update_role_heavy",
+        permission="access_roles_edit",
+        call=lambda api, r: api.update_role_heavy_with_http_info(
+            r["role_id"], sdk.RoleHeavy(heavy=False)
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_role_targets",
         permission=None,
         call=lambda api, r: api.get_role_targets_with_http_info(r["role_id"]),
@@ -2403,6 +2411,66 @@ def test_admin_changes_to_roles_and_targets_are_audited(
     expiry_changed = entries[("AccessRoleExpiryChanged1", None, None)].values
     assert expiry_changed["revocation_cleared"] in (True, "true")
     assert expiry_changed["expires_at"].startswith(expiry.isoformat(timespec="seconds")[:19])
+
+
+def test_a_role_is_marked_heavy_and_the_change_audited(
+    pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+):
+    actor, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    role = call("POST", "/admin/api/roles", {"name": f"heavy-role-{uuid4().hex}"})
+    assert role["heavy"] is False
+
+    assert call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": True}) == {"heavy": True}
+    assert call("GET", f"/admin/api/role/{role['id']}")["heavy"] is True
+    # Saving the same value again changes nothing and is not audited
+    call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": True})
+    assert call("PUT", f"/admin/api/role/{role['id']}/heavy", {"heavy": False}) == {"heavy": False}
+    assert call("GET", f"/admin/api/role/{role['id']}")["heavy"] is False
+
+    _audited(admin_client, 2, _type="RoleHeavyChanged1", role_id=role["id"])
+    # Give a third, wrong entry time to show up
+    time.sleep(1)
+    changes = _audited(admin_client, 2, _type="RoleHeavyChanged1", role_id=role["id"])
+    assert len(changes) == 2, changes
+    assert sorted(str(c["heavy"]).lower() for c in changes) == ["false", "true"]
+    assert all(c["actor_user_id"] == str(actor.id) for c in changes)
+
+
+def test_any_command_or_unmasked_secrets_keep_a_role_heavy(
+    pg_wg: WarpgateProcess, admin_client: sdk.DefaultApi
+):
+    """A role is heavy when marked by hand, allows any command or shows
+    secrets unmasked. The mark cannot be taken off while either is on;
+    with both off again, the role is back to its own mark."""
+    _, call = _logged_in_full_admin(f"https://localhost:{pg_wg.http_port}", admin_client)
+    role_id = call("POST", "/admin/api/roles", {"name": f"weighty-{uuid4().hex}"})["id"]
+
+    def set_commands(any_command, secrets_unmasked):
+        call(
+            "PUT",
+            f"/admin/api/role/{role_id}/commands",
+            {"any_command": any_command, "secrets_unmasked": secrets_unmasked, "command_ids": []},
+        )
+
+    def heavy():
+        return call("GET", f"/admin/api/role/{role_id}")["heavy"]
+
+    for marked in (False, True):
+        assert call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": marked}) == {"heavy": marked}
+        for any_command, secrets_unmasked in ((False, False), (True, False), (False, True), (True, True)):
+            set_commands(any_command, secrets_unmasked)
+            assert heavy() is (marked or any_command or secrets_unmasked)
+            if any_command or secrets_unmasked:
+                with pytest.raises(requests.HTTPError) as e:
+                    call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": False})
+                assert e.value.response.status_code == 409
+                assert "stays heavy" in e.value.response.text
+                assert heavy() is True
+        set_commands(False, False)
+        assert heavy() is marked
+    # Both off: the mark can be taken off
+    assert call("PUT", f"/admin/api/role/{role_id}/heavy", {"heavy": False}) == {"heavy": False}
+    assert heavy() is False
 
 
 def test_admin_changes_to_configuration_are_audited(

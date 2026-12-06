@@ -157,6 +157,21 @@ impl DiscordHttp {
         .map(drop)
     }
 
+    /// Deletes one of the bot's own messages
+    pub async fn delete_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<(), HttpError> {
+        self.call(
+            Method::DELETE,
+            &format!("channels/{channel_id}/messages/{message_id}"),
+            None,
+        )
+        .await
+        .map(drop)
+    }
+
     /// Opens a public thread under a message; returns the thread id.
     pub async fn start_thread(
         &self,

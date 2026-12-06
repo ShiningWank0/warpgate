@@ -379,6 +379,22 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
         if claim.rows_affected != 1 {
             continue;
         }
+        if item.kind == crate::notify::KIND_REPLY {
+            let Ok(request_id) = Uuid::parse_str(&item.ref_id) else {
+                delivered(bot, item.id).await?;
+                continue;
+            };
+            match crate::notify::sync_replies(bot, s, request_id).await {
+                Ok(()) => delivered(bot, item.id).await?,
+                Err(e) => {
+                    warn!(error = %e, "Slack reply under a request message will be retried");
+                    if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
+                        delivered(bot, item.id).await?;
+                    }
+                }
+            }
+            continue;
+        }
         let Some((channel, mut body)) = compose(bot, s, &item.kind, &item.ref_id).await? else {
             debug!(kind = %item.kind, "Nothing to post");
             delivered(bot, item.id).await?;

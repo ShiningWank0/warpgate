@@ -51,6 +51,11 @@ pub enum WarpgateError {
         "the requested role is heavier than shown (any command or secrets not masked); review the request again"
     )]
     RequestHeavierThanShown,
+    /// What a chat post showed of a ticket request's role (its targets,
+    /// commands, settings, heavy mark, description) is not what the role is
+    /// now: nothing was decided
+    #[error("the requested role changed since it was shown; review the request again")]
+    RequestChangedSinceShown,
     #[error("request body too large")]
     RequestBodyTooLarge,
     #[error("timed out reading the request body")]
@@ -155,6 +160,7 @@ impl UserFacingReason for WarpgateError {
             | Self::NoHostInUrl
             | Self::InvalidRequest(_)
             | Self::RequestHeavierThanShown
+            | Self::RequestChangedSinceShown
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
             | Self::SessionEnd => self.to_string(),
@@ -238,9 +244,10 @@ impl ResponseError for WarpgateError {
             | Self::UserNotFound(_)
             | Self::RoleNotFound(_)
             | Self::IpAddrNotAllowed(..) => poem::http::StatusCode::UNAUTHORIZED,
-            Self::NameTaken | Self::LastFullAdministrator | Self::RequestHeavierThanShown => {
-                poem::http::StatusCode::CONFLICT
-            }
+            Self::NameTaken
+            | Self::LastFullAdministrator
+            | Self::RequestHeavierThanShown
+            | Self::RequestChangedSinceShown => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,

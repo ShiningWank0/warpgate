@@ -16,7 +16,7 @@ use warpgate_common::chat_approval_policy::{
 };
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
-use warpgate_common::{AdminPermission, ChatLanguage, WarpgateError};
+use warpgate_common::{AdminPermission, ChatLanguage, UserId, WarpgateError};
 use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
@@ -41,11 +41,17 @@ pub enum Action {
     Deny,
 }
 
-/// `wg:approve:<uuid>:<shown>` or `wg:deny:<uuid>`; anything else is not
-/// ours. `<shown>` is the weight the message showed
-/// ([`RequestWeight::code`]); an approve button without it was posted before
-/// buttons carried it and showed no marker.
-pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid, RequestWeight)> {
+/// What an approve button's message showed: its weight, and the digest of
+/// what it showed of the role. A button posted before buttons carried them
+/// showed no weight and has no digest; such a button approves nothing.
+pub type Shown = (RequestWeight, Option<String>);
+
+/// `wg:approve:<uuid>:<shown>:<digest>` or `wg:deny:<uuid>`; anything else
+/// is not ours. `<shown>` is the weight the message showed
+/// ([`RequestWeight::code`]) and `<digest>` the digest of what it showed of
+/// the role ([`warpgate_core::shown_role::ShownRole::digest`]). Older approve
+/// buttons carry neither, or only the weight.
+pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid, Shown)> {
     let rest = custom_id.strip_prefix("wg:")?;
     let (action, rest) = rest.split_once(':')?;
     let action = match action {
@@ -54,12 +60,22 @@ pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid, RequestWeight)>
         _ => return None,
     };
     let (id, shown) = match (action, rest.split_once(':')) {
-        (_, None) => (rest, RequestWeight::default()),
-        (Action::Approve, Some((id, code))) => {
+        (_, None) => (rest, (RequestWeight::default(), None)),
+        (Action::Approve, Some((id, rest))) => {
+            let (code, digest) = match rest.split_once(':') {
+                Some((code, digest)) if warpgate_core::shown_role::is_digest(digest) => {
+                    (code, Some(digest.to_owned()))
+                }
+                Some(_) => return None,
+                None => (rest, None),
+            };
             let [digit] = code.as_bytes() else {
                 return None;
             };
-            (id, RequestWeight::from_code(digit.checked_sub(b'0')?)?)
+            (
+                id,
+                (RequestWeight::from_code(digit.checked_sub(b'0')?)?, digest),
+            )
         }
         (Action::Deny, Some(_)) => return None,
     };
@@ -68,9 +84,13 @@ pub fn parse_custom_id(custom_id: &str) -> Option<(Action, Uuid, RequestWeight)>
     (parsed.hyphenated().to_string() == id).then_some((action, parsed, shown))
 }
 
-/// An approve button's custom id
-pub fn approve_custom_id(request_id: Uuid, shown: RequestWeight) -> String {
-    format!("wg:approve:{}:{}", request_id.hyphenated(), shown.code())
+/// An approve button's custom id: at most 82 characters (Discord allows 100)
+pub fn approve_custom_id(request_id: Uuid, shown: RequestWeight, digest: &str) -> String {
+    format!(
+        "wg:approve:{}:{}:{digest}",
+        request_id.hyphenated(),
+        shown.code()
+    )
 }
 
 const fn refusal_code(refusal: ChatRefusal) -> &'static str {
@@ -180,7 +200,7 @@ async fn decide(
     settings: Option<&Settings>,
     action: Action,
     request_id: Uuid,
-    shown: RequestWeight,
+    (shown, shown_digest): Shown,
 ) -> Result<String, warpgate_common::WarpgateError> {
     let l = settings.map_or(ChatLanguage::En, |s| s.language);
     let Some(discord_user_id) = clicker_id(data) else {
@@ -235,32 +255,55 @@ async fn decide(
 
     let decided = match action {
         Action::Approve => {
+            let changed = || async {
+                // Show the role as it is now; the next press on the message
+                // decides
+                if let Some(settings) = settings {
+                    notify::refresh_request(bot, settings, request_id).await;
+                }
+            };
+            // A button that predates the digest showed less than a message
+            // shows now: it approves nothing
+            let Some(digest) = shown_digest.as_deref() else {
+                changed().await;
+                return refused_changed(
+                    request_id,
+                    &discord_user_id,
+                    user_id,
+                    "changed_since_shown",
+                    l,
+                );
+            };
             match approve_ticket_request(
                 &bot.db,
                 request_id,
                 Some(user_id),
                 shown,
+                Some(digest),
                 TicketRequestDeniedVia::Discord,
             )
             .await
             {
                 Ok(decided) => decided,
                 Err(WarpgateError::RequestHeavierThanShown) => {
-                    // Show the marker; the next press on the message decides
-                    if let Some(settings) = settings {
-                        notify::refresh_request(bot, settings, request_id).await;
-                    }
-                    AuditEvent::ChatTicketDecisionRefused {
+                    changed().await;
+                    return refused_changed(
                         request_id,
-                        discord_user_id: discord_user_id.clone(),
-                        user_id: Some(user_id),
-                        reason: "heavier_than_shown".into(),
-                    }
-                    .emit();
-                    return Ok(fill(
-                        Msg::NotDone.text(l),
-                        &[("reason", Msg::RefusedHeavierThanShown.text(l))],
-                    ));
+                        &discord_user_id,
+                        user_id,
+                        "heavier_than_shown",
+                        l,
+                    );
+                }
+                Err(WarpgateError::RequestChangedSinceShown) => {
+                    changed().await;
+                    return refused_changed(
+                        request_id,
+                        &discord_user_id,
+                        user_id,
+                        "changed_since_shown",
+                        l,
+                    );
                 }
                 Err(WarpgateError::InvalidRequest(_)) => {
                     // The role is no longer requestable, the requester no longer
@@ -307,6 +350,31 @@ async fn decide(
     Ok(fill(answer.text(l), &[("id", &request_id.to_string())]))
 }
 
+/// Refuses an approval because the message showed less than the request now
+/// is; the message has just been refreshed.
+#[allow(clippy::unnecessary_wraps)]
+fn refused_changed(
+    request_id: Uuid,
+    discord_user_id: &str,
+    user_id: UserId,
+    reason: &str,
+    l: ChatLanguage,
+) -> Result<String, WarpgateError> {
+    AuditEvent::ChatTicketDecisionRefused {
+        request_id,
+        discord_user_id: discord_user_id.to_owned(),
+        user_id: Some(user_id),
+        reason: reason.into(),
+    }
+    .emit();
+    let why = if reason == "heavier_than_shown" {
+        Msg::RefusedHeavierThanShown
+    } else {
+        Msg::RefusedChangedSinceShown
+    };
+    Ok(fill(Msg::NotDone.text(l), &[("reason", why.text(l))]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,21 +383,31 @@ mod tests {
     fn custom_ids() {
         let id = "0f9a1c34-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
         let uuid = Uuid::parse_str(id).unwrap();
-        // Posted before buttons carried the weight: it showed none
+        let digest = "0123456789abcdef0123456789abcdef";
+        let none = RequestWeight::default();
+        // Posted before buttons carried the weight or the digest: no digest
         assert_eq!(
             parse_custom_id(&format!("wg:approve:{id}")),
-            Some((Action::Approve, uuid, RequestWeight::default()))
+            Some((Action::Approve, uuid, (none, None)))
         );
-        for code in 0..4 {
+        assert_eq!(
+            parse_custom_id(&format!("wg:approve:{id}:3")),
+            Some((
+                Action::Approve,
+                uuid,
+                (RequestWeight::from_code(3).unwrap(), None)
+            ))
+        );
+        for code in 0..8 {
             let shown = RequestWeight::from_code(code).unwrap();
             assert_eq!(
-                parse_custom_id(&approve_custom_id(uuid, shown)),
-                Some((Action::Approve, uuid, shown))
+                parse_custom_id(&approve_custom_id(uuid, shown, digest)),
+                Some((Action::Approve, uuid, (shown, Some(digest.to_owned()))))
             );
         }
         assert_eq!(
-            approve_custom_id(uuid, RequestWeight::ALL),
-            format!("wg:approve:{id}:3")
+            approve_custom_id(uuid, RequestWeight::ALL, digest),
+            format!("wg:approve:{id}:7:{digest}")
         );
         assert_eq!(
             parse_custom_id(&format!("wg:deny:{id}")).map(|p| p.0),
@@ -341,9 +419,13 @@ mod tests {
             format!("wg:grant:{id}"),
             format!("approve:{id}"),
             format!("wg:approve:{id}:x"),
-            format!("wg:approve:{id}:4"),
+            format!("wg:approve:{id}:8"),
             format!("wg:approve:{id}:"),
             format!("wg:approve:{id}:00"),
+            format!("wg:approve:{id}:3:"),
+            format!("wg:approve:{id}:3:{}", &digest[1..]),
+            format!("wg:approve:{id}:3:{}", digest.to_uppercase()),
+            format!("wg:approve:{id}:3:{digest}:x"),
             format!("wg:deny:{id}:0"),
             "wg:approve:".to_string(),
             String::new(),
@@ -351,7 +433,7 @@ mod tests {
             assert_eq!(parse_custom_id(&bad), None, "{bad}");
         }
         // Within Discord's 100-character limit
-        assert!(approve_custom_id(uuid, RequestWeight::ALL).len() <= 100);
+        assert!(approve_custom_id(uuid, RequestWeight::ALL, digest).len() <= 100);
     }
 
     #[test]

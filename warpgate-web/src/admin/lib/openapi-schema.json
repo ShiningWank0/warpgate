@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.0-fork.2-25-ge9f0af81-modified"
+    "version": "v0.31.1-fork.1-105-ge0b4ec2d-modified"
   },
   "servers": [
     {
@@ -1058,6 +1058,18 @@
             },
             "in": "query",
             "description": "The approver was shown that the role shows secrets unmasked",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "heavy",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "in": "query",
+            "description": "The approver was shown that the role is marked heavy",
             "required": false,
             "deprecated": false,
             "explode": true
@@ -7742,6 +7754,67 @@
         ],
         "operationId": "update_role_request_settings"
       }
+    },
+    "/role/{id}/heavy": {
+      "put": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleHeavy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleHeavy"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "The role allows any command or shows secrets unmasked: it stays\nheavy. Nothing was changed",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_role_heavy"
+      }
     }
   },
   "components": {
@@ -11336,7 +11409,8 @@
           "description",
           "is_default",
           "any_command",
-          "secrets_unmasked"
+          "secrets_unmasked",
+          "heavy"
         ],
         "properties": {
           "id": {
@@ -11362,6 +11436,10 @@
           "secrets_unmasked": {
             "type": "boolean",
             "description": "Secrets in the output of the role's sessions are not masked"
+          },
+          "heavy": {
+            "type": "boolean",
+            "description": "Requests for the role are marked heavy in chat posts"
           }
         }
       },
@@ -11407,6 +11485,19 @@
           },
           "is_default": {
             "type": "boolean"
+          }
+        }
+      },
+      "RoleHeavy": {
+        "type": "object",
+        "title": "RoleHeavy",
+        "required": [
+          "heavy"
+        ],
+        "properties": {
+          "heavy": {
+            "type": "boolean",
+            "description": "Requests for this role are marked heavy. Always true while the role\nallows any command or shows secrets unmasked"
           }
         }
       },
@@ -13330,6 +13421,7 @@
           "user_id",
           "any_command",
           "secrets_unmasked",
+          "heavy",
           "permanent",
           "description",
           "status",
@@ -13368,11 +13460,15 @@
           },
           "any_command": {
             "type": "boolean",
-            "description": "The role allows any command: a heavy request"
+            "description": "The role allows any command (this also makes it heavy)"
           },
           "secrets_unmasked": {
             "type": "boolean",
-            "description": "The role shows secrets unmasked: a heavy request"
+            "description": "The role shows secrets unmasked (this also makes it heavy)"
+          },
+          "heavy": {
+            "type": "boolean",
+            "description": "The role is heavy: marked by hand, or allowing any command or\nshowing secrets unmasked. A heavy request"
           },
           "grant_expires_at": {
             "type": "string",

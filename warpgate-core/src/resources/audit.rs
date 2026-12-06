@@ -525,6 +525,7 @@ mod tests {
             provider: None,
             any_command: false,
             secrets_unmasked: false,
+            marked_heavy: false,
         };
         let update = || Unaudited::updated(role.clone(), role.clone());
 

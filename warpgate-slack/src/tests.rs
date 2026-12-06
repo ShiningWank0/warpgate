@@ -107,12 +107,24 @@ struct FakeApi {
 }
 
 impl FakeApi {
+    /// Calls of `method`, leaving out the replies under request messages
     async fn calls(&self, method: &str) -> Vec<Call> {
         self.calls
             .lock()
             .await
             .iter()
-            .filter(|c| c.method == method)
+            .filter(|c| c.method == method && !is_reply(&c.body))
+            .cloned()
+            .collect()
+    }
+
+    /// The replies under request messages: posted, updated or deleted
+    async fn replies(&self, method: &str) -> Vec<Call> {
+        self.calls
+            .lock()
+            .await
+            .iter()
+            .filter(|c| c.method == method && (is_reply(&c.body) || method == "chat.delete"))
             .cloned()
             .collect()
     }
@@ -147,13 +159,22 @@ impl FakeApi {
                 let n = self.ts.fetch_add(1, Ordering::SeqCst);
                 json!({"ok": true, "channel": body["channel"], "ts": format!("1700000000.{n:06}")})
             }
-            "chat.update" if bot => {
+            "chat.update" | "chat.delete" if bot => {
                 json!({"ok": true, "channel": body["channel"], "ts": body["ts"]})
             }
             "chat.postEphemeral" if bot => json!({"ok": true, "message_ts": "1.2"}),
             _ => json!({"ok": false, "error": "invalid_auth"}),
         }
     }
+}
+
+/// A reply under a request message: posted in a thread, or its fallback
+/// text names the request's commands
+fn is_reply(body: &Value) -> bool {
+    body["thread_ts"].is_string()
+        || body["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Commands of request ") || t.contains("のコマンド（"))
 }
 
 /// Reads one HTTP/1.1 request (headers and a Content-Length body).
@@ -459,6 +480,7 @@ async fn heavy_target(
         provider: Set(None),
         any_command: Set(any_command),
         secrets_unmasked: Set(secrets_unmasked),
+        marked_heavy: Set(false),
     }
     .insert(db)
     .await
@@ -637,6 +659,29 @@ async fn answers(api: &FakeApi, user: &str) -> Vec<String> {
         .collect()
 }
 
+/// The value of the approve button the bot posted or updated last for the
+/// request, if any
+async fn posted_approve_value(api: &FakeApi, request_id: Uuid) -> Option<String> {
+    let prefix = format!("wg:approve:{request_id}:");
+    let mut bodies: Vec<Value> = api
+        .calls("chat.postMessage")
+        .await
+        .into_iter()
+        .map(|c| c.body)
+        .collect();
+    bodies.extend(api.calls("chat.update").await.into_iter().map(|c| c.body));
+    bodies.iter().rev().find_map(|body| {
+        body["blocks"].as_array()?.iter().find_map(|block| {
+            block["elements"].as_array()?.iter().find_map(|e| {
+                e["value"]
+                    .as_str()
+                    .filter(|v| v.starts_with(&prefix))
+                    .map(String::from)
+            })
+        })
+    })
+}
+
 /// Sends a press and waits for the presser's next private answer.
 async fn press_and_answer(api: &FakeApi, conn: &Conn, p: &PressArgs<'_>) -> String {
     press_value_and_answer(api, conn, p, None).await
@@ -651,6 +696,12 @@ async fn press_value_and_answer(
 ) -> String {
     let before = answers(api, p.user).await.len();
     let mut envelope = press(p);
+    // An approve press is on the button the bot posted last for the request
+    let value = match value {
+        Some(value) => Some(value.to_string()),
+        None if p.action == APPROVE_ACTION => posted_approve_value(api, p.request_id).await,
+        None => None,
+    };
     if let Some(value) = value {
         envelope["payload"]["actions"][0]["value"] = json!(value);
     }
@@ -873,13 +924,13 @@ async fn requests_and_buttons_through_the_proxy() {
 
     // Two presses at once decide the request once
     let before = answers(&fake, APPROVER).await.len();
-    conn.send
-        .send(press(&PressArgs {
-            envelope: "e-8",
-            ..ok
-        }))
-        .await
-        .unwrap();
+    let mut approve = press(&PressArgs {
+        envelope: "e-8",
+        ..ok
+    });
+    approve["payload"]["actions"][0]["value"] =
+        json!(posted_approve_value(&fake, eligible).await.unwrap());
+    conn.send.send(approve).await.unwrap();
     conn.send
         .send(press(&PressArgs {
             envelope: "e-9",
@@ -927,6 +978,7 @@ async fn requests_and_buttons_through_the_proxy() {
         own,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
+        None,
         warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
     )
     .await
@@ -1144,12 +1196,30 @@ async fn japanese_posts_updates_and_refusals() {
     assert_eq!(fields[2], "期間：10 分");
     assert!(fields[3].starts_with("理由：check disk"), "{fields:?}");
     assert_eq!(fields[4], format!("申請 ID：{eligible}"));
-    let buttons = &post["blocks"][2]["elements"];
+    let detail: Vec<_> = post["blocks"][2]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        detail,
+        [
+            "ターゲット：なし",
+            "実行できるもの：コマンドなし／シークレット：マスクあり"
+        ]
+    );
+    let buttons = &post["blocks"][3]["elements"];
     assert_eq!(buttons[0]["text"]["text"], "承認");
     assert_eq!(buttons[1]["text"]["text"], "却下");
     // IDs and values stay as they are
     assert_eq!(buttons[0]["action_id"], APPROVE_ACTION);
-    assert_eq!(buttons[0]["value"], format!("wg:approve:{eligible}:0"));
+    assert!(
+        buttons[0]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{eligible}:0:"))
+    );
     let all = post.to_string();
     assert!(all.contains("|Warpgate で開く>"), "{all}");
     for english in ["Requester", "Role:", "Approve\"", "Open in Warpgate"] {
@@ -1901,9 +1971,10 @@ fn a_switched_on_kind_needs_its_channel() {
     assert_eq!(crate::check(&c, None), Ok(()));
 }
 
-/// A request for a role that allows any command or shows secrets unmasked
-/// says so in the message's first block and at the start of its
-/// notification text, in the configured language.
+/// A request for a heavy role (marked by hand, or allowing any command or
+/// showing secrets unmasked) says so in the message's first block and at
+/// the start of its notification text, in the configured language, with no
+/// reasons.
 #[tokio::test]
 async fn a_heavy_request_says_so_first() {
     let tls = tls();
@@ -1911,8 +1982,18 @@ async fn a_heavy_request_says_so_first() {
     let agent = user(&db, "agent-ci", true).await;
     let plain = target(&db, "db-replica").await;
     let unmasked = heavy_target(&db, "auditor", false, true).await;
+    let marked = target(&db, "prod").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(marked)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.marked_heavy = Set(true);
+    model.update(&db).await.unwrap();
     let plain_request = request(&db, agent, plain).await;
     let unmasked_request = request(&db, agent, unmasked).await;
+    let marked_request = request(&db, agent, marked).await;
     // Nothing is sent: the client only has to exist
     let net = Net {
         proxy: None,
@@ -1931,24 +2012,20 @@ async fn a_heavy_request_says_so_first() {
     let body = message(bot.clone(), plain_request).await;
     assert_eq!(body["blocks"][0]["type"], "header");
     assert!(!body["text"].as_str().unwrap().contains("Heavy"));
-    let body = message(bot, unmasked_request).await;
-    assert_eq!(
-        body["blocks"][0]["text"]["text"],
-        "⚠️ Heavy request: secrets not masked"
-    );
-    assert!(
-        body["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("⚠️ Heavy request: secrets not masked\n")
-    );
+    for heavy in [unmasked_request, marked_request] {
+        let body = message(bot.clone(), heavy).await;
+        assert_eq!(body["blocks"][0]["text"]["text"], "⚠️ Heavy request");
+        assert!(
+            body["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("⚠️ Heavy request\n")
+        );
+    }
     let mut ja = slack_config(None);
     ja.language = ChatLanguage::Ja;
     let body = message(bot_with(&db, &net, ja), unmasked_request).await;
-    assert_eq!(
-        body["blocks"][0]["text"]["text"],
-        "⚠️ 重い申請：シークレットのマスクなし"
-    );
+    assert_eq!(body["blocks"][0]["text"]["text"], "⚠️ 重い申請");
 }
 
 /// A role made heavier after its request was posted is not granted by a
@@ -1978,11 +2055,11 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     let id = request(&db, agent, role).await;
     notify::run_once(&bot).await.unwrap();
     let posted = fake.calls("chat.postMessage").await;
-    let old_value = posted[0].body["blocks"][2]["elements"][0]["value"]
+    let old_value = posted[0].body["blocks"][3]["elements"][0]["value"]
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(old_value, format!("wg:approve:{id}:0"));
+    assert!(old_value.starts_with(&format!("wg:approve:{id}:0:")));
 
     let _socket = crate::start_socket(bot.clone(), net.clone());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
@@ -2032,19 +2109,32 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert!(answer.contains("the request changed"), "{answer}");
     assert_eq!(status(&db, id).await, TicketRequestStatus::Pending);
 
-    // The message now shows the marker first, and its button the new weight
+    // The message now shows the marker first (any command makes the role
+    // heavy), and its button the new weight
     let updates = fake.calls("chat.update").await;
     let update = &updates.last().unwrap().body;
     assert_eq!(update["ts"], ts.as_str());
-    assert_eq!(
-        update["blocks"][0]["text"]["text"],
-        "⚠️ Heavy request: any command"
-    );
-    let new_value = update["blocks"][3]["elements"][0]["value"]
+    assert_eq!(update["blocks"][0]["text"]["text"], "⚠️ Heavy request");
+    let new_value = update["blocks"][4]["elements"][0]["value"]
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(new_value, format!("wg:approve:{id}:1"));
+    assert!(new_value.starts_with(&format!("wg:approve:{id}:5:")));
+    // The reply in the message's thread was rewritten in place: no
+    // second reply, and it now says any command may run
+    let replies = fake.replies("chat.postMessage").await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].body["thread_ts"], ts.as_str());
+    let reply_updates = fake.replies("chat.update").await;
+    let last = &reply_updates.last().unwrap().body;
+    assert!(
+        last["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("No restriction: any command may run"),
+        "{last}"
+    );
+    assert!(last.get("unfurl_links").is_none());
 
     let answer = press_value_and_answer(
         &fake,
@@ -2058,4 +2148,187 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     .await;
     assert_eq!(answer, format!("Approved request {id}."));
     assert_eq!(status(&db, id).await, TicketRequestStatus::Approved);
+}
+
+/// A role with many targets and long command lines, one of each holding a
+/// value registered for masking; `commands` registered commands
+async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> RoleId {
+    use warpgate_db_entities::{
+        MaskedSecret, RegisteredCommand, RoleCommand, Target, TargetRoleAssignment,
+    };
+    let now = OffsetDateTime::now_utc();
+    MaskedSecret::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        name: Set("reply-test".into()),
+        value: Set(secret.into()),
+        created: Set(now),
+        updated: Set(now),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    warpgate_core::secret_masking::reload(db).await.unwrap();
+    let role = target(db, "ops").await;
+    for i in 0..40 {
+        let name = if i == 7 {
+            format!("host-{secret}")
+        } else {
+            format!("host-{i:02}-{}", "x".repeat(50))
+        };
+        let t = warpgate_common::TargetId(Uuid::new_v4());
+        Target::ActiveModel {
+            id: Set(t),
+            name: Set(name),
+            description: Set(String::new()),
+            kind: Set(Target::TargetKind::Ssh),
+            options: Set(json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            group_id: Set(None),
+            ticket_max_duration_seconds: Set(None),
+            ticket_requests_disabled: Set(false),
+            ticket_requests_role_holders_only: Set(false),
+            ticket_require_approval: Set(false),
+            ticket_max_uses: Set(None),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        TargetRoleAssignment::ActiveModel {
+            target_id: Set(t),
+            role_id: Set(role),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    for i in 0..commands {
+        let id = Uuid::new_v4();
+        let literal = if i == 3 {
+            secret.to_string()
+        } else {
+            "y".repeat(120)
+        };
+        RegisteredCommand::ActiveModel {
+            id: Set(id),
+            name: Set(format!("cmd-{i:02}")),
+            description: Set(String::new()),
+            program: Set("/usr/bin/systemctl".into()),
+            args: Set(format!("restart --tag={literal} {{unit}}")),
+            params: Set("unit = unit".into()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        RoleCommand::ActiveModel {
+            role_id: Set(role),
+            command_id: Set(id),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    role
+}
+
+/// The reply goes into the request message's thread, split so that each
+/// part's section stays within Slack's 3000 characters, numbered, with a
+/// fallback text that holds no untrusted text. A value registered for
+/// masking never leaves. When the role shrinks, the parts are rewritten in
+/// place and the surplus ones deleted.
+#[tokio::test]
+async fn the_reply_is_split_masked_and_rewritten_in_place() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let secret = "wg-reply-secret-0b7e41";
+    let agent = user(&db, "agent-ci", true).await;
+    notify::run_once(&bot).await.unwrap();
+    let role = big_role(&db, secret, 30).await;
+    let id = request(&db, agent, role).await;
+    notify::run_once(&bot).await.unwrap();
+
+    let ts = message_ts(&db, id).await;
+    let post = &fake.calls("chat.postMessage").await[0].body;
+    assert!(!post.to_string().contains(secret));
+    let detail = post["blocks"][2]["fields"].to_string();
+    assert!(detail.contains("+35 more"), "{detail}");
+    assert!(
+        detail.contains("30 registered commands (listed in the reply)"),
+        "{detail}"
+    );
+
+    let replies = fake.replies("chat.postMessage").await;
+    assert!(replies.len() > 1, "{}", replies.len());
+    let parts = replies.len();
+    let mut all = String::new();
+    for (i, reply) in replies.iter().enumerate() {
+        let body = &reply.body;
+        assert_eq!(body["thread_ts"], ts.as_str());
+        assert_eq!(body["channel"], CHANNEL);
+        assert_eq!(
+            body["text"],
+            format!("Commands of request {id} ({}/{parts})", i + 1)
+        );
+        let text = body["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert_eq!(body["blocks"][0]["text"]["type"], "plain_text");
+        assert!(text.chars().count() <= 3000);
+        assert!(text.starts_with(&format!(
+            "Commands of role ops, request {id} ({}/{parts})",
+            i + 1
+        )));
+        all.push_str(text);
+    }
+    assert!(!all.contains(secret));
+    assert!(all.contains("• host-[MASKED]"), "{all}");
+    assert!(all.contains("--tag=[MASKED] {unit}"));
+    for i in 0..30 {
+        assert!(all.contains(&format!("• cmd-{i:02}: /usr/bin/systemctl restart --tag=")));
+    }
+    let stored = warpgate_db_entities::SlackReply::Entity::find()
+        .all(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), parts);
+    // Running again posts nothing more
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(fake.replies("chat.postMessage").await.len(), parts);
+
+    // The role allows any command now: one part, edited in place, the rest
+    // deleted
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.any_command = Set(true);
+    model.update(&db).await.unwrap();
+    let s = bot.settings().await.unwrap();
+    notify::sync_replies(&bot, &s, id).await.unwrap();
+    assert_eq!(fake.replies("chat.postMessage").await.len(), parts);
+    let updates = fake.replies("chat.update").await;
+    assert_eq!(updates.len(), 1);
+    let first = stored.iter().find(|r| r.part == 1).unwrap();
+    assert_eq!(updates[0].body["ts"], first.message_ts.as_str());
+    let deleted = fake.replies("chat.delete").await;
+    assert_eq!(deleted.len(), parts - 1);
+    assert_eq!(
+        warpgate_db_entities::SlackReply::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }

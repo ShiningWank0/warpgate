@@ -412,7 +412,7 @@ mod tests {
         .await
         .unwrap();
 
-        // Down to just before this migration, whatever was added after it
+        // Down through this migration and every one after it, then up again
         let steps = <u32 as TryFrom<usize>>::try_from(
             Migrator::migrations().len() - Before::migrations().len(),
         )

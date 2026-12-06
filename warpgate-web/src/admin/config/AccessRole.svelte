@@ -61,6 +61,14 @@
                 id: params.id,
                 roleCommandsView: commands,
             })
+            // The heavy switch follows: any command and unmasked secrets
+            // make the role heavy. Only these fields, so unsaved edits stay
+            if (role) {
+                const saved = await api.getRole({ id: params.id })
+                role.anyCommand = saved.anyCommand
+                role.secretsUnmasked = saved.secretsUnmasked
+                role.heavy = saved.heavy
+            }
         } catch (err) {
             commandsError = await stringifyError(err)
         }
@@ -96,6 +104,22 @@
                     total: targets.length,
                 })),
             )
+    }
+
+    let heavyError: string | null = $state(null)
+
+    async function setHeavy(heavy: boolean) {
+        if (!role) return
+        heavyError = null
+        try {
+            const saved = await api.updateRoleHeavy({
+                id: params.id,
+                roleHeavy: { heavy },
+            })
+            role.heavy = saved.heavy
+        } catch (err) {
+            heavyError = await stringifyError(err)
+        }
     }
 
     async function update() {
@@ -224,6 +248,29 @@
                 >
                     Save commands
                 </AsyncButton>
+            {/if}
+
+            <h4 class="mt-4">Requests</h4>
+            <label class="d-flex align-items-center" for="heavy">
+                <Input
+                    id="heavy"
+                    type="switch"
+                    disabled={!$adminPermissions.accessRolesEdit ||
+                        role.anyCommand ||
+                        role.secretsUnmasked}
+                    checked={role.heavy}
+                    on:change={e =>
+                        setHeavy((e.target as HTMLInputElement).checked)}
+                />
+                <div>Heavy role</div>
+            </label>
+            {#if role.anyCommand || role.secretsUnmasked}
+                <small class="text-muted">
+                    Always on with any command or unmasked secrets
+                </small>
+            {/if}
+            {#if heavyError}
+                <Alert color="danger">{heavyError}</Alert>
             {/if}
 
             <h4 class="mt-4">Appearance</h4>

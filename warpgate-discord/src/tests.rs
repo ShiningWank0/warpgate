@@ -284,6 +284,7 @@ async fn heavy_target(
         provider: Set(None),
         any_command: Set(any_command),
         secrets_unmasked: Set(secrets_unmasked),
+        marked_heavy: Set(false),
     }
     .insert(db)
     .await
@@ -365,7 +366,47 @@ fn bot_with(db: &DatabaseConnection, rest: Url, discord: DiscordConfig) -> Arc<B
     })
 }
 
-fn press(interaction: &str, presser: &str, action: &str, request_id: Uuid) -> Value {
+/// A press on the button the bot would post for the request now
+async fn press(
+    db: &DatabaseConnection,
+    interaction: &str,
+    presser: &str,
+    action: &str,
+    request_id: Uuid,
+) -> Value {
+    let custom_id = match action {
+        "approve" => current_approve_id(db, request_id)
+            .await
+            .unwrap_or_else(|| format!("wg:approve:{request_id}")),
+        _ => format!("wg:{action}:{request_id}"),
+    };
+    raw_press(interaction, presser, &custom_id)
+}
+
+/// The approve button's custom id for a role request as a message would
+/// show it now
+async fn current_approve_id(db: &DatabaseConnection, request_id: Uuid) -> Option<String> {
+    use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
+    let request = TicketRequest::Entity::find_by_id(request_id)
+        .one(db)
+        .await
+        .unwrap()?;
+    let subject = request_subject(db, &request).await.unwrap();
+    let RequestSubject::Role(role) = &subject else {
+        return None;
+    };
+    let digest = warpgate_core::shown_role::load(db, role, request.user_id)
+        .await
+        .unwrap()
+        .digest();
+    Some(crate::interactions::approve_custom_id(
+        request_id,
+        request_weight(&subject),
+        &digest,
+    ))
+}
+
+fn raw_press(interaction: &str, presser: &str, custom_id: &str) -> Value {
     json!({
         "op": 0, "t": "INTERACTION_CREATE",
         "d": {
@@ -374,7 +415,7 @@ fn press(interaction: &str, presser: &str, action: &str, request_id: Uuid) -> Va
             "type": 3,
             "token": format!("tok{interaction}"),
             "member": {"user": {"id": presser}},
-            "data": {"custom_id": format!("wg:{action}:{request_id}"), "component_type": 2},
+            "data": {"custom_id": custom_id, "component_type": 2},
             "message": {"id": "1", "channel_id": CHANNEL},
         }
     })
@@ -426,7 +467,9 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .lock()
         .await
         .iter()
-        .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+        .filter(|(m, p, b)| {
+            m == "POST" && p == "channels/100/messages" && b.get("message_reference").is_none()
+        })
         .map(|(_, _, b)| b.clone())
         .collect();
     assert_eq!(posted.len(), 4);
@@ -466,10 +509,44 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(_, p, _)| p.ends_with("/threads"))
         .count();
     assert_eq!(threads, 4);
+    // Then a reply under each message, in the channel (not in its thread)
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let posts = DiscordPost::Entity::find().all(&db).await.unwrap();
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|p| p.kind == notify::KIND_REQUEST)
+            .count(),
+        4
+    );
+    let replies: Vec<Value> = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(m, p, b)| {
+            m == "POST" && p == "channels/100/messages" && b.get("message_reference").is_some()
+        })
+        .map(|(_, _, b)| b.clone())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    for reply in &replies {
+        let to = reply["message_reference"]["message_id"].as_str().unwrap();
+        assert!(
+            posts
+                .iter()
+                .any(|p| p.message_id == to && p.kind == notify::KIND_REQUEST)
+        );
+        assert_eq!(
+            reply["allowed_mentions"],
+            json!({"parse": [], "replied_user": false})
+        );
+    }
+    assert_eq!(posts.len(), 8);
     // Posting again does nothing
     notify::scan(&bot).await.unwrap();
     notify::deliver_due(&bot).await.unwrap();
-    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 4);
+    assert_eq!(DiscordPost::Entity::find().all(&db).await.unwrap().len(), 8);
 
     let (gateway_url, identify, events) = mock_gateway().await;
     let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
@@ -488,13 +565,13 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
 
     // Not linked: refused, nothing changes
     events
-        .send(press("9001", OUTSIDER, "approve", eligible))
+        .send(press(&db, "9001", OUTSIDER, "approve", eligible).await)
         .await
         .unwrap();
     assert!(followup_text(&calls, "9001").await.contains("not linked"));
     // The requester's own linked account cannot decide its own request
     events
-        .send(press("9002", REQUESTER, "approve", own))
+        .send(press(&db, "9002", REQUESTER, "approve", own).await)
         .await
         .unwrap();
     assert!(
@@ -504,7 +581,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     );
     // Not for chat at all
     events
-        .send(press("9004", APPROVER, "approve", elsewhere))
+        .send(press(&db, "9004", APPROVER, "approve", elsewhere).await)
         .await
         .unwrap();
     assert!(
@@ -515,11 +592,11 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
 
     // Two presses at once decide the request once
     events
-        .send(press("9005", APPROVER, "approve", eligible))
+        .send(press(&db, "9005", APPROVER, "approve", eligible).await)
         .await
         .unwrap();
     events
-        .send(press("9006", APPROVER, "deny", eligible))
+        .send(press(&db, "9006", APPROVER, "deny", eligible).await)
         .await
         .unwrap();
     let answers = [
@@ -628,7 +705,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     };
     change(|d| d.enabled = false).await;
     events
-        .send(press("9101", APPROVER, "approve", fresh))
+        .send(press(&db, "9101", APPROVER, "approve", fresh).await)
         .await
         .unwrap();
     assert!(
@@ -642,7 +719,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     })
     .await;
     events
-        .send(press("9102", APPROVER, "approve", fresh))
+        .send(press(&db, "9102", APPROVER, "approve", fresh).await)
         .await
         .unwrap();
     assert!(
@@ -668,7 +745,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     })
     .await;
     events
-        .send(press("9105", APPROVER, "approve", fresh))
+        .send(press(&db, "9105", APPROVER, "approve", fresh).await)
         .await
         .unwrap();
     assert!(
@@ -709,7 +786,9 @@ async fn japanese_posts_and_refusals() {
     let posts = |calls: &[(String, String, Value)]| -> Vec<Value> {
         calls
             .iter()
-            .filter(|(m, p, _)| m == "POST" && p == "channels/100/messages")
+            .filter(|(m, p, b)| {
+                m == "POST" && p == "channels/100/messages" && b.get("message_reference").is_none()
+            })
             .map(|(_, _, b)| b.clone())
             .collect()
     };
@@ -731,12 +810,20 @@ async fn japanese_posts_and_refusals() {
     assert_eq!(lines[1], "ロール：db\\-replica");
     assert_eq!(lines[2], "期間：10 分");
     assert!(lines[3].starts_with("理由：check disk"), "{lines:?}");
-    assert_eq!(lines[4], format!("申請 ID：`{eligible}`"));
+    assert_eq!(lines[4], "ターゲット：なし");
+    assert_eq!(
+        lines[5],
+        "実行できるもの：コマンドなし／シークレット：マスクあり"
+    );
+    assert_eq!(lines[6], format!("申請 ID：`{eligible}`"));
     let buttons = &body["components"][0]["components"];
     assert_eq!(buttons[0]["label"], "承認");
     assert_eq!(buttons[1]["label"], "却下");
     // Custom IDs stay as they are
-    assert_eq!(buttons[0]["custom_id"], format!("wg:approve:{eligible}:0"));
+    assert_eq!(
+        buttons[0]["custom_id"],
+        current_approve_id(&db, eligible).await.unwrap()
+    );
     let other = content_for(elsewhere);
     let other = other["content"].as_str().unwrap();
     assert!(other.contains("期間：無期限"), "{other}");
@@ -764,7 +851,7 @@ async fn japanese_posts_and_refusals() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     events
-        .send(press("9201", OUTSIDER, "approve", eligible))
+        .send(press(&db, "9201", OUTSIDER, "approve", eligible).await)
         .await
         .unwrap();
     assert_eq!(
@@ -772,7 +859,7 @@ async fn japanese_posts_and_refusals() {
         "実行しませんでした：Discord アカウントが Warpgate ユーザーに紐付けられていません。"
     );
     events
-        .send(press("9202", APPROVER, "approve", elsewhere))
+        .send(press(&db, "9202", APPROVER, "approve", elsewhere).await)
         .await
         .unwrap();
     assert_eq!(
@@ -780,7 +867,7 @@ async fn japanese_posts_and_refusals() {
         "実行しませんでした：無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます。"
     );
     events
-        .send(press("9203", APPROVER, "approve", Uuid::new_v4()))
+        .send(press(&db, "9203", APPROVER, "approve", Uuid::new_v4()).await)
         .await
         .unwrap();
     assert_eq!(
@@ -788,7 +875,7 @@ async fn japanese_posts_and_refusals() {
         "この申請はもう存在しません。"
     );
     // Not one of Warpgate's buttons: answered at once
-    let mut foreign = press("9204", APPROVER, "approve", eligible);
+    let mut foreign = press(&db, "9204", APPROVER, "approve", eligible).await;
     foreign["d"]["data"]["custom_id"] = json!("other:button");
     events.send(foreign).await.unwrap();
     let mut reply = None;
@@ -809,7 +896,7 @@ async fn japanese_posts_and_refusals() {
         "Warpgate が扱う操作ではありません。"
     );
     events
-        .send(press("9205", APPROVER, "approve", eligible))
+        .send(press(&db, "9205", APPROVER, "approve", eligible).await)
         .await
         .unwrap();
     assert_eq!(
@@ -1211,7 +1298,7 @@ async fn a_retired_connection_decides_nothing() {
         tasks: vec![],
     });
     assert!(bot.settings().await.is_none());
-    let pressed = press("9201", APPROVER, "approve", pending);
+    let pressed = press(&db, "9201", APPROVER, "approve", pending).await;
     crate::interactions::handle(&bot, &pressed["d"]).await;
     assert!(
         followup_text(&calls, "9201")
@@ -1541,18 +1628,27 @@ fn approvals_are_required_and_switched_on_kinds_need_a_channel() {
     assert_eq!(s.alerts_channel.as_deref(), Some("200"));
 }
 
-/// A request for a role that allows any command or shows secrets unmasked
-/// says so on the post's first line, in the configured language.
+/// A request for a heavy role (marked by hand, or allowing any command or
+/// showing secrets unmasked) says so on the post's first line, in the
+/// configured language, with no reasons.
 #[tokio::test]
 async fn a_heavy_request_says_so_first() {
     let db = db().await;
     let agent = user(&db, "agent-ci", true).await;
     let plain = target(&db, "db-replica").await;
-    let any = heavy_target(&db, "root", true, false).await;
     let both = heavy_target(&db, "break-glass", true, true).await;
+    let marked = target(&db, "prod").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(marked)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.marked_heavy = Set(true);
+    model.update(&db).await.unwrap();
     let plain_request = request(&db, agent, plain, 600, false).await;
-    let any_request = request(&db, agent, any, 600, false).await;
     let both_request = request(&db, agent, both, 600, false).await;
+    let marked_request = request(&db, agent, marked, 600, false).await;
     let rest = Url::parse("http://127.0.0.1:9/").unwrap();
 
     let first_line = |bot: Arc<Bot>, id: Uuid| async move {
@@ -1575,21 +1671,13 @@ async fn a_heavy_request_says_so_first() {
             .await
             .starts_with("**Access request**")
     );
-    assert_eq!(
-        first_line(bot.clone(), any_request).await,
-        "**⚠️ Heavy request: any command**"
-    );
-    assert_eq!(
-        first_line(bot, both_request).await,
-        "**⚠️ Heavy request: any command, secrets not masked**"
-    );
+    for heavy in [both_request, marked_request] {
+        assert_eq!(first_line(bot.clone(), heavy).await, "**⚠️ Heavy request**");
+    }
     let mut ja = discord_config();
     ja.language = ChatLanguage::Ja;
     let bot = bot_with(&db, rest, ja);
-    assert_eq!(
-        first_line(bot, both_request).await,
-        "**⚠️ 重い申請：任意のコマンド・シークレットのマスクなし**"
-    );
+    assert_eq!(first_line(bot, marked_request).await, "**⚠️ 重い申請**");
 }
 
 /// A role made heavier after its request was posted is not granted by a
@@ -1617,7 +1705,13 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         .find(|(m, p, _)| m == "POST" && p == "channels/100/messages")
         .map(|(_, _, b)| b["components"][0]["components"][0]["custom_id"].clone())
         .unwrap();
-    assert_eq!(old_id, json!(format!("wg:approve:{id}:0")));
+    assert_eq!(old_id, json!(current_approve_id(&db, id).await.unwrap()));
+    assert!(
+        old_id
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{id}:0:"))
+    );
 
     let (gateway_url, _identify, events) = mock_gateway().await;
     let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), Some(gateway_url));
@@ -1646,7 +1740,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
             .unwrap()
             .status
     };
-    let mut pressed = press("9301", APPROVER, "approve", id);
+    let mut pressed = press(&db, "9301", APPROVER, "approve", id).await;
     pressed["d"]["data"]["custom_id"] = old_id;
     events.send(pressed).await.unwrap();
     let answer = followup_text(&calls, "9301").await;
@@ -1654,7 +1748,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
     // A post from before buttons carried the weight counts as showing none
     events
-        .send(press("9302", APPROVER, "approve", id))
+        .send(raw_press("9302", APPROVER, &format!("wg:approve:{id}")))
         .await
         .unwrap();
     let answer = followup_text(&calls, "9302").await;
@@ -1667,17 +1761,37 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         .await
         .iter()
         .rev()
-        .find(|(m, _, b)| m == "PATCH" && b["content"].is_string())
+        .find(|(m, _, b)| m == "PATCH" && b["components"].is_array())
         .map(|(_, _, b)| b.clone())
         .unwrap();
+    // Unmasked secrets make the role heavy
     assert_eq!(
         edited["content"].as_str().unwrap().lines().next().unwrap(),
-        "**⚠️ Heavy request: secrets not masked**"
+        "**⚠️ Heavy request**"
     );
+    assert!(
+        edited["content"]
+            .as_str()
+            .unwrap()
+            .contains("Runs: no commands; secrets not masked")
+    );
+    // The reply under it was brought up to date too
+    assert!(calls.lock().await.iter().any(|(m, _, b)| {
+        m == "PATCH"
+            && b["content"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("Commands of role"))
+    }));
     let new_id = edited["components"][0]["components"][0]["custom_id"].clone();
-    assert_eq!(new_id, json!(format!("wg:approve:{id}:2")));
+    assert_eq!(new_id, json!(current_approve_id(&db, id).await.unwrap()));
+    assert!(
+        new_id
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("wg:approve:{id}:6:"))
+    );
 
-    let mut pressed = press("9303", APPROVER, "approve", id);
+    let mut pressed = press(&db, "9303", APPROVER, "approve", id).await;
     pressed["d"]["data"]["custom_id"] = new_id;
     events.send(pressed).await.unwrap();
     assert_eq!(
@@ -1685,4 +1799,177 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         format!("Approved request {id}.")
     );
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Approved);
+}
+
+/// A role with many targets and long command lines, one of each holding a
+/// value registered for masking
+async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
+    use warpgate_db_entities::{
+        MaskedSecret, RegisteredCommand, RoleCommand, TargetRoleAssignment,
+    };
+    let now = OffsetDateTime::now_utc();
+    MaskedSecret::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        name: Set("reply-test".into()),
+        value: Set(secret.into()),
+        created: Set(now),
+        updated: Set(now),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    warpgate_core::secret_masking::reload(db).await.unwrap();
+
+    let role = target(db, "ops").await;
+    let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("token {secret} for <@&1> @everyone"));
+    model.update(db).await.unwrap();
+    for i in 0..40 {
+        let name = if i == 7 {
+            format!("host-{secret}")
+        } else {
+            format!("host-{i:02}-{}", "x".repeat(50))
+        };
+        let t = warpgate_common::TargetId(Uuid::new_v4());
+        warpgate_db_entities::Target::ActiveModel {
+            id: Set(t),
+            name: Set(name),
+            description: Set(String::new()),
+            kind: Set(warpgate_db_entities::Target::TargetKind::Ssh),
+            options: Set(json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            group_id: Set(None),
+            ticket_max_duration_seconds: Set(None),
+            ticket_requests_disabled: Set(false),
+            ticket_requests_role_holders_only: Set(false),
+            ticket_require_approval: Set(false),
+            ticket_max_uses: Set(None),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        TargetRoleAssignment::ActiveModel {
+            target_id: Set(t),
+            role_id: Set(role),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    for i in 0..30 {
+        let id = Uuid::new_v4();
+        let literal = if i == 3 {
+            secret.to_string()
+        } else {
+            "y".repeat(120)
+        };
+        RegisteredCommand::ActiveModel {
+            id: Set(id),
+            name: Set(format!("cmd-{i:02}")),
+            description: Set(String::new()),
+            program: Set("/usr/bin/systemctl".into()),
+            args: Set(format!("restart --tag={literal} {{unit}}")),
+            params: Set("unit = unit".into()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        RoleCommand::ActiveModel {
+            role_id: Set(role),
+            command_id: Set(id),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+    role
+}
+
+/// The post shows the first targets and a count; the reply lists every
+/// target and command line, split under Discord's 2000 characters, each
+/// part numbered. A value registered for masking never leaves, in either.
+#[tokio::test]
+async fn the_post_and_its_reply_show_the_role_masked_and_split() {
+    let db = db().await;
+    let secret = "wg-reply-secret-5c1d9e";
+    let agent = user(&db, "agent-ci", true).await;
+    let role = big_role(&db, secret).await;
+    let id = request(&db, agent, role, 600, false).await;
+    let bot = bot_with(
+        &db,
+        Url::parse("http://127.0.0.1:9/").unwrap(),
+        discord_config(),
+    );
+    let s = bot.settings().await.unwrap();
+
+    let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(secret), "{content}");
+    assert!(content.contains("New targets: "), "{content}");
+    assert!(content.contains("+35 more"), "{content}");
+    assert!(content.contains("Runs: 30 registered commands (listed in the reply); secrets masked"));
+    assert!(
+        content.contains("Role description: token \\[MASKED\\]"),
+        "{content}"
+    );
+    assert!(!content.contains("<@&1>"), "{content}");
+    assert!(content.chars().count() <= 2000);
+
+    let role_model = Role::Entity::find_by_id(role)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let shown = warpgate_core::shown_role::load(&db, &role_model, agent)
+        .await
+        .unwrap();
+    let parts = notify::reply_texts(ChatLanguage::En, id, &shown);
+    assert!(parts.len() > 1, "{parts:?}");
+    let all = parts.join("\n");
+    assert!(!all.contains(secret));
+    for (i, part) in parts.iter().enumerate() {
+        assert!(part.chars().count() <= 2000, "part {i}");
+        assert!(part.starts_with(&format!(
+            "Commands of role ops, request {id} ({}/{})",
+            i + 1,
+            parts.len()
+        )));
+    }
+    assert!(all.contains("Targets (40):"));
+    for i in (0..40).filter(|i| *i != 7) {
+        assert!(all.contains(&format!("• host\\-{i:02}\\-")), "target {i}");
+    }
+    assert!(all.contains("• host\\-\\[MASKED\\]"), "{all}");
+    for i in 0..30 {
+        assert!(
+            all.contains(&format!(
+                "• cmd\\-{i:02}: /usr/bin/systemctl restart \\-\\-tag="
+            )),
+            "command {i}: {all}"
+        );
+    }
+    assert!(all.contains("\\-\\-tag=\\[MASKED\\] {unit}"), "{all}");
+    assert!(all.contains("    unit = unit"));
+
+    // Any command: no list, the reply says there is no restriction
+    let mut model: Role::ActiveModel = role_model.into();
+    model.any_command = Set(true);
+    let role_model = model.update(&db).await.unwrap();
+    let shown = warpgate_core::shown_role::load(&db, &role_model, agent)
+        .await
+        .unwrap();
+    let parts = notify::reply_texts(ChatLanguage::Ja, id, &shown);
+    let all = parts.join("\n");
+    assert!(all.contains("制限なし：ロールのターゲットで任意のコマンドを実行できます。"));
+    assert!(!all.contains("cmd\\-"));
 }

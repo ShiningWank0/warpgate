@@ -372,10 +372,7 @@ async fn file_request(
         role_name: role.name.clone(),
         duration_seconds: duration,
         description: audit_text(&request.description, MAX_DESCRIPTION_CHARS),
-        weight: RequestWeight {
-            any_command: role.any_command,
-            secrets_unmasked: role.secrets_unmasked,
-        },
+        weight: role.weight(),
     }
     .emit();
     info!(
@@ -451,18 +448,16 @@ pub async fn request_subject(
     Ok(RequestSubject::Gone)
 }
 
-/// Whether the request asks for heavy access: a role that allows any
-/// command, or shows secrets unmasked. Requests for a target, and for a
-/// role that is gone, are not heavy.
+/// What the request's role allows, and whether it is heavy
+/// (`Role::Model::weight`). Requests for a target, and for a role that is
+/// gone, are not heavy.
 pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
     match subject {
-        RequestSubject::Role(role) => RequestWeight {
-            any_command: role.any_command,
-            secrets_unmasked: role.secrets_unmasked,
-        },
+        RequestSubject::Role(role) => role.weight(),
         RequestSubject::Target(_) | RequestSubject::Gone => RequestWeight {
             any_command: false,
             secrets_unmasked: false,
+            heavy: false,
         },
     }
 }
@@ -472,13 +467,19 @@ pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
 ///
 /// `shown` is the weight the approver was shown (the marker on the list row
 /// or the chat post). When the role allows more now, nothing is decided and
-/// the answer is [`WarpgateError::RequestHeavierThanShown`]. `via` says
-/// where the human approved it, for the audit log
+/// the answer is [`WarpgateError::RequestHeavierThanShown`].
+///
+/// `shown_digest` is the digest of what a chat post showed of the role
+/// ([`crate::shown_role::ShownRole::digest`]). When it is given and the role
+/// is not what the post showed any more, nothing is decided and the answer
+/// is [`WarpgateError::RequestChangedSinceShown`]. The admin interface does
+/// not give one. `via` says where the human approved it, for the audit log
 pub async fn approve_ticket_request(
     db: &sea_orm::DatabaseConnection,
     request_id: Uuid,
     admin_user_id: Option<UserId>,
     shown: RequestWeight,
+    shown_digest: Option<&str>,
     via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
     let txn = begin_write(db).await?;
@@ -513,6 +514,17 @@ pub async fn approve_ticket_request(
     if request_weight(&RequestSubject::Role(role.clone())).exceeds(shown) {
         return Err(WarpgateError::RequestHeavierThanShown);
     }
+    // Read in the write transaction, after the role row is locked
+    let shown_role = match shown_digest {
+        Some(digest) => {
+            let now = crate::shown_role::load(&txn, &role, request.user_id).await?;
+            if now.digest() != digest {
+                return Err(WarpgateError::RequestChangedSinceShown);
+            }
+            Some((now.targets, digest.to_owned()))
+        }
+        None => None,
+    };
 
     // The settings in force now, read in the write transaction
     let policy = Parameters::Entity::find()
@@ -630,6 +642,7 @@ pub async fn approve_ticket_request(
             role_name: Some(role.name.clone()),
             via,
             shown: Some(shown),
+            shown_role,
         },
     )
     .await;
@@ -657,6 +670,9 @@ struct Decision {
     /// The weight the approver was shown; `None` for a denial, which
     /// carries none
     shown: Option<RequestWeight>,
+    /// For an approval from a chat post: the target names it showed, and
+    /// the digest of everything it showed of the role
+    shown_role: Option<(Vec<String>, String)>,
 }
 
 async fn audit_decision(
@@ -692,6 +708,8 @@ async fn audit_decision(
             .as_deref()
             .map(|r| audit_text(r, MAX_DESCRIPTION_CHARS)),
         shown: decision.shown,
+        shown_targets: decision.shown_role.as_ref().map(|(t, _)| t.clone()),
+        shown_digest: decision.shown_role.map(|(_, d)| d),
         duration_seconds: request.requested_duration_seconds,
     }
     .emit();
@@ -776,6 +794,7 @@ pub async fn deny_ticket_request(
             role_name,
             via,
             shown: None,
+            shown_role: None,
         },
     )
     .await;

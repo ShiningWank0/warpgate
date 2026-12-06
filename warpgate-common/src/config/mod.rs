@@ -262,6 +262,8 @@ pub struct Role {
     pub any_command: bool,
     /// Secrets in the output of the role's sessions are not masked
     pub secrets_unmasked: bool,
+    /// Requests for the role are marked heavy in chat posts
+    pub heavy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Object)]

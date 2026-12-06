@@ -1,7 +1,9 @@
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel};
 use serde_json::json;
+use warpgate_common::TargetId;
 use warpgate_db_entities::{
-    TargetRoleAssignment, Ticket, TicketRequestNotification, UserRoleAssignment,
+    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket,
+    TicketRequestNotification, UserRoleAssignment,
 };
 
 use super::*;
@@ -254,6 +256,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
         filed.request.id,
         Some(approver),
         RequestWeight::ALL,
+        None,
         TicketRequestDeniedVia::Admin,
     )
     .await
@@ -287,6 +290,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
             filed.request.id,
             Some(approver),
             RequestWeight::ALL,
+            None,
             TicketRequestDeniedVia::Admin
         )
         .await
@@ -324,6 +328,7 @@ async fn security_invariant_approval_never_shortens_a_standing_role() {
         filed.request.id,
         None,
         RequestWeight::ALL,
+        None,
         TicketRequestDeniedVia::Admin,
     )
     .await
@@ -361,6 +366,7 @@ async fn an_expired_grant_is_renewed_by_a_new_approval() {
         filed.request.id,
         None,
         RequestWeight::ALL,
+        None,
         TicketRequestDeniedVia::Admin,
     )
     .await
@@ -397,6 +403,7 @@ async fn security_invariant_approval_reads_the_settings_again() {
             filed.request.id,
             None,
             RequestWeight::ALL,
+            None,
             TicketRequestDeniedVia::Admin
         )
         .await,
@@ -446,6 +453,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
                 filed.request.id,
                 None,
                 shown,
+                None,
                 TicketRequestDeniedVia::Admin
             )
             .await,
@@ -455,6 +463,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
         let partly = RequestWeight {
             any_command: !any_command,
             secrets_unmasked: !secrets_unmasked,
+            heavy: false,
         };
         if any_command != secrets_unmasked {
             assert!(matches!(
@@ -463,6 +472,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
                     filed.request.id,
                     None,
                     partly,
+                    None,
                     TicketRequestDeniedVia::Admin
                 )
                 .await,
@@ -498,11 +508,285 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
         filed.request.id,
         None,
         RequestWeight::ALL,
+        None,
         TicketRequestDeniedVia::Admin,
     )
     .await
     .unwrap()
     .unwrap();
+    assert_eq!(approved.status, TicketRequestStatus::Approved);
+}
+
+/// What a chat post would show of the role now, as its digest
+async fn shown_digest(db: &DatabaseConnection, role: RoleId, requester: UserId) -> String {
+    let role = Role::Entity::find_by_id(role)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::shown_role::load(db, &role, requester)
+        .await
+        .unwrap()
+        .digest()
+}
+
+async fn set_role(
+    db: &DatabaseConnection,
+    role: RoleId,
+    change: impl FnOnce(&mut Role::ActiveModel),
+) {
+    let mut model = Role::Entity::find_by_id(role)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    change(&mut model);
+    model.update(db).await.unwrap();
+}
+
+async fn add_command(db: &DatabaseConnection, role: RoleId, name: &str, args: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    RegisteredCommand::ActiveModel {
+        id: Set(id),
+        name: Set(name.into()),
+        description: Set(String::new()),
+        program: Set("/usr/bin/systemctl".into()),
+        args: Set(args.into()),
+        params: Set("unit = unit".into()),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    RoleCommand::ActiveModel {
+        role_id: Set(role),
+        command_id: Set(id),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    id
+}
+
+/// One change to a role, run when awaited
+type Change<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+
+/// An approver decides only on what the post in front of them showed of
+/// the role: when anything shown has changed since (a target added, renamed
+/// or removed, a command added, removed or changed, any command, secrets,
+/// the heavy mark, the name or the description, or which targets the
+/// requester can reach already), the approval is refused and nothing is
+/// granted. Each change is refused on its own.
+#[tokio::test]
+async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let (ops, first_target) = role_with_target(&db, "ops").await;
+    requestable(&db, ops.id, None, None).await;
+    let restart = add_command(&db, ops.id, "restart", "restart {unit}").await;
+    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+        .await
+        .unwrap();
+    let approve = |digest: String| {
+        let db = db.clone();
+        async move {
+            approve_ticket_request(
+                &db,
+                filed.request.id,
+                None,
+                // The weight never refuses here: only what the digest covers
+                RequestWeight::ALL,
+                Some(&digest),
+                TicketRequestDeniedVia::Slack,
+            )
+            .await
+        }
+    };
+
+    let id = ops.id;
+    let mut changes: Vec<(&str, Change<'_>)> = vec![
+        (
+            "target added",
+            Box::pin(async {
+                let t = targets::create(
+                    &db,
+                    Actor::Admin,
+                    &target("db", json!({"ssh": {"host": "test.invalid"}})),
+                )
+                .await
+                .unwrap()
+                .skip_audit();
+                TargetRoleAssignment::ActiveModel {
+                    target_id: Set(t.id),
+                    role_id: Set(id),
+                }
+                .insert(&db)
+                .await
+                .unwrap();
+            }),
+        ),
+        (
+            "target renamed",
+            Box::pin(async {
+                let mut t = Target::Entity::find_by_id(TargetId(first_target))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_active_model();
+                t.name = Set("ops-renamed".into());
+                t.update(&db).await.unwrap();
+            }),
+        ),
+        (
+            "target removed",
+            Box::pin(async {
+                TargetRoleAssignment::Entity::delete_many()
+                    .filter(TargetRoleAssignment::Column::TargetId.eq(TargetId(first_target)))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
+        (
+            "command added",
+            Box::pin(async {
+                add_command(&db, id, "stop", "stop {unit}").await;
+            }),
+        ),
+        (
+            "command line changed",
+            Box::pin(async {
+                let mut c = RegisteredCommand::Entity::find_by_id(restart)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_active_model();
+                c.args = Set("restart --force {unit}".into());
+                c.update(&db).await.unwrap();
+            }),
+        ),
+        (
+            "command removed",
+            Box::pin(async {
+                RoleCommand::Entity::delete_many()
+                    .filter(RoleCommand::Column::CommandId.eq(restart))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
+        (
+            "any command on",
+            Box::pin(set_role(&db, id, |m| m.any_command = Set(true))),
+        ),
+        (
+            "any command off",
+            Box::pin(set_role(&db, id, |m| m.any_command = Set(false))),
+        ),
+        (
+            "secrets unmasked",
+            Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(true))),
+        ),
+        (
+            "secrets masked",
+            Box::pin(set_role(&db, id, |m| m.secrets_unmasked = Set(false))),
+        ),
+        (
+            "marked heavy",
+            Box::pin(set_role(&db, id, |m| m.marked_heavy = Set(true))),
+        ),
+        (
+            "heavy mark taken off",
+            Box::pin(set_role(&db, id, |m| m.marked_heavy = Set(false))),
+        ),
+        (
+            "description",
+            Box::pin(set_role(&db, id, |m| {
+                m.description = Set("now for prod".into())
+            })),
+        ),
+        (
+            "name",
+            Box::pin(set_role(&db, id, |m| m.name = Set("ops2".into()))),
+        ),
+        (
+            // A target the post showed as new is reachable now
+            "requester gained reach",
+            Box::pin(async {
+                let db_target = Target::Entity::find()
+                    .filter(Target::Column::Name.eq("db"))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let base = role(&db, "base").await;
+                TargetRoleAssignment::ActiveModel {
+                    target_id: Set(db_target.id),
+                    role_id: Set(base.id),
+                }
+                .insert(&db)
+                .await
+                .unwrap();
+                assign(&db, alice, base.id, None).await;
+            }),
+        ),
+        (
+            // A target the post showed as already reachable is new again:
+            // the role the requester reached it through has ended
+            "requester lost reach",
+            Box::pin(async {
+                UserRoleAssignment::Entity::delete_many()
+                    .filter(UserRoleAssignment::Column::UserId.eq(alice))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }),
+        ),
+    ];
+    for (what, change) in changes.drain(..) {
+        let shown = shown_digest(&db, id, alice).await;
+        change.await;
+        assert!(
+            matches!(
+                approve(shown).await,
+                Err(WarpgateError::RequestChangedSinceShown)
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            TicketRequest::Entity::find_by_id(filed.request.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            TicketRequestStatus::Pending,
+            "{what}"
+        );
+    }
+    assert_eq!(
+        UserRoleAssignment::Entity::find_active()
+            .filter(UserRoleAssignment::Column::UserId.eq(alice))
+            .filter(UserRoleAssignment::Column::RoleId.eq(id))
+            .count(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    // A digest that is not even of this role refuses too
+    assert!(matches!(
+        approve("0".repeat(crate::shown_role::DIGEST_CHARS)).await,
+        Err(WarpgateError::RequestChangedSinceShown)
+    ));
+
+    // The role as it is now: approved
+    let approved = approve(shown_digest(&db, id, alice).await)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
 }
 
@@ -551,6 +835,7 @@ async fn security_invariant_a_request_for_a_target_never_becomes_a_ticket() {
             id,
             None,
             RequestWeight::ALL,
+            None,
             TicketRequestDeniedVia::Admin
         )
         .await,
@@ -614,6 +899,7 @@ async fn a_denial_records_where_it_was_made() {
         id,
         None,
         RequestWeight::ALL,
+        None,
         TicketRequestDeniedVia::Admin,
     )
     .await
@@ -737,10 +1023,13 @@ async fn filing_and_deciding_are_audited_in_full() {
         &db,
         filed.request.id,
         Some(approver),
+        // The heavy mark is recorded as shown; it is not compared
         RequestWeight {
             any_command: true,
             secrets_unmasked: false,
+            heavy: true,
         },
+        None,
         TicketRequestDeniedVia::Slack,
     )
     .await
@@ -756,6 +1045,7 @@ async fn filing_and_deciding_are_audited_in_full() {
     assert_eq!(field(event, "via"), Some("slack"));
     assert_eq!(field(event, "shown_any_command"), Some("true"));
     assert_eq!(field(event, "shown_secrets_unmasked"), Some("false"));
+    assert_eq!(field(event, "shown_heavy"), Some("true"));
     assert_eq!(field(event, "deny_reason"), None);
     // The grant's end is in the grant event with the same request id
     let granted = audited("TicketRoleGranted1", "request_id", &id);

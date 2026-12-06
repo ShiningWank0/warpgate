@@ -473,6 +473,10 @@ pub enum AuditEvent {
         deny_reason: Option<String>,
         /// The weight the approver was shown; `None` for a denial
         shown: Option<RequestWeight>,
+        /// For an approval from a chat post: the targets it showed
+        shown_targets: Option<Vec<String>>,
+        /// For an approval from a chat post: the digest of what it showed
+        shown_digest: Option<String>,
         duration_seconds: Option<i64>,
     },
     /// A way in through an entry point the user's credential policy disables
@@ -597,6 +601,15 @@ pub enum AuditEvent {
         secrets_unmasked: bool,
         /// Names of the registered commands assigned, after the change
         commands: Vec<String>,
+        actor_user_id: UserId,
+    },
+    /// A role was marked heavy, or the mark was taken off
+    RoleHeavyChanged {
+        role_id: RoleId,
+        role_name: String,
+        /// The administrator's own mark after the change (a role that
+        /// allows any command or shows secrets unmasked is heavy anyway)
+        heavy: bool,
         actor_user_id: UserId,
     },
     /// Whether and how a role can be requested was changed
@@ -1505,6 +1518,7 @@ impl AuditEvent {
                     description = %description,
                     any_command = weight.any_command,
                     secrets_unmasked = weight.secrets_unmasked,
+                    heavy = weight.heavy,
                     related_users = %format_related_ids(&[*user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
                     "Ticket request for a role requires approval"
@@ -1546,6 +1560,8 @@ impl AuditEvent {
                 via,
                 deny_reason,
                 shown,
+                shown_targets,
+                shown_digest,
                 duration_seconds,
             } => {
                 let mut related = vec![*user_id];
@@ -1571,6 +1587,12 @@ impl AuditEvent {
                     deny_reason = deny_reason.as_deref(),
                     shown_any_command = shown.map(|w| w.any_command),
                     shown_secrets_unmasked = shown.map(|w| w.secrets_unmasked),
+                    shown_heavy = shown.map(|w| w.heavy),
+                    // A JSON list: names may hold any character
+                    shown_targets = shown_targets
+                        .as_ref()
+                        .and_then(|t| serde_json::to_string(t).ok()),
+                    shown_digest = shown_digest.as_deref(),
                     duration_seconds = *duration_seconds,
                     related_users = %format_related_ids(&related),
                     related_access_roles = %format_related_ids(&roles),
@@ -1871,6 +1893,24 @@ impl AuditEvent {
                     related_users = %format_related_ids(&[*actor_user_id]),
                     related_access_roles = %format_related_ids(&[*role_id]),
                     "Role command permissions changed"
+                );
+            }
+            Self::RoleHeavyChanged {
+                role_id,
+                role_name,
+                heavy,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "RoleHeavyChanged1",
+                    role_id = %role_id,
+                    role_name = %role_name,
+                    heavy,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    related_access_roles = %format_related_ids(&[*role_id]),
+                    "Role heavy mark changed"
                 );
             }
             Self::RequestableRoleChanged {

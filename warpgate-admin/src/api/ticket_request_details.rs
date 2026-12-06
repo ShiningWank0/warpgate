@@ -27,10 +27,13 @@ pub struct TicketRequestDetails {
     pub target_id: Option<TargetId>,
     /// Empty if the target has been deleted
     pub target_name: Option<String>,
-    /// The role allows any command: a heavy request
+    /// The role allows any command (this also makes it heavy)
     pub any_command: bool,
-    /// The role shows secrets unmasked: a heavy request
+    /// The role shows secrets unmasked (this also makes it heavy)
     pub secrets_unmasked: bool,
+    /// The role is heavy: marked by hand, or allowing any command or
+    /// showing secrets unmasked. A heavy request
+    pub heavy: bool,
     /// When the grant from an approved request ends
     pub grant_expires_at: Option<OffsetDateTime>,
     pub requested_duration_seconds: Option<i64>,
@@ -92,6 +95,7 @@ pub async fn batch_resolve_ticket_request_names(
             role_id: r.role_id,
             any_command: weight.any_command,
             secrets_unmasked: weight.secrets_unmasked,
+            heavy: weight.heavy,
             grant_expires_at: grant_ends_at(&r),
             id: r.id,
             user_id: r.user_id,
@@ -123,8 +127,10 @@ mod tests {
 
     use super::*;
 
-    /// The admin request list says, on the row itself, whether a request
-    /// asks for a role that allows any command or shows secrets unmasked.
+    /// The admin request list returns, for the row itself, whether the role
+    /// is heavy (the marker: marked by hand, any command or secrets
+    /// unmasked) and whether it allows any command or shows secrets
+    /// unmasked (facts).
     #[tokio::test]
     async fn the_list_marks_heavy_requests() {
         set_config_migration_values(ConfigMigrationValues::default());
@@ -146,10 +152,12 @@ mod tests {
         .await
         .unwrap();
         let mut requests = vec![];
-        for (name, any_command, secrets_unmasked) in [
-            ("plain", false, false),
-            ("root", true, false),
-            ("auditor", false, true),
+        for (name, any_command, secrets_unmasked, heavy) in [
+            ("plain", false, false, false),
+            ("root", true, false, false),
+            ("auditor", false, true, false),
+            ("prod", false, false, true),
+            ("root-prod", true, false, true),
         ] {
             let role_id = RoleId(Uuid::new_v4());
             Role::ActiveModel {
@@ -160,6 +168,7 @@ mod tests {
                 provider: Set(None),
                 any_command: Set(any_command),
                 secrets_unmasked: Set(secrets_unmasked),
+                marked_heavy: Set(heavy),
             }
             .insert(&db)
             .await
@@ -196,15 +205,19 @@ mod tests {
                     r.role_name.as_deref().unwrap(),
                     r.any_command,
                     r.secrets_unmasked,
+                    r.heavy,
                 )
             })
             .collect();
         assert_eq!(
             flags,
             [
-                ("plain", false, false),
-                ("root", true, false),
-                ("auditor", false, true)
+                // Any command and unmasked secrets make the role heavy
+                ("plain", false, false, false),
+                ("root", true, false, true),
+                ("auditor", false, true, true),
+                ("prod", false, false, true),
+                ("root-prod", true, false, true)
             ]
         );
     }

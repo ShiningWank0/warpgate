@@ -57,21 +57,37 @@ impl Action {
     }
 }
 
-/// The button's `value`: `wg:approve:<uuid>:<shown>` or `wg:deny:<uuid>`.
-/// `<shown>` is the weight the message showed ([`RequestWeight::code`]), so
-/// an approval is refused when the role has become heavier since.
-pub fn button_value(action: Action, request_id: Uuid, shown: RequestWeight) -> String {
+/// The button's `value`: `wg:approve:<uuid>:<shown>:<digest>` or
+/// `wg:deny:<uuid>`. `<shown>` is the weight the message showed
+/// ([`RequestWeight::code`]) and `<digest>` the digest of what it showed of
+/// the role ([`warpgate_core::shown_role::ShownRole::digest`]), so an
+/// approval is refused when the role is not what the message showed.
+/// At most 82 characters (Slack allows 2000 in a button value).
+pub fn button_value(
+    action: Action,
+    request_id: Uuid,
+    shown: RequestWeight,
+    digest: &str,
+) -> String {
     match action {
-        Action::Approve => format!("wg:approve:{}:{}", request_id.hyphenated(), shown.code()),
+        Action::Approve => format!(
+            "wg:approve:{}:{}:{digest}",
+            request_id.hyphenated(),
+            shown.code()
+        ),
         Action::Deny => format!("wg:deny:{}", request_id.hyphenated()),
     }
 }
 
+/// What an approve button's message showed: its weight, and the digest of
+/// what it showed of the role. A button posted before buttons carried them
+/// showed no weight and has no digest; such a button approves nothing.
+pub type Shown = (RequestWeight, Option<String>);
+
 /// A button's `action_id` and `value`, if they are ours and agree with each
-/// other, with the weight an approve button's message showed. An approve
-/// button without one was posted before buttons carried it: it showed no
-/// marker. Only the canonical form is accepted.
-pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid, RequestWeight)> {
+/// other, with what an approve button's message showed. Only the canonical
+/// form is accepted.
+pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid, Shown)> {
     let rest = value.strip_prefix("wg:")?;
     let (word, rest) = rest.split_once(':')?;
     let action = match word {
@@ -83,12 +99,22 @@ pub fn parse_button(action_id: &str, value: &str) -> Option<(Action, Uuid, Reque
         return None;
     }
     let (id, shown) = match (action, rest.split_once(':')) {
-        (_, None) => (rest, RequestWeight::default()),
-        (Action::Approve, Some((id, code))) => {
+        (_, None) => (rest, (RequestWeight::default(), None)),
+        (Action::Approve, Some((id, rest))) => {
+            let (code, digest) = match rest.split_once(':') {
+                Some((code, digest)) if warpgate_core::shown_role::is_digest(digest) => {
+                    (code, Some(digest.to_owned()))
+                }
+                Some(_) => return None,
+                None => (rest, None),
+            };
             let [digit] = code.as_bytes() else {
                 return None;
             };
-            (id, RequestWeight::from_code(digit.checked_sub(b'0')?)?)
+            (
+                id,
+                (RequestWeight::from_code(digit.checked_sub(b'0')?)?, digest),
+            )
         }
         (Action::Deny, Some(_)) => return None,
     };
@@ -113,6 +139,10 @@ pub enum Refusal {
     /// The role allows more now than the pressed message showed; the
     /// message is updated to show it
     HeavierThanShown,
+    /// The role is not what the pressed message showed (its targets,
+    /// commands, settings, heavy mark or description), or the button
+    /// predates the digest; the message is updated to show it
+    ChangedSinceShown,
     Policy(ChatRefusal),
 }
 
@@ -127,6 +157,7 @@ impl Refusal {
             Self::NoSuchRequest => "no_such_request",
             Self::CannotApprove => "cannot_approve",
             Self::HeavierThanShown => "heavier_than_shown",
+            Self::ChangedSinceShown => "changed_since_shown",
             Self::Policy(r) => match r {
                 ChatRefusal::Disabled => "disabled",
                 ChatRefusal::Permanent => "permanent",
@@ -175,6 +206,9 @@ pub struct Press {
     pub button: Option<(Action, Uuid)>,
     /// The weight the pressed message showed (approve buttons)
     pub shown: RequestWeight,
+    /// The digest of what the pressed message showed of the role (approve
+    /// buttons posted since buttons carry it)
+    pub shown_digest: Option<String>,
 }
 
 fn checked(value: &Value, pointer: &str, valid: fn(&str) -> bool) -> Option<String> {
@@ -200,7 +234,9 @@ pub fn parse_press(payload: &Value) -> Press {
         }
         _ => None,
     };
-    let shown = button.map_or_else(RequestWeight::default, |b| b.2);
+    let (shown, shown_digest) = button
+        .as_ref()
+        .map_or_else(|| (RequestWeight::default(), None), |b| b.2.clone());
     let button = button.map(|(action, id, _)| (action, id));
     Press {
         app_id: checked(payload, "/api_app_id", is_app_id),
@@ -215,6 +251,7 @@ pub fn parse_press(payload: &Value) -> Press {
             && crate::at(payload, "/container/is_ephemeral").as_bool() != Some(true),
         button,
         shown,
+        shown_digest,
     }
 }
 
@@ -393,22 +430,39 @@ async fn decide(
 
     let decided = match action {
         Action::Approve => {
+            // A button that predates the digest showed less than a post
+            // shows now: it approves nothing
+            let Some(digest) = press.shown_digest.as_deref() else {
+                if let (Some(settings), Some(post)) = (settings, post.as_ref()) {
+                    notify::refresh(bot, settings, post).await;
+                }
+                return refuse(Refusal::ChangedSinceShown, Some(request_id), Some(user_id));
+            };
             match approve_ticket_request(
                 &bot.db,
                 request_id,
                 Some(user_id),
                 press.shown,
+                Some(digest),
                 TicketRequestDeniedVia::Slack,
             )
             .await
             {
                 Ok(decided) => decided,
-                Err(WarpgateError::RequestHeavierThanShown) => {
-                    // Show the marker; the next press on the message decides
+                Err(
+                    e @ (WarpgateError::RequestHeavierThanShown
+                    | WarpgateError::RequestChangedSinceShown),
+                ) => {
+                    // Show what changed; the next press on the message decides
                     if let (Some(settings), Some(post)) = (settings, post.as_ref()) {
                         notify::refresh(bot, settings, post).await;
                     }
-                    return refuse(Refusal::HeavierThanShown, Some(request_id), Some(user_id));
+                    let refusal = if matches!(e, WarpgateError::RequestHeavierThanShown) {
+                        Refusal::HeavierThanShown
+                    } else {
+                        Refusal::ChangedSinceShown
+                    };
+                    return refuse(refusal, Some(request_id), Some(user_id));
                 }
                 Err(WarpgateError::InvalidRequest(_)) => {
                     return refuse(Refusal::CannotApprove, Some(request_id), Some(user_id));
@@ -462,29 +516,40 @@ mod tests {
     fn button_values() {
         let id = Uuid::parse_str(ID).unwrap();
         let none = RequestWeight::default();
-        assert_eq!(
-            button_value(Action::Approve, id, RequestWeight::ALL),
-            format!("wg:approve:{ID}:3")
-        );
-        for code in 0..4 {
+        let digest = "0123456789abcdef0123456789abcdef";
+        let value = button_value(Action::Approve, id, RequestWeight::ALL, digest);
+        assert_eq!(value, format!("wg:approve:{ID}:7:{digest}"));
+        assert!(value.len() <= 82);
+        for code in 0..8 {
             let shown = RequestWeight::from_code(code).unwrap();
             assert_eq!(
-                parse_button(APPROVE_ACTION, &button_value(Action::Approve, id, shown)),
-                Some((Action::Approve, id, shown))
+                parse_button(
+                    APPROVE_ACTION,
+                    &button_value(Action::Approve, id, shown, digest)
+                ),
+                Some((Action::Approve, id, (shown, Some(digest.to_owned()))))
             );
         }
-        // Posted before buttons carried the weight: it showed none
+        // Posted before buttons carried the weight or the digest: no digest
         assert_eq!(
             parse_button(APPROVE_ACTION, &format!("wg:approve:{ID}")),
-            Some((Action::Approve, id, none))
+            Some((Action::Approve, id, (none, None)))
         );
         assert_eq!(
-            button_value(Action::Deny, id, RequestWeight::ALL),
+            parse_button(APPROVE_ACTION, &format!("wg:approve:{ID}:3")),
+            Some((
+                Action::Approve,
+                id,
+                (RequestWeight::from_code(3).unwrap(), None)
+            ))
+        );
+        assert_eq!(
+            button_value(Action::Deny, id, RequestWeight::ALL, digest),
             format!("wg:deny:{ID}")
         );
         assert_eq!(
-            parse_button(DENY_ACTION, &button_value(Action::Deny, id, none)),
-            Some((Action::Deny, id, none))
+            parse_button(DENY_ACTION, &button_value(Action::Deny, id, none, digest)),
+            Some((Action::Deny, id, (none, None)))
         );
         for (action_id, value) in [
             // The action id must agree with the value
@@ -498,8 +563,18 @@ mod tests {
             ),
             (APPROVE_ACTION, format!("wg:grant:{ID}")),
             (APPROVE_ACTION, format!("approve:{ID}")),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:8")),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:3:")),
+            (
+                APPROVE_ACTION,
+                format!("wg:approve:{ID}:3:{}", &digest[1..]),
+            ),
+            (
+                APPROVE_ACTION,
+                format!("wg:approve:{ID}:3:{}", digest.to_uppercase()),
+            ),
+            (APPROVE_ACTION, format!("wg:approve:{ID}:3:{digest}:x")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:x")),
-            (APPROVE_ACTION, format!("wg:approve:{ID}:4")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:01")),
             (APPROVE_ACTION, format!("wg:approve:{ID}:")),
             (DENY_ACTION, format!("wg:deny:{ID}:0")),

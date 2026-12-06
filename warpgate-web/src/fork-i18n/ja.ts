@@ -1400,11 +1400,11 @@ const ja: Record<string, string> = {
     Reject: '拒否',
     'requests access to': 'がアクセスを申請：',
     'requests the role': 'がロールを申請：',
-    '⚠️ Heavy request: any command, secrets not masked':
-        '⚠️ 重い申請：任意のコマンド・シークレットのマスクなし',
-    '⚠️ Heavy request: any command': '⚠️ 重い申請：任意のコマンド',
-    '⚠️ Heavy request: secrets not masked':
-        '⚠️ 重い申請：シークレットのマスクなし',
+    '⚠️ Heavy request': '⚠️ 重い申請',
+    'Any command, secrets not masked':
+        '任意のコマンド・シークレットのマスクなし',
+    'Any command': '任意のコマンド',
+    'Secrets not masked': 'シークレットのマスクなし',
     'Permanent ·': '無期限 ·',
     'Grant {0} to {1} for {2}?': '{1} に {0} を {2} の間付与しますか？',
     'Grant {0} to {1}?': '{1} に {0} を付与しますか？',
@@ -1929,6 +1929,9 @@ const ja: Record<string, string> = {
         '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
     'Do not mask secrets in output': '出力の秘密情報をマスクしない',
     'Save commands': 'コマンドを保存',
+    'Heavy role': '重いロール',
+    'Always on with any command or unmasked secrets':
+        '任意のコマンドかマスクなしの間は常にオン',
     // gateway/docs/protocolInfo.ts: recording-encryption
     'What is encrypted': '暗号化するもの',
     'With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.':

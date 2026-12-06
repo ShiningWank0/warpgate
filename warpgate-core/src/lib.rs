@@ -28,6 +28,7 @@ pub mod resources;
 mod secret_backend_registry;
 pub mod secret_masking;
 mod services;
+pub mod shown_role;
 mod state;
 pub mod ticket_notifications;
 pub mod ticket_requests;
