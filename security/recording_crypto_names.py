@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """Fail when gateway code names an API of the `age` crate other than the few
-that encrypt a recording to a post-quantum public key.
+that encrypt a recording to an X25519 public key.
 
-Session recordings are encrypted with the `age` crate to the hybrid
-post-quantum recipient type (`age1pq1…`) only. The crate also carries
-passphrase (scrypt), classic X25519 and tag recipients, and, behind features,
-SSH keys, plugins and armor. Those are compiled in but must never be
-constructed, and the gateway never decrypts. This check makes that a rule
+Session recordings are encrypted with the `age` crate to X25519 recipients
+(`age1…`) only. The crate also carries passphrase (scrypt) recipients, X25519
+identities (private keys), post-quantum and tag recipients, and, behind
+features we keep off, SSH keys, plugins and armor. Those compiled in must
+never be named; the gateway makes no keys and never decrypts. This check makes that a rule
 rather than a promise. It walks the Rust sources of every crate at the top of
 the repository and reports, outside test code:
 
 * any path through the `age` crate other than those in ALLOWED_PATHS (this
-  covers grouped imports such as `use age::{pq, x25519}`, glob imports and
+  covers grouped imports such as `use age::{scrypt, x25519}`, glob imports and
   imports of a whole module, which would let other items be named without
   the crate's name),
 * `with_user_passphrase`, however it is reached,
 * the crate imported or declared under another name (`use age as a`,
   `extern crate age as a`),
-* a dependency on `age` that turns on a feature, or a workspace entry that
-  does not pin one exact version with the default features off.
+* a dependency on `age` that turns on a feature other than those in
+  ALLOWED_FEATURES, or a workspace entry that does not pin one exact version
+  with the default features off.
 
 Test code is excluded the same way as in no_process_launch.py: `tests/`,
 `benches/` and `examples/` directories, build scripts, and items and modules
@@ -55,10 +56,14 @@ ALLOWED_PATHS = {
     "Encryptor::with_recipients",
     "EncryptError",
     "Recipient",
-    "pq::Recipient",
-    "pq::Recipient::from_str",
+    "x25519::Recipient",
+    "x25519::Recipient::from_str",
     "stream::StreamWriter",
 }
+
+#: The only features of `age` that may be on. `legacy` provides the X25519
+#: recipient
+ALLOWED_FEATURES = {"legacy"}
 
 #: The passphrase encryptor, which an imported `Encryptor` would reach
 #: without the crate's name
@@ -142,8 +147,9 @@ def check_manifest(text: str, path: str) -> list[Finding]:
             spec = spec if isinstance(spec, dict) else {"version": spec}
             if spec.get("package", key) != CRATE:
                 continue
-            if spec.get("features"):
-                found.append(Finding(path, 0, f"age with features {', '.join(spec['features'])}"))
+            extra = [f for f in spec.get("features", []) if f not in ALLOWED_FEATURES]
+            if extra:
+                found.append(Finding(path, 0, f"age with features {', '.join(extra)}"))
             if spec.get("workspace"):
                 continue
             if spec.get("default-features", True):

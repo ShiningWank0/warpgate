@@ -7,10 +7,13 @@
 //! key and cannot read a finished recording. What is encrypted is exactly
 //! what would have been written without encryption: the masked stream.
 //!
-//! Only post-quantum keys are accepted ([`RecordingKeyKind`]). The library is
-//! built without its default features, so classic X25519 and SSH recipients
-//! are not compiled in; `security/recording_crypto_names.py` checks that
-//! gateway code names none of the library's other recipient types.
+//! Only the kinds in [`RecordingKeyKind`] are accepted, each by its own
+//! strict parser in [`parse_key`]. The library is built without its default
+//! features, so SSH and plugin recipients are not compiled in;
+//! `security/recording_crypto_names.py` checks that gateway code names none
+//! of the library's other recipient types (passphrase, SSH, plugin).
+//!
+//! Each file is a tar archive of age segments ([`super::segments`]).
 //!
 //! The keys are read once when a recording starts ([`Protection::resolve`])
 //! and kept for all of its files: a key change applies to recordings started
@@ -64,7 +67,7 @@ impl From<Refusal> for EncryptionError {
 /// The name a kind is shown by
 pub const fn kind_name(kind: RecordingKeyKind) -> &'static str {
     match kind {
-        RecordingKeyKind::AgePqMlkem768X25519 => "age post-quantum (ML-KEM-768 + X25519)",
+        RecordingKeyKind::AgeX25519 => "age X25519",
     }
 }
 
@@ -75,7 +78,7 @@ pub struct ParsedKey {
     /// The key as given, which is its canonical form
     pub public_key: String,
     pub fingerprint: String,
-    recipient: age::pq::Recipient,
+    recipient: Arc<dyn age::Recipient + Send + Sync>,
 }
 
 /// Parses `text` as a public key of `kind`. Only the canonical form is
@@ -83,24 +86,29 @@ pub struct ParsedKey {
 /// surrounding space, line break, other case or other key type gets in.
 pub fn parse_key(kind: RecordingKeyKind, text: &str) -> Result<ParsedKey, KeyError> {
     match kind {
-        RecordingKeyKind::AgePqMlkem768X25519 => {
-            let recipient = age::pq::Recipient::from_str(text)
-                .map_err(|_| KeyError::NotThisKind(kind_name(kind)))?;
-            if recipient.to_string() != text {
-                return Err(KeyError::NotCanonical);
-            }
-            Ok(ParsedKey {
-                kind,
-                public_key: text.to_owned(),
-                fingerprint: fingerprint(text),
-                recipient,
-            })
-        }
+        RecordingKeyKind::AgeX25519 => Ok(ParsedKey {
+            kind,
+            public_key: text.to_owned(),
+            fingerprint: fingerprint(text),
+            recipient: parse_x25519(text)?,
+        }),
     }
 }
 
+// The library marks its X25519 recipient deprecated in favour of post-quantum
+// ones; X25519 is the kind chosen for now
+#[allow(deprecated)]
+fn parse_x25519(text: &str) -> Result<Arc<dyn age::Recipient + Send + Sync>, KeyError> {
+    let recipient = age::x25519::Recipient::from_str(text)
+        .map_err(|_| KeyError::NotThisKind(kind_name(RecordingKeyKind::AgeX25519)))?;
+    if recipient.to_string() != text {
+        return Err(KeyError::NotCanonical);
+    }
+    Ok(Arc::new(recipient))
+}
+
 /// Lowercase hex SHA-256 of a key's canonical text. Reproducible off the
-/// gateway: `printf %s 'age1pq1…' | sha256sum`
+/// gateway: `printf %s 'age1…' | sha256sum`
 pub fn fingerprint(public_key: &str) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(public_key.as_bytes()))
 }
@@ -235,9 +243,8 @@ impl Write for Produced {
 /// [`Self::finish`]). Until `finish`, up to one chunk of the latest
 /// plaintext is held in memory only.
 ///
-/// A recording file is one such stream today. Closing a stream at an item
-/// boundary and starting the next one gives segments whose decrypted
-/// contents, in order, are the plaintext file.
+/// Each segment of a recording file is one such stream
+/// ([`super::segments`]).
 pub(crate) struct EncryptingStream {
     writer: age::stream::StreamWriter<Produced>,
     produced: Produced,
@@ -248,7 +255,7 @@ impl EncryptingStream {
         let recipients = keys
             .keys
             .iter()
-            .map(|key| &key.recipient as &dyn age::Recipient);
+            .map(|key| key.recipient.as_ref() as &dyn age::Recipient);
         let encryptor = age::Encryptor::with_recipients(recipients)
             .map_err(|error| EncryptionError::Encrypt(error.to_string()))?;
         let produced = Produced::default();
@@ -275,6 +282,8 @@ impl EncryptingStream {
 }
 
 #[cfg(test)]
+// Test keys are X25519 identities, which the library marks deprecated
+#[allow(deprecated)]
 pub(crate) mod test_keys {
     //! Keys made inside tests only
 
@@ -282,15 +291,17 @@ pub(crate) mod test_keys {
 
     use super::*;
 
-    pub fn identity() -> age::pq::Identity {
-        age::pq::Identity::generate()
+    pub type Identity = age::x25519::Identity;
+
+    pub fn identity() -> Identity {
+        Identity::generate()
     }
 
-    pub fn stored(identity: &age::pq::Identity, label: &str) -> RecordingKey::Model {
+    pub fn stored(identity: &Identity, label: &str) -> RecordingKey::Model {
         let public_key = identity.to_public().to_string();
         RecordingKey::Model {
             id: uuid::Uuid::new_v4(),
-            kind: RecordingKeyKind::AgePqMlkem768X25519,
+            kind: RecordingKeyKind::AgeX25519,
             fingerprint: fingerprint(&public_key),
             public_key,
             label: label.into(),
@@ -299,7 +310,7 @@ pub(crate) mod test_keys {
     }
 
     /// Everything the reader gives before its first error, and that error
-    pub fn decrypt(file: &[u8], identity: &age::pq::Identity) -> (Vec<u8>, Option<String>) {
+    pub fn decrypt(file: &[u8], identity: &Identity) -> (Vec<u8>, Option<String>) {
         use std::io::Read;
         let decryptor = match age::Decryptor::new(file) {
             Ok(d) => d,
@@ -320,9 +331,9 @@ pub(crate) mod test_keys {
         }
     }
 
-    pub fn parse_identity(text: &str) -> age::pq::Identity {
+    pub fn parse_identity(text: &str) -> Identity {
         #[allow(clippy::unwrap_used)]
-        age::pq::Identity::from_str(text).unwrap()
+        Identity::from_str(text).unwrap()
     }
 }
 
@@ -332,7 +343,7 @@ mod tests {
     use super::test_keys::*;
     use super::*;
 
-    const KIND: RecordingKeyKind = RecordingKeyKind::AgePqMlkem768X25519;
+    const KIND: RecordingKeyKind = RecordingKeyKind::AgeX25519;
 
     #[test]
     fn a_key_parses_only_in_canonical_form() {
@@ -344,7 +355,7 @@ mod tests {
             format!("{key}\n"),
             key.to_uppercase(),
             format!("{key}q"),
-            key.replacen("age1pq1", "age1", 1),
+            key.replacen("age1", "age1pq1", 1),
             String::new(),
         ] {
             assert!(parse_key(KIND, &bad).is_err(), "accepted {bad:?}");
@@ -352,15 +363,31 @@ mod tests {
     }
 
     #[test]
-    fn a_classic_or_ssh_key_is_not_this_kind() {
+    fn the_specification_example_key_is_accepted() {
+        // The age X25519 example recipient from the age specification
+        let key = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+        assert_eq!(parse_key(KIND, key).unwrap().public_key, key);
+    }
+
+    #[test]
+    fn other_key_types_are_not_this_kind() {
+        use age::secrecy::ExposeSecret;
+        let secret = identity().to_string().expose_secret().to_owned();
+        let q = "q".repeat(58);
         for other in [
-            // The age X25519 example recipient from the age specification
-            "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA",
+            // Post-quantum, tag and plugin recipients have their own prefixes
+            format!("age1pq1{q}"),
+            format!("age1tag1{q}"),
+            format!("age1tagpq1{q}"),
+            format!("age1yubikey1{q}"),
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA".to_owned(),
+            // A private key pasted by mistake
+            secret,
         ] {
             assert_eq!(
-                parse_key(KIND, other).err(),
-                Some(KeyError::NotThisKind(kind_name(KIND)))
+                parse_key(KIND, &other).err(),
+                Some(KeyError::NotThisKind(kind_name(KIND))),
+                "{other}"
             );
         }
     }
@@ -449,26 +476,8 @@ mod tests {
         assert!(decrypt(&file, &stranger).1.is_some());
     }
 
-    /// Segments closed at item boundaries decrypt, in order, to the plaintext
-    #[test]
-    fn segments_concatenate_to_the_plaintext() {
-        let one = identity();
-        let protection = Protection::resolve(true, &[stored(&one, "one")]).unwrap();
-        let keys = protection.keys().unwrap();
-        let items: Vec<Vec<u8>> = (0..50).map(|i| vec![i as u8; i * 3000]).collect();
-        let mut joined = vec![];
-        for segment in items.chunks(7) {
-            let refs: Vec<&[u8]> = segment.iter().map(Vec::as_slice).collect();
-            let (plain, error) = decrypt(&stream_of(&refs, keys), &one);
-            assert_eq!(error, None);
-            joined.extend(plain);
-        }
-        assert_eq!(joined, items.concat());
-    }
-
-    /// A file whose writer stopped without `finish` (the gateway killed)
-    /// gives back every complete chunk, then an error: at most one chunk,
-    /// 64 KiB, of the latest plaintext is missing
+    /// A stream that stopped without `finish` gives back every complete
+    /// chunk, then an error: it never reads as complete
     #[test]
     fn an_unfinished_file_loses_at_most_one_chunk() {
         const CHUNK: usize = 64 * 1024;
@@ -508,30 +517,38 @@ mod tests {
     /// turning encryption on. Its key is a test key made by
     /// `write_the_published_sample`, below, and nothing else.
     mod sample {
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
         use age::secrecy::ExposeSecret;
         use data_encoding::BASE64;
 
         use super::*;
+        use crate::recordings::segments::SegmentedArchive;
+        use crate::recordings::segments::read::{entries, read_archive};
 
         const DIR: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/recording-encryption-sample"
         );
-        const CHUNK: usize = 64 * 1024;
 
-        fn path(name: &str) -> std::path::PathBuf {
-            std::path::Path::new(DIR).join(name)
+        /// Lines of plaintext in each closed segment of the sample (the
+        /// first line at 0 s, the last at 60 s)
+        const SEGMENT_LINES: usize = 601;
+
+        fn path(name: &str) -> PathBuf {
+            Path::new(DIR).join(name)
         }
 
-        /// A terminal recording's data.ndjson, a little over two chunks long
+        /// A terminal recording's data.ndjson, one line every 0.1 s
         fn plaintext() -> Vec<u8> {
             let mut out = b"{\"time\":0.0,\"cols\":80,\"rows\":24}\n".to_vec();
             for n in 1..=2000_u32 {
                 let line = format!("line {n} of the sample recording\r\n");
                 out.extend(
                     format!(
-                        "{{\"time\":{:.2},\"stream\":\"Output\",\"data\":\"{}\"}}\n",
-                        f64::from(n) * 0.05,
+                        "{{\"time\":{:.1},\"stream\":\"Output\",\"data\":\"{}\"}}\n",
+                        f64::from(n) * 0.1,
                         BASE64.encode(line.as_bytes())
                     )
                     .into_bytes(),
@@ -540,18 +557,28 @@ mod tests {
             out
         }
 
-        /// The full file, and the file as an abrupt stop leaves it: the
-        /// header and the complete chunks, without the last one
-        fn encrypt(keys: &KeySet, plain: &[u8]) -> (Vec<u8>, Vec<u8>) {
-            let mut stream = EncryptingStream::start(keys).unwrap();
-            let mut file = stream.take();
+        /// The finished archive, and the archive as an abrupt stop leaves
+        /// it: the closed segments, without the open one and the end
+        fn archive(keys: &Arc<KeySet>, plain: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            let (mut archive, mut file) =
+                SegmentedArchive::start(keys.clone(), "data.ndjson").unwrap();
+            let mut now = Instant::now();
             for item in plain.split_inclusive(|b| *b == b'\n') {
-                stream.write_item(item).unwrap();
-                file.extend(stream.take());
+                file.extend(archive.write_item(item, now).unwrap());
+                now += Duration::from_millis(100);
             }
             let cut = file.clone();
-            file.extend(stream.finish().unwrap());
+            file.extend(archive.finish().unwrap());
             (file, cut)
+        }
+
+        /// Bytes in the first `segments` data segments
+        fn segments_len(plain: &[u8], segments: usize) -> usize {
+            plain
+                .split_inclusive(|b| *b == b'\n')
+                .take(segments * SEGMENT_LINES)
+                .map(<[u8]>::len)
+                .sum()
         }
 
         #[test]
@@ -560,7 +587,7 @@ mod tests {
             let key = identity();
             let protection = Protection::resolve(true, &[stored(&key, "sample")]).unwrap();
             let plain = plaintext();
-            let (file, cut) = encrypt(protection.keys().unwrap(), &plain);
+            let (file, cut) = archive(protection.keys().unwrap(), &plain);
             let key_file = format!(
                 "# A test key, made by a test for this sample only. It is public:\n\
                  # never register its recipient for real recordings.\n\
@@ -568,22 +595,29 @@ mod tests {
                 key.to_public(),
                 key.to_string().expose_secret()
             );
+            for old in std::fs::read_dir(DIR).unwrap() {
+                std::fs::remove_file(old.unwrap().path()).unwrap();
+            }
             std::fs::write(path("key.txt"), key_file).unwrap();
             std::fs::write(path("recipient.txt"), format!("{}\n", key.to_public())).unwrap();
             std::fs::write(path("data.ndjson"), &plain).unwrap();
-            std::fs::write(path("data.ndjson.age"), file).unwrap();
-            std::fs::write(path("data.ndjson.truncated.age"), cut).unwrap();
+            std::fs::write(path("data.ndjson.tar"), file).unwrap();
+            std::fs::write(path("data.ndjson.truncated.tar"), cut).unwrap();
         }
 
-        #[test]
-        fn the_published_sample_reads_as_documented() {
+        fn sample_key() -> Identity {
             let key_file = std::fs::read_to_string(path("key.txt")).unwrap();
-            let key = parse_identity(
+            parse_identity(
                 key_file
                     .lines()
                     .find(|line| !line.starts_with('#'))
                     .unwrap(),
-            );
+            )
+        }
+
+        #[test]
+        fn the_published_sample_reads_as_documented() {
+            let key = sample_key();
             let recipient = std::fs::read_to_string(path("recipient.txt")).unwrap();
             assert_eq!(recipient.trim_end(), key.to_public().to_string());
             assert!(parse_key(KIND, recipient.trim_end()).is_ok());
@@ -591,24 +625,84 @@ mod tests {
             let plain = std::fs::read(path("data.ndjson")).unwrap();
             assert_eq!(plain, plaintext());
 
-            let (decrypted, error) =
-                decrypt(&std::fs::read(path("data.ndjson.age")).unwrap(), &key);
-            assert_eq!(error, None);
-            assert_eq!(decrypted, plain);
+            let full = std::fs::read(path("data.ndjson.tar")).unwrap();
+            assert_eq!(read_archive(&full, &key), (plain.clone(), None));
+            let names: Vec<String> = entries(&full).0.into_iter().map(|(n, _)| n).collect();
+            assert_eq!(
+                names,
+                (1..=5)
+                    .map(|n| format!("data.ndjson.{n:08}.age"))
+                    .collect::<Vec<_>>()
+            );
 
-            let cut = std::fs::read(path("data.ndjson.truncated.age")).unwrap();
-            let (decrypted, error) = decrypt(&cut, &key);
-            assert!(error.is_some());
-            assert_eq!(decrypted.len(), 2 * CHUNK);
-            assert!(plain.starts_with(&decrypted));
+            let cut = std::fs::read(path("data.ndjson.truncated.tar")).unwrap();
+            let (read, error) = read_archive(&cut, &key);
+            assert_eq!(error.as_deref(), Some("the archive has no end"));
+            // The truncated sample keeps the first three data segments (the
+            // documentation gives the byte count)
+            assert_eq!(read.len(), segments_len(&plain, 3));
+            assert_eq!(read.len(), 162_521);
+            assert!(plain.starts_with(&read));
 
             // Another key reads neither
-            let other = identity();
-            assert!(
-                decrypt(&std::fs::read(path("data.ndjson.age")).unwrap(), &other)
-                    .1
-                    .is_some()
-            );
+            assert!(read_archive(&full, &identity()).1.is_some());
+        }
+
+        /// The documented procedure, with the system's `tar` and the crate's
+        /// reader in place of the `age` tool: extract into an empty
+        /// directory, decrypt the `*.age` files in name order, stopping at
+        /// the first that fails, and join the outputs
+        fn procedure(archive: &Path, key: &Identity) -> Vec<u8> {
+            let dir = tempfile::tempdir().unwrap();
+            // An archive left by an abrupt stop may make tar report an error;
+            // the complete entries are extracted all the same
+            let _ = std::process::Command::new("tar")
+                .arg("-xf")
+                .arg(archive)
+                .arg("-C")
+                .arg(dir.path())
+                .status()
+                .unwrap();
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "age"))
+                .collect();
+            files.sort();
+            let mut out = vec![];
+            for file in files {
+                let (plain, error) = decrypt(&std::fs::read(file).unwrap(), key);
+                out.extend(plain);
+                if error.is_some() {
+                    break;
+                }
+            }
+            out
+        }
+
+        #[test]
+        fn the_documented_procedure_joins_the_sample() {
+            let key = sample_key();
+            let plain = std::fs::read(path("data.ndjson")).unwrap();
+            assert_eq!(procedure(&path("data.ndjson.tar"), &key), plain);
+            let read = procedure(&path("data.ndjson.truncated.tar"), &key);
+            assert_eq!(read, plain[..segments_len(&plain, 3)]);
+
+            // A last entry cut short by the stop: what it gives is a prefix
+            // of its own segment, after the complete ones
+            let cut = std::fs::read(path("data.ndjson.truncated.tar")).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            for keep in [cut.len() - 1000, cut.len() - 40_000] {
+                let shorter = dir.path().join("shorter.tar");
+                std::fs::write(&shorter, &cut[..keep]).unwrap();
+                let read = procedure(&shorter, &key);
+                assert!(plain.starts_with(&read), "{keep}: not a prefix");
+                assert!(
+                    read.len() >= segments_len(&plain, 2),
+                    "{keep}: {} bytes",
+                    read.len()
+                );
+            }
         }
     }
 }

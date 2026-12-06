@@ -58,7 +58,7 @@
 
 <ul class="list-unstyled">
     {#each files as file (file.url)}
-        <li><a href={file.url} download>Download {file.label} (.age)</a></li>
+        <li><a href={file.url} download>Download {file.label} (.tar)</a></li>
     {/each}
 </ul>
 

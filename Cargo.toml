@@ -71,11 +71,11 @@ aes-gcm = { version = "0.11", default-features = false, features = [
     "aes",
     "alloc",
 ] }
-# Session recording encryption. Pinned exactly: the library is pre-1.0 and its
-# post-quantum recipients follow an IETF draft. Without default features the
-# classic X25519 and SSH recipients are not compiled in (see
-# security/recording_crypto_names.py for the APIs gateway code may not name).
-age = { version = "=0.13.0", default-features = false }
+# Session recording encryption to X25519 recipients. Pinned exactly: the
+# library is pre-1.0. Only `legacy` is on: it is what provides the X25519
+# recipient. SSH and plugin recipients and armor stay off (see
+# security/recording_crypto_names.py for the APIs gateway code may name).
+age = { version = "=0.13.0", default-features = false, features = ["legacy"] }
 anyhow = { version = "1.0", default-features = false, features = ["std"] }
 async-trait = { version = "0.1", default-features = false }
 argon2 = { version = "0.6", default-features = false, features = [

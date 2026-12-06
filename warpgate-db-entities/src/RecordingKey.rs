@@ -4,19 +4,18 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// The kind of a recording key. Only post-quantum kinds exist; more can be
-/// added here. Each kind has its own strict parser
-/// (`warpgate_core::recordings::encryption`).
+/// The kind of a recording key. More kinds can be added here; each kind has
+/// its own strict parser (`warpgate_core::recordings::encryption`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, EnumIter, Enum, DeriveActiveEnum, Serialize, Deserialize,
 )]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(64))")]
 pub enum RecordingKeyKind {
-    /// An age recipient `age1pq1…`: ML-KEM-768 with X25519 (hybrid)
-    #[sea_orm(string_value = "age-pq-mlkem768-x25519")]
-    #[oai(rename = "age-pq-mlkem768-x25519")]
-    #[serde(rename = "age-pq-mlkem768-x25519")]
-    AgePqMlkem768X25519,
+    /// An age X25519 recipient `age1…`
+    #[sea_orm(string_value = "age-x25519")]
+    #[oai(rename = "age-x25519")]
+    #[serde(rename = "age-x25519")]
+    AgeX25519,
 }
 
 /// A public key that new session recordings are encrypted to. The gateway

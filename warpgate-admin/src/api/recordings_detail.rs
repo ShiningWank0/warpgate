@@ -163,11 +163,11 @@ async fn serve_recording_file(
         .access(recording, file)
         .await
         .map_err(InternalServerError)?;
-    // An encrypted file is served as it is stored, for download: only the
-    // owner's private key reads it
+    // An encrypted file is served as it is stored, for download: a tar
+    // archive of age segments that only the owner's private key reads
     let encrypted = recording.encryption.is_some();
     let content_type = if encrypted {
-        "application/octet-stream"
+        "application/x-tar"
     } else {
         file.mime_type()
     };
@@ -190,7 +190,7 @@ async fn serve_recording_file(
             .with_header(
                 poem::http::header::CONTENT_DISPOSITION,
                 format!(
-                    "attachment; filename=\"{}.{}.age\"",
+                    "attachment; filename=\"{}.{}.tar\"",
                     recording.id,
                     file.filename()
                 ),

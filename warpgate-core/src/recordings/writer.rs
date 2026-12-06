@@ -15,7 +15,8 @@ use uuid::Uuid;
 use warpgate_common::try_block;
 use warpgate_db_entities::Recording;
 
-use super::encryption::{EncryptingStream, Protection};
+use super::encryption::Protection;
+use super::segments::SegmentedArchive;
 use super::storage::RecordingSink;
 use super::{Error, LiveMap, Result};
 
@@ -53,11 +54,12 @@ pub struct RawRecordingWriter {
 }
 
 impl RawRecordingWriter {
-    /// With an encrypted `protection`, the file's header is written before
-    /// this returns, so a key the library refuses or a sink that cannot be
-    /// written fails the recording's start
+    /// With an encrypted `protection`, the archive's first entry is written
+    /// before this returns, so a key the library refuses or a sink that
+    /// cannot be written fails the recording's start
     pub(crate) async fn new(
         mut sink: RecordingSink,
+        file_name: &'static str,
         live: Option<LiveMap>,
         shutdown: WriterShutdown,
         ticket: WriterTicket,
@@ -67,10 +69,10 @@ impl RawRecordingWriter {
         let mut output = match protection.keys() {
             None => Output::Plain,
             Some(keys) => {
-                let mut stream = EncryptingStream::start(keys)?;
-                sink.write_all(&Bytes::from(stream.take())).await?;
+                let (archive, first) = SegmentedArchive::start(keys.clone(), file_name)?;
+                sink.write_all(&Bytes::from(first)).await?;
                 sink.flush().await?;
-                Output::Encrypted(stream)
+                Output::Encrypted(archive)
             }
         };
         let (sender, mut receiver) = mpsc::channel::<Bytes>(RECORDING_QUEUE_CAPACITY);
@@ -101,6 +103,7 @@ impl RawRecordingWriter {
             try_block!(async {
                 let mut last_flush = Instant::now();
                 loop {
+                    output.tick(&mut sink).await?;
                     if last_flush.elapsed() > Duration::from_secs(5) {
                         last_flush = Instant::now();
                         sink.flush().await?;
@@ -122,8 +125,8 @@ impl RawRecordingWriter {
                     output.write(&mut sink, bytes).await?;
                 }
                 // Only a file written in full is closed: after a failed write
-                // an encrypted file stays without its last chunk, and reads
-                // as truncated rather than complete
+                // an encrypted file stays without its open segment and the
+                // archive's end, and reads as truncated rather than complete
                 output.finish(&mut sink).await?;
                 Ok::<(), anyhow::Error>(())
             } catch (error: anyhow::Error) {
@@ -172,25 +175,32 @@ impl Drop for RawRecordingWriter {
     }
 }
 
-/// What the writer task puts in the sink: the items as they are, or the
-/// ciphertext of them. Items are handled whole, one at a time, so a stream
-/// can be closed and a next one started at any item boundary.
+/// What the writer task puts in the sink: the items as they are, or an
+/// archive of encrypted segments of them ([`SegmentedArchive`]). Items are
+/// handled whole, one at a time, so segments end at item boundaries.
 enum Output {
     Plain,
-    Encrypted(EncryptingStream),
+    Encrypted(SegmentedArchive),
 }
 
 impl Output {
     async fn write(&mut self, sink: &mut RecordingSink, item: Bytes) -> Result<()> {
         match self {
             Self::Plain => sink.write_all(&item).await,
-            Self::Encrypted(stream) => {
-                stream.write_item(&item)?;
-                let ciphertext = stream.take();
-                if ciphertext.is_empty() {
-                    return Ok(());
-                }
-                sink.write_all(&Bytes::from(ciphertext)).await
+            Self::Encrypted(archive) => {
+                let entry = archive.write_item(&item, Instant::now())?;
+                Self::put(sink, entry).await
+            }
+        }
+    }
+
+    /// Closes a segment whose time is up
+    async fn tick(&mut self, sink: &mut RecordingSink) -> Result<()> {
+        match self {
+            Self::Plain => Ok(()),
+            Self::Encrypted(archive) => {
+                let entry = archive.tick(Instant::now())?;
+                Self::put(sink, entry).await
             }
         }
     }
@@ -198,8 +208,18 @@ impl Output {
     async fn finish(&mut self, sink: &mut RecordingSink) -> Result<()> {
         match std::mem::replace(self, Self::Plain) {
             Self::Plain => Ok(()),
-            Self::Encrypted(stream) => sink.write_all(&Bytes::from(stream.finish()?)).await,
+            Self::Encrypted(archive) => Self::put(sink, archive.finish()?).await,
         }
+    }
+
+    /// A closed segment's entry, flushed at once so that an abrupt stop
+    /// leaves it whole
+    async fn put(sink: &mut RecordingSink, entry: Vec<u8>) -> Result<()> {
+        if entry.is_empty() {
+            return Ok(());
+        }
+        sink.write_all(&Bytes::from(entry)).await?;
+        sink.flush().await
     }
 }
 

@@ -17,6 +17,7 @@ use warpgate_db_entities::Recording::{self, RecordingKind};
 use warpgate_db_entities::{Parameters, RecordingKey};
 mod desktop;
 pub mod encryption;
+mod segments;
 mod storage;
 mod terminal;
 mod traffic;
@@ -94,6 +95,9 @@ pub enum Error {
     #[error("Recording encryption: {0}")]
     Encryption(#[from] encryption::EncryptionError),
 
+    #[error("Recording segments: {0}")]
+    Segments(&'static str),
+
     #[error("Invalid recording path")]
     InvalidPath,
 
@@ -149,6 +153,7 @@ impl RecordingWriterOpener {
 
         RawRecordingWriter::new(
             sink,
+            file.filename(),
             live,
             WriterShutdown {
                 token: self.shutdown.clone(),

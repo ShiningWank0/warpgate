@@ -456,6 +456,7 @@ async fn a_failed_local_write_does_not_end() {
     };
     let writer = RawRecordingWriter::new(
         sink,
+        "data.ndjson",
         None,
         WriterShutdown {
             token: h.recordings.shutdown.clone(),
@@ -779,12 +780,13 @@ mod encrypted {
     use warpgate_db_entities::RecordingKey;
 
     use super::*;
-    use crate::recordings::encryption::test_keys::{decrypt, identity, stored};
+    use crate::recordings::encryption::test_keys::{Identity, identity, stored};
     use crate::recordings::encryption::{EncryptionError, RecordingEncryption, fingerprint};
+    use crate::recordings::segments::read::read_archive;
 
     const WINDOW: usize = 16;
 
-    async fn set_keys(h: &Harness, keys: &[&age::pq::Identity]) {
+    async fn set_keys(h: &Harness, keys: &[&Identity]) {
         RecordingKey::Entity::delete_many()
             .exec(&h.db)
             .await
@@ -899,13 +901,14 @@ mod encrypted {
                 .await
                 .unwrap()
                 .unwrap();
-            let data = items(1, 40);
+            let data = items(1, 80);
             let index = items(2, 15);
             write_all(&recording.data, &data).await;
             write_all(&recording.index, &index).await;
             let (data, index) = (data.concat(), index.concat());
 
-            // During the session, with full chunks already written
+            // During the session, with a segment already closed at the size
+            // cap
             settle().await;
             assert_no_plaintext_on_disk(&h, &[&data, &index]);
 
@@ -945,11 +948,11 @@ mod encrypted {
                 };
                 assert_none_of(plain, &stored, "the stored file");
                 for id in [&one, &two] {
-                    let (decrypted, error) = decrypt(&stored, id);
+                    let (decrypted, error) = read_archive(&stored, id);
                     assert_eq!(error, None);
                     assert!(decrypted == *plain, "{} differs", file.filename());
                 }
-                assert!(decrypt(&stored, &identity()).1.is_some());
+                assert!(read_archive(&stored, &identity()).1.is_some());
             }
         }
     }
@@ -1001,7 +1004,7 @@ mod encrypted {
             RecordingFile::NDJsonData.filename(),
         ))
         .unwrap();
-        let (plain, error) = decrypt(&stored, &one);
+        let (plain, error) = read_archive(&stored, &one);
         assert_eq!(error, None);
         let outputs = String::from_utf8(plain)
             .unwrap()
@@ -1102,7 +1105,7 @@ mod encrypted {
         assert_eq!(stored, b"plain\n");
     }
 
-    /// A sink that cannot take the header refuses the recording at start
+    /// A sink that cannot take the first entry refuses the recording at start
     #[tokio::test]
     async fn a_sink_that_cannot_be_written_fails_the_start() {
         let h = Harness::new(Some(FakeS3::default())).await;
@@ -1131,6 +1134,7 @@ mod encrypted {
         let protection = encryption::Protection::resolve(true, &[stored(&one, "one")]).unwrap();
         let result = RawRecordingWriter::new(
             sink,
+            "data.ndjson",
             None,
             WriterShutdown {
                 token: h.recordings.shutdown.clone(),
@@ -1147,7 +1151,7 @@ mod encrypted {
     }
 
     /// What a service stop does (SIGTERM or SIGINT make `run` call
-    /// `SessionRecordings::shutdown`): every open file gets its last chunk,
+    /// `SessionRecordings::shutdown`): every open file gets its last segment,
     /// so nothing written before the stop is lost, even the part that was
     /// still held in memory
     #[tokio::test]
@@ -1168,8 +1172,9 @@ mod encrypted {
         settle().await;
         let model = h.recording().await;
         let path = |file: RecordingFile| find_file(&h.root, &model.name, file.filename());
-        // The index is shorter than a chunk: only its header is on disk yet
-        let (held, error) = decrypt(&std::fs::read(path(RecordingFile::Index)).unwrap(), &one);
+        // The index's only segment is open: only the archive's first entry,
+        // which holds no data, is on disk yet
+        let (held, error) = read_archive(&std::fs::read(path(RecordingFile::Index)).unwrap(), &one);
         assert!(held.is_empty() && error.is_some());
 
         // The session is still open while the gateway stops
@@ -1179,7 +1184,7 @@ mod encrypted {
             (RecordingFile::NDJsonData, data.concat()),
             (RecordingFile::Index, b"short index\n".to_vec()),
         ] {
-            let (decrypted, error) = decrypt(&std::fs::read(path(file)).unwrap(), &one);
+            let (decrypted, error) = read_archive(&std::fs::read(path(file)).unwrap(), &one);
             assert_eq!(error, None, "{} not finished", file.filename());
             assert!(decrypted == plain, "{} lost data", file.filename());
         }
@@ -1230,11 +1235,11 @@ mod encrypted {
                 } else {
                     (&new, &old)
                 };
-            let (plain, error) = decrypt(&stored, opens);
+            let (plain, error) = read_archive(&stored, opens);
             assert_eq!(error, None);
             assert!(plain == b"first\n" || plain == b"second\n");
             assert_eq!(plain == b"first\n", std::ptr::eq(opens, &old));
-            assert!(decrypt(&stored, other).1.is_some());
+            assert!(read_archive(&stored, other).1.is_some());
             seen += 1;
         }
         assert_eq!(seen, 2);

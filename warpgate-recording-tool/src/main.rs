@@ -1,9 +1,9 @@
 //! `warpgate-recording`: reads decrypted Warpgate terminal recordings on the
 //! reader's own machine.
 //!
-//! The gateway stores encrypted recordings as `age` files. Decrypt them with
-//! your own tool first, for example `age -d -i key.txt data.ndjson.age >
-//! data.ndjson`, then:
+//! The gateway stores an encrypted recording file as a tar archive of `age`
+//! segments. Unpack it, decrypt the segments in order with your own tool and
+//! join them into one file first (the in-app documentation shows how), then:
 //!
 //! ```text
 //! warpgate-recording text [--input] FILE...
@@ -170,6 +170,7 @@ fn run_replay<R: io::Read>(
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::float_cmp)]
 mod tests {
     use super::*;
 

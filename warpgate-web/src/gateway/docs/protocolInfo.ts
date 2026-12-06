@@ -189,7 +189,7 @@ export const topicInfo: Partial<Record<string, string>> = {
     'recording-encryption': `
 ## What is encrypted
 
-* With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is an age file encrypted to each registered key. Either private key reads it.
+* With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.
 * Warpgate holds only the public keys and cannot read a finished recording. What is encrypted is what would have been written: secret masking happens first.
 * The audit log, other logs and the session list are not encrypted. A recording's description (for a port forward, its host and port) stays readable.
 * With no key registered, or encryption off, recordings are written unencrypted as before.
@@ -197,9 +197,10 @@ export const topicInfo: Partial<Record<string, string>> = {
 ## Keys
 
 * Administrators register up to two public keys under Config → Recording encryption; the second is a spare in case a private key is lost.
-* The only key type is age's post-quantum hybrid (ML-KEM-768 + X25519), \`age1pq1…\`. Classic X25519 and SSH keys are refused.
-* Create the key pair away from Warpgate with an age tool that supports post-quantum keys, and register only the public key.
-* The fingerprint is the SHA-256 of the public key text: \`printf %s 'age1pq1…' | sha256sum\`. Each recording keeps the fingerprints it was encrypted to.
+* The key type is age X25519: public keys look like \`age1…\`. Post-quantum, SSH and other key types are refused.
+* This key type is not post-quantum. A post-quantum key type is planned.
+* Create the key pair away from Warpgate with your own age tool, and register only the public key. The current official \`age-keygen\` makes post-quantum keys by default; \`age-keygen -pq=false -o key.txt\` makes an X25519 key pair.
+* The fingerprint is the SHA-256 of the public key text: \`printf %s 'age1…' | sha256sum\`. Each recording keeps the fingerprints it was encrypted to.
 * A recording keeps the keys it started with. A key change applies to recordings started later: in an SSH session, a channel opened after the change uses the new keys.
 * Every change to the keys or to the switch is in the audit log.
 
@@ -216,18 +217,23 @@ export const topicInfo: Partial<Record<string, string>> = {
 
 ## Reading a recording
 
-* Download the files (\`*.age\`) from the recording's page and decrypt them with your key: \`age -d -i key.txt data.ndjson.age > data.ndjson\`.
+* Each file downloads from the recording's page as one tar archive, named after the recording and the file (for example \`ID.data.ndjson.tar\`). It holds the file in segments of about a minute, \`data.ndjson.00000001.age\`, \`data.ndjson.00000002.age\` and so on, each an age file. The first one is empty.
+* On your own machine, unpack it into an empty folder: \`mkdir data && tar -xf ID.data.ndjson.tar -C data\`.
+* Decrypt the segments in order with your key and join them into one file: \`for f in data/*.age; do age -d -i key.txt "$f" || break; done > data.ndjson\`.
+* If a segment does not decrypt, the loop stops there and age prints the error. Everything before that segment is complete.
 * \`warpgate-recording text data.ndjson\` prints a terminal recording as plain text, with control sequences removed. \`warpgate-recording replay data.ndjson\` replays it with the original timing. Both read decrypted files only (several in order, if given) and never handle a key.
 * Build the command from the Warpgate source: \`cargo build --release -p warpgate-recording-tool\`.
 * A traffic recording decrypts to a pcap file for Wireshark.
 
 ## If Warpgate stops abruptly
 
-* Recordings are encrypted in 64 KiB chunks. A normal end or a service stop writes the last chunk. If the process is killed, up to the last 64 KiB of each file is lost, and decryption stops with an error after the complete part.
+* Each segment is written as soon as it is closed: after about a minute, or sooner once it reaches 1 MiB on a busy file. A normal end or a service stop writes the last segment and ends the archive.
+* If the process is killed, the segment still open is lost: up to about a minute of each file. tar may report an unexpected end of the archive; the complete segments unpack and decrypt as usual.
 
 ## Before turning it on
 
-* The encryption library (Rust \`age\` 0.13) labels itself beta, and its post-quantum keys follow an IETF draft.
+* The encryption library (Rust \`age\` 0.13) labels itself beta.
+* The official age v1.4.0 warns about any use of keys that are not post-quantum, including these.
 * Check that your own tool decrypts the sample files in \`tests/recording-encryption-sample\` of the Warpgate source before turning encryption on.
 `,
 }

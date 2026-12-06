@@ -42,7 +42,7 @@
 | Rust | シークレットのマスク: 照合表（`Patterns`）を含む照合全体が、2 文字で 3 バイトまでの値 1〜2 個、5 バイトまでの全入力、2 つに分けるすべての位置で定義どおり。乱数の値・入力・分割でも同じ |
 | Kani | 録画の暗号化: 暗号化を有効にしていれば、録画が平文になることはない。鍵が 1〜2 個ですべて有効なときだけ暗号化し、鍵がない・多すぎる・無効な鍵があるときは録画（とセッション）を拒否する。無効にしていれば従来どおり平文 |
 | SQLite | 録画の暗号化: ローカルと S3 のどのファイルも、登録したどちらの鍵でも、書いた内容そのものに復号できる。セッション中も終了後も、ディスクのファイルと S3 に送ったパートに、書いた内容の 16 バイトの並びが現れない。鍵がなければ録画の行もファイルも作らない。サービスの停止（SIGTERM と同じ経路）ですべてのファイルを最後まで書く |
-| ソース検査 | 録画の暗号化: ゲートウェイのコードが名指しする age クレートの API は、耐量子の公開鍵あてに暗号化するものだけ |
+| ソース検査 | 録画の暗号化: ゲートウェイのコードが名指しする age クレートの API は、X25519 の公開鍵あてに暗号化するものだけ |
 
 ```mermaid
 flowchart LR
@@ -115,7 +115,7 @@ flowchart LR
 | 登録した値のマスク（SSH の出力、録画、ログで、どのバイトを送り、保留し、置き換えるか） | `warpgate-common/src/secret_mask.rs` の `Masker` と照合表 `Patterns`。`warpgate-core/src/secret_masking.rs`、`warpgate-protocol-ssh/src/output_mask.rs` から使う | Kani（`Masker`）、Rust（`Patterns` を含む全数テストとプロパティテスト）、e2e（`test_secret_masking.py`） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | 録画を平文・暗号化・拒否のどれにするか | `warpgate-common/src/recording_gate.rs` の `decide`。`warpgate-core/src/recordings/encryption.rs` の `Protection::resolve` が、登録した鍵と設定で呼ぶ | Kani（`recording_gate`）、Rust。下の「録画の暗号化」を参照 |
-| 暗号化した録画の書き込み（平文をディスクに書かない、停止時に最後まで書く） | `warpgate-core/src/recordings/writer.rs`、`encryption.rs` の `EncryptingStream` | SQLite（復号した結果、ディスクと S3 の中身、停止）。証明の範囲外 |
+| 暗号化した録画の書き込み（平文をディスクに書かない、セグメントに区切って tar にまとめる、停止時に最後まで書く） | `warpgate-core/src/recordings/writer.rs`、`segments.rs` の `SegmentedArchive`、`encryption.rs` の `EncryptingStream` | SQLite（復号した結果、ディスクと S3 の中身、停止）、Rust（セグメントの区切り、強制終了の後、手順）。証明の範囲外 |
 | 録画を始められないときにセッションを拒否する | `warpgate-core/src/recordings/mod.rs` の `refuses_session` と、各プロトコルの録画の開始 | SQLite（コアの拒否）。各プロトコルの拒否の配線はテストなし |
 | ゲートウェイのコードが使う age の API | `security/recording_crypto_names.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
@@ -371,26 +371,30 @@ python3 security/no_process_launch.py
 
 ほかはすべてテストだけで確かめます（証明の範囲外）。
 
-- 書き込み（[`writer.rs`](../warpgate-core/src/recordings/writer.rs)、[`encryption.rs`](../warpgate-core/src/recordings/encryption.rs)）: SQLite のテストで、
-  ローカルと S3（模擬）の両方について、各ファイルが登録したどちらの鍵でも書いた内容そのものに復号できること、
+- 書き込み（[`writer.rs`](../warpgate-core/src/recordings/writer.rs)、[`segments.rs`](../warpgate-core/src/recordings/segments.rs)、[`encryption.rs`](../warpgate-core/src/recordings/encryption.rs)）: SQLite のテストで、
+  ローカルと S3（模擬）の両方について、各ファイル（age のセグメントの tar）が登録したどちらの鍵でも書いた内容そのものに復号できること、
   セッション中と終了後のディスクのファイルと S3 に送ったパートに、書いた内容の 16 バイトの並びが 1 つも現れないこと、
   端末の録画で入力した文字がディスクに現れないこと、鍵がなければ録画の行もファイルも作らないこと、
   保存先に書けなければ録画を始めないこと、サービスの停止（SIGTERM と同じ経路）ですべてのファイルを最後まで書くこと、
   鍵の変更が後で始まる録画から効くこと、ライブ表示がディスクを読まずにメモリから送ることを確かめます。
   検査の仕組みそのものが平文を見つけられることも、暗号化しない録画で確かめます。
-- 途中で止まったファイル: 最後の 64 KiB のかたまりがないファイルは、復号すると完全なかたまりまでを返してエラーになり、
-  失うのは 64 KiB 以内であることを確かめます。
-- 公開した見本（`tests/recording-encryption-sample`）: 見本の鍵で復号した結果が `data.ndjson` と一致すること、
-  途中で切れた見本が先頭 128 KiB を返してエラーになること、ほかの鍵では読めないことを確かめます。
-- 公開鍵の受け付け: 正規形の `age1pq1…` だけを受け付け、従来の X25519 の鍵、SSH の鍵、形を変えたものを拒否することを確かめます。
+- セグメント: 復号したセグメントを順につなぐと書いた内容と 1 バイトも違わないこと、セグメントを閉じるのが書き込みの区切りであること、
+  最初の書き込みから 1 分たったときと 1 MiB に達したときに閉じること、tar の項目の名前が 8 桁の番号の順であることを確かめます。
+- 途中で止まったファイル: 強制終了で残る形（閉じたセグメントだけで tar の終わりがないもの、最後の項目が途中で切れたもの）でも、
+  閉じたセグメントはすべて読め、失うのは開いていたセグメントだけであることを確かめます。
+- 公開した見本（`tests/recording-encryption-sample`）: 見本の鍵で復号してつないだ結果が `data.ndjson` と一致すること、
+  途中で切れた見本が閉じたセグメントの分（先頭 162521 バイト）を返すこと、ほかの鍵では読めないことを確かめます。
+  文書の手順（`tar -xf` で展開し、名前の順に復号してつなぐ）も、システムの `tar` で展開し、`age` コマンドの代わりに
+  クレートで復号して確かめます。`age` コマンドそのものでは確かめていません。
+- 公開鍵の受け付け: 正規形の X25519 の `age1…` だけを受け付け、耐量子の鍵、タグの鍵、SSH の鍵、秘密鍵、形を変えたものを拒否することを確かめます。
 - 各プロトコルで、録画を始められないときにセッションを拒否する配線（SSH、Web SSH、RDP、VNC、Web デスクトップ、Kubernetes）にはテストがありません。
 - 暗号そのもの（age の形式と鍵の扱い）は `age` クレート 0.13.0 に任せ、このリポジトリでは検証しません。
 
-ゲートウェイが age クレートのほかの機能（パスフレーズ、従来の X25519 の鍵、タグの鍵、SSH の鍵、プラグイン、復号）を使わないことは、
+ゲートウェイが age クレートのほかの機能（パスフレーズ、X25519 の秘密鍵、SSH の鍵、プラグイン、復号）を使わないことは、
 [`recording_crypto_names.py`](recording_crypto_names.py) で確かめます。テスト以外のコードで、age クレートの名前を通して書いた
-要素が、許した 7 つ（`Encryptor`、`Encryptor::with_recipients`、`EncryptError`、`Recipient`、`pq::Recipient`、
-`pq::Recipient::from_str`、`stream::StreamWriter`）以外なら失敗します。モジュールの import、`*` の import、
-別名の import、`with_user_passphrase`、機能を有効にした依存、正確な版に固定していない依存も失敗にします。
+要素が、許した 7 つ（`Encryptor`、`Encryptor::with_recipients`、`EncryptError`、`Recipient`、`x25519::Recipient`、
+`x25519::Recipient::from_str`、`stream::StreamWriter`）以外なら失敗します。モジュールの import、`*` の import、
+別名の import、`with_user_passphrase`、`legacy`(X25519 の受け手を使えるようにする機能)以外の機能を有効にした依存、正確な版に固定していない依存も失敗にします。
 テストとの区別は `no_process_launch.py` と同じです。
 
 ```sh

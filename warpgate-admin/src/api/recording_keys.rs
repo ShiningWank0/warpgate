@@ -213,7 +213,7 @@ async fn state<C: ConnectionTrait>(db: &C) -> Result<RecordingEncryptionState, W
         .into_iter()
         .map(Into::into)
         .collect();
-    let kinds = [RecordingKeyKind::AgePqMlkem768X25519]
+    let kinds = [RecordingKeyKind::AgeX25519]
         .into_iter()
         .map(|kind| RecordingKeyKindInfo {
             kind,

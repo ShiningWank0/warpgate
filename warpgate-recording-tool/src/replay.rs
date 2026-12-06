@@ -105,6 +105,7 @@ pub fn delay(previous: f32, time: f32, speed: f64, max_wait: f64) -> Duration {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

@@ -21,24 +21,25 @@ class SourceRule(unittest.TestCase):
     def test_reports_each_other_api(self):
         violations = {
             "scrypt": "fn f() { age::scrypt::Recipient::new(p); }",
-            "x25519": "fn f() { age::x25519::Identity::generate(); }",
-            "x25519 recipient": "use age::x25519::Recipient;",
+            "x25519 identity": "fn f() { age::x25519::Identity::generate(); }",
+            "x25519 module": "use age::x25519;\nfn f() { x25519::Identity::generate(); }",
+            "x25519 glob": "use age::x25519::*;",
+            "pq": "fn f() { age::pq::Recipient::from_str(s); }",
+            "pq identity": "fn f() { age::pq::Identity::generate(); }",
             "tag": "fn f() { age::tag::Recipient::from_str(s); }",
             "tagpq": "use age::tagpq::Recipient;",
             "ssh": "fn f() { age::ssh::Recipient::from_str(s); }",
             "plugin": "use age::plugin::RecipientPluginV1;",
             "armor": "use age::armor::ArmoredWriter;",
             "decryptor": "fn f() { age::Decryptor::new(r); }",
-            "identity": "fn f() { age::pq::Identity::generate(); }",
             "identity trait": "fn f(i: &dyn age::Identity) {}",
             "simple encrypt": "fn f() { age::encrypt(r, b); }",
             "passphrase path": "fn f() { age::Encryptor::with_user_passphrase(p); }",
             "passphrase via import": "use age::Encryptor;\nfn f() { Encryptor::with_user_passphrase(p); }",
             "grouped": "use age::{pq, x25519};",
-            "nested group": "use age::{Encryptor, pq::{Recipient, Identity}};",
-            "module import": "use age::pq;\nfn f() { pq::Identity::generate(); }",
+            "nested group": "use age::{Encryptor, x25519::{Recipient, Identity}};",
+            "module import": "use age::scrypt;\nfn f() { scrypt::Recipient::new(p); }",
             "glob": "use age::*;",
-            "pq glob": "use age::pq::*;",
             "leading colons": "fn f() { ::age::x25519::Identity::generate(); }",
             "renamed item": "use age::Encryptor as E;",
             "renamed crate": "use age as a;\nfn f() { a::x25519::Identity::generate(); }",
@@ -51,13 +52,14 @@ class SourceRule(unittest.TestCase):
 
     def test_allows_the_encryption_path_and_unrelated_code(self):
         allowed = {
-            "recipient": "fn f(s: &str) { age::pq::Recipient::from_str(s); }",
-            "field": "struct K { recipient: age::pq::Recipient }",
+            "recipient": "fn f(s: &str) { age::x25519::Recipient::from_str(s); }",
+            "field": "struct K { recipient: age::x25519::Recipient }",
+            "import": "use age::x25519::Recipient;",
             "encryptor": "fn f() { age::Encryptor::with_recipients(r).unwrap().wrap_output(w); }",
             "trait object": "fn f(k: &K) -> &dyn age::Recipient { &k.recipient }",
             "stream": "struct S { writer: age::stream::StreamWriter<P> }",
             "error": "fn f() -> Result<(), age::EncryptError> { Ok(()) }",
-            "grouped": "use age::{Encryptor, pq::Recipient};",
+            "grouped": "use age::{Encryptor, x25519::Recipient};",
             "other crate": "use ecb::Decryptor;\nfn f() { cbc::Decryptor::new(k); my_age::x25519(); }",
             "a field named age": "fn f(p: &P) -> u8 { p.age }",
             "comment": "// age::x25519::Identity::generate()\nfn f() {}",
@@ -69,17 +71,17 @@ class SourceRule(unittest.TestCase):
 
     def test_skips_test_only_code(self):
         source = """
-            fn real(s: &str) { age::pq::Recipient::from_str(s); }
+            fn real(s: &str) { age::x25519::Recipient::from_str(s); }
             #[cfg(test)]
             pub(crate) mod test_keys {
-                pub fn identity() -> age::pq::Identity { age::pq::Identity::generate() }
+                pub fn identity() -> age::x25519::Identity { age::x25519::Identity::generate() }
                 fn d() { age::Decryptor::new(f); }
             }
         """
         self.assertEqual(reasons(source), [])
 
     def test_reports_the_line(self):
-        found, _ = rule.check_source("fn a() {}\n\nuse age::x25519;\n", "x.rs")
+        found, _ = rule.check_source("fn a() {}\n\nuse age::scrypt;\n", "x.rs")
         self.assertEqual([f.line for f in found], [3])
 
 
@@ -90,6 +92,10 @@ class ManifestRule(unittest.TestCase):
     def test_reports_features_and_loose_versions(self):
         cases = {
             "crate features": '[dependencies]\nage = { workspace = true, features = ["ssh"] }\n',
+            "another feature next to legacy": (
+                '[workspace.dependencies]\n'
+                'age = { version = "=0.13.0", default-features = false, features = ["legacy", "armor"] }\n'
+            ),
             "workspace features": (
                 '[workspace.dependencies]\n'
                 'age = { version = "=0.13.0", default-features = false, features = ["plugin"] }\n'
@@ -109,7 +115,7 @@ class ManifestRule(unittest.TestCase):
     def test_allows_the_pinned_dependency(self):
         text = (
             '[workspace.dependencies]\n'
-            'age = { version = "=0.13.0", default-features = false }\n'
+            'age = { version = "=0.13.0", default-features = false, features = ["legacy"] }\n'
             '[dependencies]\n'
             'age.workspace = true\n'
             '[dev-dependencies]\n'

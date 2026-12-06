@@ -11103,9 +11103,9 @@
       },
       "RecordingKeyKind": {
         "type": "string",
-        "description": "The kind of a recording key. Only post-quantum kinds exist; more can be\nadded here. Each kind has its own strict parser\n(`warpgate_core::recordings::encryption`).",
+        "description": "The kind of a recording key. More kinds can be added here; each kind has\nits own strict parser (`warpgate_core::recordings::encryption`).",
         "enum": [
-          "age-pq-mlkem768-x25519"
+          "age-x25519"
         ]
       },
       "RecordingKeyKindInfo": {

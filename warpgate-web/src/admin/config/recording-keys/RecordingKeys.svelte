@@ -181,7 +181,7 @@
                         autocomplete="off"
                         spellcheck={false}
                         required
-                        placeholder="Public key (age1pq1…)"
+                        placeholder="Public key (age1…)"
                         bind:value={publicKey}
                     />
                 </FormGroup>
