@@ -72,7 +72,7 @@ jobs:
   verify-secret-masking:
     name: Kani proofs of the secret masker
     runs-on: ubuntu-24.04
-    # Above the 45 min worst case of the per-run limits in security/kani/check.sh
+    # Above the 40 min worst case of the per-run limits in security/kani/check.sh
     # with KANI_SUITE=mask.
     timeout-minutes: 60
     steps:

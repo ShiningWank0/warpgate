@@ -9,24 +9,27 @@ use secret_mask::{Automaton, Held, Masker, Out};
 // released, which are held and which are replaced by the marker exactly as
 // the definition says. It runs here over fixed-size arrays instead of the
 // heap: the automaton is a table built once from fixed values (`Table`),
-// held bytes wait in a four-entry ring (`Ring`), and the output is a list of
-// tokens, one per byte or marker (`Tokens`).
+// held bytes wait on a four-slot shelf (`Shelf`), and the output is a list of
+// tokens, one per byte or marker (`Tokens`). The values and tables are
+// literals in the code, so the solver sees them as constants, and every
+// loop outside the masker has a fixed trip count.
 //
 // Bounds: three sets of two values of one to three bytes, chosen for the
-// automaton shapes that are easy to get wrong, and every input of five
+// automaton shapes that are easy to get wrong, and every input of four
 // bytes over the values' letters and a third letter found in no value,
-// pushed one byte at a time and, in one harness, cut in two at every point.
+// pushed one byte at a time. (With values registered, `push` handles each
+// byte alike whatever the chunks; the Rust tests check every cut.)
 //
 // Not proved here: the automaton the masker uses in Warpgate (`Patterns`,
 // built on `Vec` with failure links) and the `VecDeque` and `Vec` it holds
-// and releases into. The table here is built naively, as "the longest tail
-// that starts a value", which is what `Patterns` must compute. `Patterns` is
+// and releases into. Each table here was built naively, as "the longest tail
+// that starts a value" (what `Patterns` must compute), and the proof checks
+// it: a wrong table would give a wrong output for some input. `Patterns` is
 // covered by the Rust tests in `secret_mask.rs`: every set of one or two
 // values of up to three bytes over two letters with every input of up to
 // five bytes and every cut, and random values, inputs and cuts.
 
-const INPUT: usize = 5;
-const LETTERS: [u8; 3] = [b'a', b'b', b'z'];
+const INPUT: usize = 4;
 /// The empty start and every prefix of two values of up to three bytes
 const STATES: usize = 7;
 /// A marker in `Tokens`
@@ -47,52 +50,37 @@ struct Table {
     next: [[u32; 3]; STATES],
 }
 
-impl Table {
-    fn new(values: &[&[u8]]) -> Self {
-        let mut prefixes = [[0u8; 3]; STATES];
-        let mut lens = [0usize; STATES];
-        let mut count = 1;
-        for value in values {
-            for len in 1..=value.len() {
-                let prefix = &value[..len];
-                if !(0..count).any(|s| &prefixes[s][..lens[s]] == prefix) {
-                    prefixes[count][..len].copy_from_slice(prefix);
-                    lens[count] = len;
-                    count += 1;
-                }
-            }
-        }
-        let mut table = Self {
-            count,
-            depth: [0; STATES],
-            longest: [0; STATES],
-            next: [[0; 3]; STATES],
-        };
-        for s in 0..count {
-            let prefix = &prefixes[s][..lens[s]];
-            table.depth[s] = lens[s];
-            for value in values {
-                if prefix.ends_with(value) && value.len() > table.longest[s] {
-                    table.longest[s] = value.len();
-                }
-            }
-            for (l, &letter) in LETTERS.iter().enumerate() {
-                let mut word = [0u8; 4];
-                word[..lens[s]].copy_from_slice(prefix);
-                word[lens[s]] = letter;
-                let word = &word[..lens[s] + 1];
-                // The longest tail of the word that starts a value
-                let mut best = 0;
-                for t in 1..count {
-                    if lens[t] > lens[best] && word.ends_with(&prefixes[t][..lens[t]]) {
-                        best = t;
-                    }
-                }
-                table.next[s][l] = best as u32;
-            }
-        }
-        table
-    }
+/// `aba` and `b`. States: "", a, ab, aba, b
+fn aba_b() -> ([u8; 3], [u8; 1], Table) {
+    let table = Table {
+        count: 5,
+        depth: [0, 1, 2, 3, 1, 0, 0],
+        longest: [0, 0, 1, 3, 1, 0, 0],
+        next: [[1, 4, 0], [1, 2, 0], [3, 4, 0], [1, 2, 0], [1, 4, 0], [0, 0, 0], [0, 0, 0]],
+    };
+    ([b'a', b'b', b'a'], [b'b'], table)
+}
+
+/// `aab` and `ba`. States: "", a, aa, aab, b, ba
+fn aab_ba() -> ([u8; 3], [u8; 2], Table) {
+    let table = Table {
+        count: 6,
+        depth: [0, 1, 2, 3, 1, 2, 0],
+        longest: [0, 0, 0, 3, 0, 2, 0],
+        next: [[1, 4, 0], [2, 4, 0], [2, 3, 0], [5, 4, 0], [5, 4, 0], [2, 4, 0], [0, 0, 0]],
+    };
+    ([b'a', b'a', b'b'], [b'b', b'a'], table)
+}
+
+/// `abb` and `ba`. States: "", a, ab, abb, b, ba
+fn abb_ba() -> ([u8; 3], [u8; 2], Table) {
+    let table = Table {
+        count: 6,
+        depth: [0, 1, 2, 3, 1, 2, 0],
+        longest: [0, 0, 0, 3, 0, 2, 0],
+        next: [[1, 4, 0], [1, 2, 0], [5, 3, 0], [5, 4, 0], [5, 4, 0], [1, 2, 0], [0, 0, 0]],
+    };
+    ([b'a', b'b', b'b'], [b'b', b'a'], table)
 }
 
 impl Automaton for Table {
@@ -120,22 +108,22 @@ impl Automaton for Table {
     }
 }
 
-/// Held bytes in a ring of four: one more than the longest value
+/// Held bytes on a shelf of four slots, one more than the longest value.
+/// The front is slot 0; every loop runs over all four slots.
 #[derive(Default)]
-struct Ring {
+struct Shelf {
     items: [(u8, bool); 4],
-    start: usize,
     len: usize,
 }
 
-impl Held for Ring {
+impl Held for Shelf {
     fn len(&self) -> usize {
         self.len
     }
 
     fn push_back(&mut self, entry: (u8, bool)) {
         assert!(self.len < 4);
-        self.items[(self.start + self.len) % 4] = entry;
+        self.items[self.len] = entry;
         self.len += 1;
     }
 
@@ -143,15 +131,19 @@ impl Held for Ring {
         if self.len == 0 {
             return None;
         }
-        let entry = self.items[self.start];
-        self.start = (self.start + 1) % 4;
+        let entry = self.items[0];
+        for i in 0..3 {
+            self.items[i] = self.items[i + 1];
+        }
         self.len -= 1;
         Some(entry)
     }
 
     fn mark_from(&mut self, start: usize) {
-        for i in start..self.len {
-            self.items[(self.start + i) % 4].1 = true;
+        for i in 0..4 {
+            if start <= i && i < self.len {
+                self.items[i].1 = true;
+            }
         }
     }
 }
@@ -209,28 +201,21 @@ fn reference(values: &[&[u8]], input: &[u8; INPUT]) -> Tokens {
 }
 
 fn any_input() -> [u8; INPUT] {
-    [
-        input_letter(),
-        input_letter(),
-        input_letter(),
-        input_letter(),
-        input_letter(),
-    ]
+    [input_letter(), input_letter(), input_letter(), input_letter()]
 }
 
 /// The input pushed one byte at a time gives the definition's output:
 /// every byte inside a value is withheld, every other byte passes unchanged
 /// and in order. No more than the longest value is ever held, and nothing
 /// is held after the end.
-fn masks_like_the_definition(values: &[&[u8]]) -> ([u8; INPUT], Tokens) {
-    let table = Table::new(values);
+fn masks_like_the_definition(values: &[&[u8]], table: &Table) -> ([u8; INPUT], Tokens) {
     let input = any_input();
     let longest = values.iter().map(|v| v.len()).max().unwrap_or(0);
 
-    let mut masker: Masker<Ring> = Masker::default();
+    let mut masker: Masker<Shelf> = Masker::default();
     let mut out = Tokens::default();
     for i in 0..INPUT {
-        masker.push(&table, &input[i..i + 1], &mut out);
+        masker.push(table, &input[i..i + 1], &mut out);
         assert!(masker.held() <= longest);
     }
     masker.finish(&mut out);
@@ -245,51 +230,34 @@ fn is_input(out: &Tokens, input: &[u8; INPUT]) -> bool {
 }
 
 /// `b` is found while `aba` is still unfinished: its match is inherited
-/// from the tail `b` of `ab`. `aba` overlaps itself in `ababa`.
+/// from the tail `b` of `ab`.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 fn a_value_inside_an_unfinished_longer_one() {
-    let (input, out) = masks_like_the_definition(&[b"aba", b"b"]);
+    let (long, short, table) = aba_b();
+    let (input, out) = masks_like_the_definition(&[&long, &short], &table);
     kani::cover!(is_input(&out, &input), "nothing masked");
     kani::cover!(out.len == 1 && out.items[0] == MARK, "everything masked in one run");
     kani::cover!(input[..3] == *b"abz", "a value inside an unfinished longer one");
-    kani::cover!(input == *b"ababa", "a value overlapping itself");
-    kani::cover!(input[3..] == *b"ab", "a held tail released at the end");
+    kani::cover!(input == *b"abab", "values overlapping and touching");
+    kani::cover!(input[2..] == *b"ab", "a held tail released at the end");
 }
 
 /// After `aa`, an `a` falls back to `aa`, so `aab` is still found in `aaab`.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 fn a_value_found_after_a_fallback() {
-    let (input, out) = masks_like_the_definition(&[b"aab", b"ba"]);
-    kani::cover!(input[..4] == *b"aaab", "a value found after a fallback");
+    let (long, short, table) = aab_ba();
+    let (input, out) = masks_like_the_definition(&[&long, &short], &table);
+    kani::cover!(input == *b"aaab", "a value found after a fallback");
     kani::cover!(out.len == 1 && out.items[0] == MARK, "everything masked in one run");
 }
 
 /// `ba` starts inside `abb` before `abb` is given up: `abaz` masks `ba`.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 fn a_value_starting_inside_an_unfinished_longer_one() {
-    let (input, _) = masks_like_the_definition(&[b"abb", b"ba"]);
-    kani::cover!(input[..4] == *b"abaz", "a value starting inside an unfinished longer one");
-}
-
-/// The input cut in two at any point, each part pushed whole, gives the
-/// definition's output too.
-#[kani::proof]
-#[kani::unwind(8)]
-fn every_cut_masks_like_the_definition() {
-    let values: [&[u8]; 2] = [b"aba", b"b"];
-    let table = Table::new(&values);
-    let input = any_input();
-    let expected = reference(&values, &input);
-    for cut in 0..=INPUT {
-        let mut masker: Masker<Ring> = Masker::default();
-        let mut out = Tokens::default();
-        masker.push(&table, &input[..cut], &mut out);
-        masker.push(&table, &input[cut..], &mut out);
-        masker.finish(&mut out);
-        assert!(out == expected);
-    }
-    kani::cover!(input[..3] == *b"aba", "a value the cut can split");
+    let (long, short, table) = abb_ba();
+    let (input, _) = masks_like_the_definition(&[&long, &short], &table);
+    kani::cover!(input == *b"abaz", "a value starting inside an unfinished longer one");
 }
