@@ -38,6 +38,8 @@
 | Rust | セッションの中身を読む端末エミュレータ（シェルコマンドの検出、録画のスナップショット）の中で失敗が起きても、そのチャネル（録画）の検出（スナップショット）が止まり監査イベントが 1 つ出るだけで、通信・録画・SFTP の監査・他のチャネルは続く |
 | ソース検査 | ゲートウェイのコードはプロセスを起動しない（除外は下の「プロセスを起動しない」を参照） |
 | Kani | 端末エミュレータに渡すバイト列の制限: どの状態・どのバイトでも、パニックせず、制御シーケンスの数値の引数は 1024 以下、文字列シーケンスの本体は 1024 バイト以下に収まり、1 バイトの入力に対する出力は 5 バイト以内。それ以外のバイトは変えずに渡す |
+| Kani | シークレットのマスク: 照合器（`Masker`）は、登録した値の中のバイトをすべて伏せて連なりごとにマーカーを 1 つ出し、ほかのバイトはそのまま順に送る。保留は最長の値の長さまでで、終わりには残らない（照合表・保留・出力を固定長の配列に置き換え、値を固定した 3 組と 5 バイトの全入力で検証） |
+| Rust | シークレットのマスク: 照合表（`Patterns`）を含む照合全体が、2 文字で 3 バイトまでの値 1〜2 個、5 バイトまでの全入力、2 つに分けるすべての位置で定義どおり。乱数の値・入力・分割でも同じ |
 
 ```mermaid
 flowchart LR
@@ -104,6 +106,7 @@ flowchart LR
 | シェルコマンドの検出の隔離と停止、`ssh.shell_command_detection` | `warpgate-protocol-ssh/src/channel_audit.rs`（`detect`）、`command_detector.rs` | Rust（失敗の注入）。下の「セッションの中身を読む端末エミュレータ」を参照 |
 | 録画のスナップショット用エミュレータの隔離 | `warpgate-core/src/recordings/terminal.rs`（`on_screen`）、`protocols/terminal_screen.rs` | SQLite（失敗の注入） |
 | 端末エミュレータに渡すバイト列の制限 | `warpgate-common/src/terminal_input.rs`（`TerminalInputBounds`）。`command_detector.rs` と `terminal_screen.rs` の前に置く | Kani（1 バイトの処理）、Rust（通常の出力が変わらないこと、分割に依らないこと、制限を加えても画面が同じこと、長い乱数の入力で制限が守られること） |
+| 登録した値のマスク（SSH の出力、録画、ログで、どのバイトを送り、保留し、置き換えるか） | `warpgate-common/src/secret_mask.rs` の `Masker` と照合表 `Patterns`。`warpgate-core/src/secret_masking.rs`、`warpgate-protocol-ssh/src/output_mask.rs` から使う | Kani（`Masker`）、Rust（`Patterns` を含む全数テストとプロパティテスト）、e2e（`test_secret_masking.py`） |
 | ゲートウェイのコードがプロセスを起動しないこと | `security/no_process_launch.py` | ソース検査と、その規則自体のテスト |
 | MFA の認証要素の組み合わせ（TOTP には別の要素も必要、出せる要素がなければ拒否） | `warpgate-common/src/auth/mfa_policy.rs` の `missing_mfa_factors` と `mfa_decision`。`policy.rs` の `MfaEnforcementPolicy` が呼び、`warpgate-core/src/config_providers/db.rs` の `get_credential_policy` が利用者とプロトコルの対応する要素で組み立てる。拒否は `AuthState` で `Rejected` になる | Kani（`mfa_policy`）、Rust（`policy.rs` の全組み合わせのテスト、`AuthState`、DB の設定でのテスト） |
 | 利用者ごとに「無効」にした入り口（どの認証情報の組み合わせでも、チケットでも API トークンでも入れない。無効にしていない入り口は今までどおり） | `warpgate-common/src/auth/entry_point_policy.rs` の `gate`。ログインは `policy.rs` の `EntryPointPolicy`（`get_credential_policy` が MFA を含む全体の外側に置く）、チケットは `validate_ticket`、API トークンは `user_for_api_token`（HTTP）と Kubernetes の `authenticate_kubernetes_user` が、`refused_at_entry_point` を通して同じ `gate` を呼ぶ | Kani（`entry_point_policy`）、Rust（`policy.rs` で 6 種類の認証情報の全部分集合 × 全プロトコル × 4 種類のポリシー）、e2e |
@@ -133,6 +136,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `terminal_input` | フィルタの状態はすべての種類、数（引数の値と本体の長さ）は上限以内の `u16` の全値、入力は任意の 1 バイト。1 ステップだけを検証し、ループは数を 10 進で書き出す 4 回だけ。専用のジョブ（`KANI_SUITE=terminal`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 5 件で 45 分（ジョブの上限は 60 分） |
 | `registered_commands` | ロールは 3 個までの真偽値の全組み合わせ。引数の対応は宣言 3 個まで・指定 4 個までの `u8` の名前（宣言の名前は互いに異なる前提）。argv の引数番号は 0〜2（2 以上はどれも範囲外として同じに振る舞う）。argv は要素 3 個、各値 2 バイト、接頭辞 1 バイトまで。コマンド行は 2 バイトの要素 2 個（中身は任意のバイト）で、行が `'e1' 'e2'` の形にちょうどなることを確かめる。長さを任意にすると 5 分の上限を超えたため形は固定し、空の要素は別のハーネスで扱う。文字の判定は 256 通りすべて。文字列の解析と型の検査は範囲外（Rust のテストで確認）。シェルが単一引用符の中身をそのまま読むことは前提。専用のジョブ（`KANI_SUITE=commands`）で 1 本ずつ実行し、最悪の合計はハーネス 7 本 + 変異 15 件で 110 分（ジョブの上限は 115 分） |
 | `entry_point_policy` | 7 つの入り口それぞれを無効にするかどうかの全組み合わせ（128 通り）、全部の入り口、奥のポリシーの 3 種類の答え（通す・追加を求める・拒否）。奥のポリシーの答えは任意なので、認証情報・MFA・アカウントのポリシーがどうであっても成り立つ。設定の文字列から入り口への対応は範囲外で、Rust のテストで 7 つすべてを確かめる。専用のジョブ（`KANI_SUITE=entry`）で 1 本ずつ実行し、最悪の合計はハーネス 2 本 + 変異 5 件で 35 分（ジョブの上限は 50 分） |
+| `secret_mask` | `secret_mask.rs` の `Masker` の `push`・`feed`・`release`・`finish` をそのまま使う。照合表は固定した値から素朴に作った表（「値の先頭になる最長の末尾」）、保留は 4 個の固定長のリング、出力は 1 バイトかマーカーを 1 つずつ表す固定長の配列に置き換える。値は 2 文字で 3 バイトまでの 2 個を 3 組（`aba`+`b`、`aab`+`ba`、`abb`+`ba`）に固定し、入力は 3 文字の 5 バイトの全値。1 バイトずつ流すほか、1 組では 2 つに分けるすべての位置を確かめる。Warpgate で使う照合表 `Patterns`（`Vec` と失敗リンク）と `VecDeque`・`Vec` は範囲外で、Rust の全数テスト（値 1〜2 個・5 バイトまでの全入力・2 つに分けるすべての位置）とプロパティテストで確かめる。専用のジョブ（`KANI_SUITE=mask`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 5 件で 45 分（ジョブの上限は 60 分） |
 
 上の `sftp_audit` 以外の既定のジョブの 7 つのハーネスはループの展開が最大 16 回（`--default-unwind 16`）で足ります。
 伏せ字ビューのハーネスは、それぞれ自分の展開回数を指定します（指定のないループの既定は 8 回）。

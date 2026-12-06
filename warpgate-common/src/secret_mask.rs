@@ -11,7 +11,11 @@
 //! before it. [`Masker::finish`] releases the tail at the end of the stream.
 //!
 //! Only `std` is used here, so the Kani harnesses in
-//! `security/kani/secret_mask.rs` can include this file as it is.
+//! `security/kani/secret_mask.rs` can include this file as it is. The
+//! masker is generic over its automaton ([`Automaton`]), where it holds
+//! bytes ([`Held`]) and where it releases them ([`Out`]): in use these are
+//! [`Patterns`], a `VecDeque` and a `Vec`; the proofs run the same masker
+//! over fixed-size arrays.
 
 use std::collections::VecDeque;
 
@@ -53,7 +57,7 @@ impl Default for Patterns {
 
 #[allow(
     clippy::indexing_slicing,
-    reason = "node ids are only ever indexes of pushed nodes; the Kani harnesses check every index"
+    reason = "node ids are only ever indexes of pushed nodes"
 )]
 impl Patterns {
     /// Empty patterns are ignored.
@@ -115,26 +119,6 @@ impl Patterns {
         self.nodes.len() == 1
     }
 
-    fn step(&self, mut at: u32, byte: u8) -> u32 {
-        loop {
-            if let Some(next) = child(&self.nodes[at as usize], byte) {
-                return next;
-            }
-            if at == ROOT {
-                return ROOT;
-            }
-            at = self.nodes[at as usize].fail;
-        }
-    }
-
-    fn depth(&self, at: u32) -> usize {
-        self.nodes[at as usize].depth as usize
-    }
-
-    fn longest(&self, at: u32) -> usize {
-        self.nodes[at as usize].longest as usize
-    }
-
     /// The whole of `input` masked at once. Borrowed when nothing matched.
     pub fn mask<'a>(&self, input: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
         if self.is_empty() {
@@ -166,6 +150,111 @@ impl Patterns {
     }
 }
 
+/// What the masker needs of the automaton over the values: [`Patterns`] in
+/// use. State 0 is the start.
+pub trait Automaton {
+    /// No values: every byte passes
+    fn is_empty(&self) -> bool;
+    /// The state after `byte`
+    fn step(&self, state: u32, byte: u8) -> u32;
+    /// How many of the last bytes the state stands for: the longest tail of
+    /// the stream that is still the start of some value
+    fn depth(&self, state: u32) -> usize;
+    /// Length of the longest value that ends here, or 0
+    fn longest(&self, state: u32) -> usize;
+}
+
+#[allow(
+    clippy::indexing_slicing,
+    reason = "node ids are only ever indexes of pushed nodes"
+)]
+impl Automaton for Patterns {
+    fn is_empty(&self) -> bool {
+        self.nodes.len() == 1
+    }
+
+    fn step(&self, mut at: u32, byte: u8) -> u32 {
+        loop {
+            if let Some(next) = child(&self.nodes[at as usize], byte) {
+                return next;
+            }
+            if at == ROOT {
+                return ROOT;
+            }
+            at = self.nodes[at as usize].fail;
+        }
+    }
+
+    fn depth(&self, at: u32) -> usize {
+        self.nodes[at as usize].depth as usize
+    }
+
+    fn longest(&self, at: u32) -> usize {
+        self.nodes[at as usize].longest as usize
+    }
+}
+
+/// Where the masker keeps the bytes it has not released yet, each with
+/// whether it is masked
+pub trait Held: Default {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn push_back(&mut self, entry: (u8, bool));
+    fn pop_front(&mut self) -> Option<(u8, bool)>;
+    /// Masks every entry from `start` on
+    fn mark_from(&mut self, start: usize);
+}
+
+impl Held for VecDeque<(u8, bool)> {
+    fn len(&self) -> usize {
+        Self::len(self)
+    }
+
+    fn push_back(&mut self, entry: (u8, bool)) {
+        Self::push_back(self, entry);
+    }
+
+    fn pop_front(&mut self) -> Option<(u8, bool)> {
+        Self::pop_front(self)
+    }
+
+    fn mark_from(&mut self, start: usize) {
+        for entry in self.range_mut(start..) {
+            entry.1 = true;
+        }
+    }
+}
+
+/// Where the masker releases bytes
+pub trait Out {
+    /// A byte outside every value
+    fn byte(&mut self, byte: u8);
+    /// The start of a masked run
+    fn marker(&mut self);
+    /// Bytes outside every value
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.byte(byte);
+        }
+    }
+}
+
+impl Out for Vec<u8> {
+    fn byte(&mut self, byte: u8) {
+        self.push(byte);
+    }
+
+    fn marker(&mut self) {
+        self.extend_from_slice(MARKER);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
 fn child(node: &Node, byte: u8) -> Option<u32> {
     node.next
         .binary_search_by_key(&byte, |(b, _)| *b)
@@ -176,10 +265,10 @@ fn child(node: &Node, byte: u8) -> Option<u32> {
 
 /// The masking state of one stream.
 #[derive(Clone, Debug, Default)]
-pub struct Masker {
+pub struct Masker<H = VecDeque<(u8, bool)>> {
     state: u32,
     /// Bytes not yet released, and whether each is masked
-    held: VecDeque<(u8, bool)>,
+    held: H,
     /// Whether the last released byte was masked (its run's marker is out)
     in_run: bool,
 }
@@ -192,20 +281,27 @@ impl Masker {
             in_run: false,
         }
     }
+}
 
+impl<H: Held> Masker<H> {
     /// Bytes held back, waiting to see whether they start a value
     pub fn held(&self) -> usize {
         self.held.len()
     }
 
     /// Masks `input` and appends what can be released to `out`.
-    pub fn push(&mut self, patterns: &Patterns, input: &[u8], out: &mut Vec<u8>) {
+    pub fn push<A: Automaton + ?Sized, O: Out + ?Sized>(
+        &mut self,
+        patterns: &A,
+        input: &[u8],
+        out: &mut O,
+    ) {
         if patterns.is_empty() && self.held.is_empty() {
             // Nothing to match: what follows ends any masked run
             if !input.is_empty() {
                 self.in_run = false;
             }
-            out.extend_from_slice(input);
+            out.bytes(input);
             return;
         }
         for &byte in input {
@@ -213,16 +309,20 @@ impl Masker {
         }
     }
 
-    fn feed(&mut self, patterns: &Patterns, byte: u8, masked: bool, out: &mut Vec<u8>) {
+    fn feed<A: Automaton + ?Sized, O: Out + ?Sized>(
+        &mut self,
+        patterns: &A,
+        byte: u8,
+        masked: bool,
+        out: &mut O,
+    ) {
         self.state = patterns.step(self.state, byte);
         self.held.push_back((byte, masked));
         let longest = patterns.longest(self.state);
         // The matched value is a suffix of what is held: everything since
         // the state's start is held, and the value is no longer than it
         let start = self.held.len() - longest;
-        for entry in self.held.range_mut(start..) {
-            entry.1 = true;
-        }
+        self.held.mark_from(start);
         let keep = patterns.depth(self.state);
         while self.held.len() > keep {
             if let Some((byte, masked)) = self.held.pop_front() {
@@ -231,19 +331,19 @@ impl Masker {
         }
     }
 
-    fn release(&mut self, byte: u8, masked: bool, out: &mut Vec<u8>) {
+    fn release<O: Out + ?Sized>(&mut self, byte: u8, masked: bool, out: &mut O) {
         if masked {
             if !self.in_run {
-                out.extend_from_slice(MARKER);
+                out.marker();
             }
         } else {
-            out.push(byte);
+            out.byte(byte);
         }
         self.in_run = masked;
     }
 
     /// The end of the stream: releases what is held.
-    pub fn finish(&mut self, out: &mut Vec<u8>) {
+    pub fn finish<O: Out + ?Sized>(&mut self, out: &mut O) {
         while let Some((byte, masked)) = self.held.pop_front() {
             self.release(byte, masked, out);
         }
@@ -254,10 +354,10 @@ impl Masker {
     /// Continues with other patterns (the registry changed). The bytes held
     /// are matched again against the new patterns; what they were masked by
     /// stays masked. Anything released before is not looked at again.
-    pub fn rebase(&mut self, patterns: &Patterns, out: &mut Vec<u8>) {
-        let held = std::mem::take(&mut self.held);
+    pub fn rebase<A: Automaton + ?Sized, O: Out + ?Sized>(&mut self, patterns: &A, out: &mut O) {
+        let mut held = std::mem::take(&mut self.held);
         self.state = ROOT;
-        for (byte, masked) in held {
+        while let Some((byte, masked)) = held.pop_front() {
             self.feed(patterns, byte, masked, out);
         }
     }
@@ -485,6 +585,52 @@ mod tests {
             // none of the marker's bytes.)
             for value in &values {
                 assert!(!contains(&out, value), "{value:?} in {out:?}");
+            }
+        }
+    }
+
+    /// Every set of one or two values of one to three bytes over two
+    /// letters, every input of up to five bytes over those letters and a
+    /// third, and every cut in two: the output is the definition's. This
+    /// covers the automaton (`Patterns::new` and its steps), which the Kani
+    /// proofs replace with a table.
+    #[test]
+    fn every_small_case_masks_like_the_definition() {
+        fn words(alphabet: &[u8], len: usize) -> Vec<Vec<u8>> {
+            let mut all = vec![vec![]];
+            for _ in 0..len {
+                all = all
+                    .into_iter()
+                    .flat_map(|w| {
+                        alphabet.iter().map(move |&b| {
+                            let mut w = w.clone();
+                            w.push(b);
+                            w
+                        })
+                    })
+                    .collect();
+            }
+            all
+        }
+        let values: Vec<Vec<u8>> = (1..=3).flat_map(|n| words(b"ab", n)).collect();
+        let inputs: Vec<Vec<u8>> = (0..=5).flat_map(|n| words(b"abz", n)).collect();
+        let mut sets: Vec<Vec<&[u8]>> = values.iter().map(|v| vec![v.as_slice()]).collect();
+        for a in &values {
+            for b in &values {
+                sets.push(vec![a.as_slice(), b.as_slice()]);
+            }
+        }
+        for set in &sets {
+            let patterns = Patterns::new(set.iter().copied());
+            for input in &inputs {
+                let expected = reference(set, input);
+                for cut in 0..=input.len() {
+                    assert_eq!(
+                        chunked(&patterns, input, &[cut]),
+                        expected,
+                        "values {set:?} input {input:?} cut {cut}"
+                    );
+                }
             }
         }
     }
