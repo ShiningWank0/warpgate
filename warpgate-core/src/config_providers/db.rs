@@ -11,7 +11,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::{
     AgentKeyPolicy, AllCredentialsPolicy, AnySingleCredentialPolicy, AuthCredential,
-    CredentialKind, CredentialPolicy, EntryPointPolicy, MfaEnforcementPolicy,
+    CredentialKind, CredentialPolicy, DisabledEntryPoints, EntryPointPolicy, MfaEnforcementPolicy,
     PerProtocolCredentialPolicy, SsoIdentity, StoredCredential, StoredCredentialFingerprint,
     StoredCredentialKind,
 };
@@ -539,6 +539,22 @@ async fn record_sso_subject(
     }
 }
 
+/// The entry-point gate, outermost, so that nothing inside (MFA included)
+/// can let a login through an entry point the user may not use.
+fn gate_entry_points(
+    disabled: DisabledEntryPoints,
+    policy: Box<dyn CredentialPolicy + Sync + Send>,
+) -> Box<dyn CredentialPolicy + Sync + Send> {
+    if disabled.is_empty() {
+        policy
+    } else {
+        Box::new(EntryPointPolicy {
+            disabled,
+            inner: policy,
+        })
+    }
+}
+
 impl ConfigProvider for DatabaseConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError> {
         let db = &self.db;
@@ -645,15 +661,23 @@ impl ConfigProvider for DatabaseConfigProvider {
             return Ok(None);
         }
 
-        // An agent cannot answer a second factor, so none is asked of it: its
-        // registered key alone logs it in on SSH. In exchange nothing else
-        // ever does. People's policies (per-protocol requirements, enforced
-        // MFA, disabled entry points) do not apply to it.
-        if user_model.is_agent {
-            return Ok(Some(Box::new(AgentKeyPolicy)));
-        }
-
+        let user_is_agent = user_model.is_agent;
         let user = user_model.load_details(db).await?;
+        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
+            Default::default,
+            UserRequireCredentialsPolicy::disabled_entry_points,
+        );
+
+        // An agent cannot answer a second factor, so none is asked of it: its
+        // registered key alone logs it in on SSH, and nothing else ever does.
+        // People's per-protocol requirements and enforced MFA do not apply to
+        // it; disabled entry points do, as for a person.
+        if user_is_agent {
+            return Ok(Some(gate_entry_points(
+                disabled_entry_points,
+                Box::new(AgentKeyPolicy),
+            )));
+        }
 
         let mut available_credential_types = user
             .credentials
@@ -683,11 +707,6 @@ impl ConfigProvider for DatabaseConfigProvider {
                 supported_credential_types.clone()
             },
         }) as Box<dyn CredentialPolicy + Sync + Send>;
-
-        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
-            Default::default,
-            UserRequireCredentialsPolicy::disabled_entry_points,
-        );
 
         let policy = if let Some(req) = user.credential_policy.clone() {
             let mut policy = PerProtocolCredentialPolicy {
@@ -761,16 +780,7 @@ impl ConfigProvider for DatabaseConfigProvider {
             })
         };
 
-        // Outermost, so that nothing inside (MFA included) can let a login
-        // through an entry point the user may not use
-        if disabled_entry_points.is_empty() {
-            Ok(Some(policy))
-        } else {
-            Ok(Some(Box::new(EntryPointPolicy {
-                disabled: disabled_entry_points,
-                inner: policy,
-            })))
-        }
+        Ok(Some(gate_entry_points(disabled_entry_points, policy)))
     }
 
     async fn username_for_sso_credential(

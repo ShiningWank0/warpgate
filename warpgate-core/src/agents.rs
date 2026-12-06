@@ -1182,4 +1182,58 @@ mod db_tests {
             );
         }
     }
+
+    /// An agent whose SSH entry point is disabled is refused on SSH even with
+    /// its valid key, and the login path records the refusal as for a person.
+    #[tokio::test]
+    async fn security_invariant_a_disabled_entry_point_refuses_an_agent() {
+        use warpgate_common::Protocol;
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        let (key, _) = second_factor_setup(&db, "agent-bot", true).await;
+        let model = crate::fork_user_names::find_user(&db, "agent-bot")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active = model.clone().into_active_model();
+        active.credential_policy = Set(serde_json::json!({"disabled": ["ssh"]}));
+        active.update(&db).await.unwrap();
+        let provider = DatabaseConfigProvider::new(&db);
+
+        // The key itself is still the agent's
+        assert!(
+            provider
+                .validate_credential("agent-bot", &key)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let policy = provider
+            .get_credential_policy("agent-bot", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            policy.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::PublicKey])),
+            CredentialPolicyResponse::Refused
+        ));
+
+        // What `create_auth_state` calls for every login, SSH included: it
+        // reads the account's own policy, agent or not, and audits the refusal
+        let user: warpgate_common::User = crate::fork_user_names::find_user(&db, "agent-bot")
+            .await
+            .unwrap()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(crate::auth_state_store::refused_at_entry_point(
+            &user,
+            Protocol::Ssh,
+            "login",
+            None
+        ));
+    }
 }

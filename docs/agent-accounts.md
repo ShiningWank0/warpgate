@@ -22,12 +22,13 @@ These properties are enforced by the gateway, not by the client:
 
 * **SSH login is the registered key, alone.** An agent cannot answer a
   second factor, so none is asked of it: on the SSH listener its registered
-  public key alone logs it in, whatever MFA enforcement or credential policy
-  says for people. In exchange nothing else ever logs an agent in: not a
-  password, one-time code, SSO identity, in-browser approval or client
-  certificate, even if one existed for the account, and not the web
-  interface or any other listener. Where public keys are not offered, an
-  agent cannot log in at all. The account's allowed IP ranges still apply.
+  public key alone logs it in, whatever MFA enforcement or the per-protocol
+  credential requirements say for people. In exchange nothing else ever logs
+  an agent in: not a password, one-time code, SSO identity, in-browser
+  approval or client certificate, even if one existed for the account, and
+  not the web interface or any other listener. Where public keys are not
+  offered, an agent cannot log in at all. The account's allowed IP ranges and
+  disabled entry points still apply, as for a person.
   The rule is `AgentKeyPolicy` (`warpgate-common/src/auth/policy.rs`),
   chosen for every agent by `get_credential_policy`, with `user_for_login`
   refusing any other credential (`warpgate-core/src/config_providers/db.rs`).
