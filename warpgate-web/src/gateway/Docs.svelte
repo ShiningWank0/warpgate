@@ -5,8 +5,8 @@
     import { translateMarkdown } from 'fork-i18n/lookup'
     import snarkdown from 'snarkdown'
     import { tick } from 'svelte'
-    import { protocolInfo } from './docs/protocolInfo'
-    import { protocolSections } from './docs/sections'
+    import { protocolInfo, topicInfo } from './docs/protocolInfo'
+    import { protocolSections, topicSections } from './docs/sections'
 
     interface Props {
         // From the address #/docs/<section>; used only to scroll
@@ -15,16 +15,23 @@
 
     const { params }: Props = $props()
 
-    // The protocol notes' own headings sit below each section's heading
-    const sections = protocolSections.map(section => ({
-        ...section,
-        html: snarkdown(
-            translateMarkdown(protocolInfo[section.kind] ?? '', __t).replace(
-                /^## /gm,
-                '### ',
-            ),
-        ),
-    }))
+    // The notes' own headings sit below each section's heading
+    function render(markdown: string): string {
+        return snarkdown(
+            translateMarkdown(markdown, __t).replace(/^## /gm, '### '),
+        )
+    }
+
+    const sections = [
+        ...protocolSections.map(section => ({
+            ...section,
+            html: render(protocolInfo[section.kind] ?? ''),
+        })),
+        ...topicSections.map(section => ({
+            ...section,
+            html: render(topicInfo[section.slug] ?? ''),
+        })),
+    ]
 
     $effect(() => {
         const wanted = sections.find(s => s.slug === params?.section)
@@ -42,7 +49,7 @@
     <h1>Documentation</h1>
 </div>
 
-<nav class="d-flex flex-wrap gap-3 mb-4" aria-label="Protocols">
+<nav class="d-flex flex-wrap gap-3 mb-4" aria-label="Sections">
     {#each sections as section (section.slug)}
         <a href="#/docs/{section.slug}">{section.title}</a>
     {/each}

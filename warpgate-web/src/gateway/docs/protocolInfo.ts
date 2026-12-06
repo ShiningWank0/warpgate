@@ -183,3 +183,51 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Ticket
 `,
 }
+
+// Topics that are not one protocol, by section slug (docs/sections.ts)
+export const topicInfo: Partial<Record<string, string>> = {
+    'recording-encryption': `
+## What is encrypted
+
+* With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is an age file encrypted to each registered key. Either private key reads it.
+* Warpgate holds only the public keys and cannot read a finished recording. What is encrypted is what would have been written: secret masking happens first.
+* The audit log, other logs and the session list are not encrypted. A recording's description (for a port forward, its host and port) stays readable.
+* With no key registered, or encryption off, recordings are written unencrypted as before.
+
+## Keys
+
+* Administrators register up to two public keys under Config → Recording encryption; the second is a spare in case a private key is lost.
+* The only key type is age's post-quantum hybrid (ML-KEM-768 + X25519), \`age1pq1…\`. Classic X25519 and SSH keys are refused.
+* Create the key pair away from Warpgate with an age tool that supports post-quantum keys, and register only the public key.
+* The fingerprint is the SHA-256 of the public key text: \`printf %s 'age1pq1…' | sha256sum\`. Each recording keeps the fingerprints it was encrypted to.
+* A recording keeps the keys it started with. A key change applies to recordings started later: in an SSH session, a channel opened after the change uses the new keys.
+* Every change to the keys or to the switch is in the audit log.
+
+## Never recorded in the clear
+
+* With encryption on, a session whose recording cannot start encrypted (no key, a bad key, storage that cannot be written) is refused.
+* SSH and Web SSH also end a session whose recording fails to write later.
+* Known limit: RDP, VNC, web desktop and Kubernetes keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.
+
+## Live view
+
+* A running encrypted recording can be watched from the moment you open it. Nothing earlier is shown: a terminal starts blank.
+* A finished encrypted recording cannot be played in the admin UI. Download its files and decrypt them yourself.
+
+## Reading a recording
+
+* Download the files (\`*.age\`) from the recording's page and decrypt them with your key: \`age -d -i key.txt data.ndjson.age > data.ndjson\`.
+* \`warpgate-recording text data.ndjson\` prints a terminal recording as plain text, with control sequences removed. \`warpgate-recording replay data.ndjson\` replays it with the original timing. Both read decrypted files only (several in order, if given) and never handle a key.
+* Build the command from the Warpgate source: \`cargo build --release -p warpgate-recording-tool\`.
+* A traffic recording decrypts to a pcap file for Wireshark.
+
+## If Warpgate stops abruptly
+
+* Recordings are encrypted in 64 KiB chunks. A normal end or a service stop writes the last chunk. If the process is killed, up to the last 64 KiB of each file is lost, and decryption stops with an error after the complete part.
+
+## Before turning it on
+
+* The encryption library (Rust \`age\` 0.13) labels itself beta, and its post-quantum keys follow an IETF draft.
+* Check that your own tool decrypts the sample files in \`tests/recording-encryption-sample\` of the Warpgate source before turning encryption on.
+`,
+}

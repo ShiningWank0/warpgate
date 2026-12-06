@@ -1,12 +1,26 @@
 <script lang="ts">
     import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import { api, type ParameterValues } from 'admin/lib/api'
+    import {
+        api,
+        type ParameterValues,
+        type RecordingEncryptionState,
+    } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Section from 'admin/lib/Section.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
+    import { onMount } from 'svelte'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
+    let encryption: RecordingEncryptionState | undefined = $state()
+
+    onMount(async () => {
+        try {
+            encryption = await api.getRecordingEncryption()
+        } catch {
+            // Shown on its own page; the status line is left out
+        }
+    })
 
     // Switching the storage kind / credential mode replaces the object with a
     // fresh variant, since the tagged enum can't hold both shapes at once.
@@ -99,6 +113,18 @@
             />
             <div>Record sessions</div>
         </label>
+        {#if encryption}
+            <p class="text-muted">
+                {#if encryption.enabled}
+                    New recordings are encrypted.
+                {:else}
+                    Recordings are not encrypted.
+                {/if}
+                <a href="/@warpgate/admin#/config/recording-encryption">
+                    Recording encryption
+                </a>
+            </p>
+        {/if}
         {#if parameters.recordingsEnable}
             <Section id="storage" title="Storage">
                 <FormGroup floating label="Storage backend">
