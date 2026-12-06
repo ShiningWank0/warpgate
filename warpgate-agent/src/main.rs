@@ -101,7 +101,11 @@ impl SeverityArg {
                   Configuration comes from WARPGATE_AGENT_* environment variables and an optional \
                   KEY=VALUE file (--config, WARPGATE_AGENT_CONFIG or ~/.config/warpgate-agent/config). \
                   The credential is read from WARPGATE_AGENT_TOKEN_FILE (mode 0600) or WARPGATE_AGENT_TOKEN, \
-                  never from the command line."
+                  never from the command line.\n\n\
+                  On failure, --json prints {\"ok\": false, \"error\": {kind, reason, message, hint, request_id, \
+                  exit_code}}; `hint` says what to do next, `reason` (when present) is a stable finer code. \
+                  Exit codes: 3 config, 4 auth, 5 not_allowed, 6 denied, 7 expired, 8 timeout, 9 network, \
+                  10 server, 11 rejected, 12 ssh. `ssh` otherwise exits with the remote command's status."
 )]
 struct Cli {
     /// Machine-readable output: one JSON object with a stable shape
@@ -144,7 +148,12 @@ enum Command {
     #[command(after_help = "Example:\n  warpgate-agent status <request-id>")]
     Status { request: String },
     /// Wait until a human approves or denies a request
-    #[command(after_help = "Example:\n  warpgate-agent wait <request-id> --timeout 30m")]
+    #[command(
+        after_help = "Example:\n  warpgate-agent wait <request-id> --timeout 30m\n\n\
+                            A denial exits 6 (denied) with the reason denied_by_admin (admin interface), \
+                            denied_in_slack or denied_in_discord: where a human denied it. Do not retry \
+                            the same request."
+    )]
     Wait {
         request: String,
         /// Give up after this long
@@ -194,7 +203,22 @@ enum Command {
     /// Request, wait, activate, and run one command on an SSH target
     #[command(after_help = "Examples:\n  \
                             warpgate-agent ssh <target> --duration 10m --reason \"<why>\" -- <command>\n  \
-                            warpgate-agent ssh <target> --request <request-id> -- <command>")]
+                            warpgate-agent ssh <target> --request <request-id> -- <command>\n\n\
+                            When the gateway refuses the command, ssh prints one line \
+                            `warpgate: refused: <reason>: <sentence>` and this exits 5 (not_allowed) \
+                            with that reason:\n  \
+                            channel_not_allowed       the target does not allow this kind of request\n  \
+                            operations_unavailable    the target cannot run named operations as set up; \
+                            tell an administrator\n  \
+                            malformed_request         the target only runs named operations: \
+                            -- <operation> key=value ...\n  \
+                            request_too_long          the request is too long\n  \
+                            operation_not_available   no such operation for you (unknown, or a change \
+                            operation not allowed)\n  \
+                            unknown_argument, duplicate_argument, missing_argument, invalid_value\n  \
+                            \x20                         fix the operation's arguments\n\
+                            The connection spends the ticket: a retry needs a new request. Exit 12 (ssh) \
+                            means ssh could not connect to or authenticate with the gateway.")]
     Ssh {
         target: String,
         /// How long the ticket should last
@@ -340,6 +364,17 @@ fn describe(request: &TicketRequest) -> String {
     text
 }
 
+/// The error reason and the words for where a human denied a request. An
+/// older gateway, or a request denied before it recorded this, says nothing
+fn denial_place(via: Option<&str>) -> (&'static str, &'static str) {
+    match via {
+        Some("admin") => ("denied_by_admin", " in the Warpgate admin interface"),
+        Some("slack") => ("denied_in_slack", " in Slack"),
+        Some("discord") => ("denied_in_discord", " in Discord"),
+        _ => ("denied", ""),
+    }
+}
+
 fn pending_hint(id: &str) -> String {
     format!(
         "a human must approve request {id} in the Warpgate admin UI; run `warpgate-agent wait {id}` to keep waiting"
@@ -357,20 +392,24 @@ fn settled(request: &TicketRequest) -> Option<Result<()>> {
         )
         .hint("file a new request")
         .request(&request.id))),
-        "denied" => Some(Err(AgentError::new(
-            ErrorKind::Denied,
-            format!(
-                "request {} was denied{}",
-                request.id,
-                request
-                    .deny_reason
-                    .as_deref()
-                    .map(|r| format!(": {r}"))
-                    .unwrap_or_default()
-            ),
-        )
-        .hint("do not retry the same request; ask the approver or file a different one")
-        .request(&request.id))),
+        "denied" => {
+            let (reason, place) = denial_place(request.denied_via.as_deref());
+            Some(Err(AgentError::new(
+                ErrorKind::Denied,
+                format!(
+                    "request {} was denied by a human{place}{}",
+                    request.id,
+                    request
+                        .deny_reason
+                        .as_deref()
+                        .map(|r| format!(": {r}"))
+                        .unwrap_or_default()
+                ),
+            )
+            .reason(reason)
+            .hint("do not retry the same request; ask the approver or file a different one")
+            .request(&request.id)))
+        }
         other => Some(Err(AgentError::new(
             ErrorKind::Server,
             format!("request {} has an unknown status {other:?}", request.id),
@@ -790,6 +829,7 @@ mod tests {
             created: "c".into(),
             resolved_at: None,
             deny_reason: Some("no".into()),
+            denied_via: None,
         }
     }
 
@@ -835,6 +875,18 @@ mod tests {
                     .any(|line| line == example || line.starts_with(&format!("{example} "))),
                 "no example for {command}:\n{help}"
             );
+        }
+    }
+
+    #[test]
+    fn the_help_explains_refusals() {
+        let help = help_of(&["ssh"]);
+        for reason in ssh::GATEWAY_REASONS {
+            assert!(help.contains(reason), "{reason} missing from:\n{help}");
+        }
+        let help = help_of(&["wait"]);
+        for reason in ["denied_by_admin", "denied_in_slack", "denied_in_discord"] {
+            assert!(help.contains(reason), "{reason} missing from:\n{help}");
         }
     }
 
@@ -1056,6 +1108,21 @@ mod tests {
         let denied = settled(&request("denied")).unwrap().unwrap_err();
         assert_eq!(denied.kind, ErrorKind::Denied);
         assert!(denied.message.contains("no"));
+        assert_eq!(denied.reason.as_deref(), Some("denied"));
+        for (via, reason, place) in [
+            ("admin", "denied_by_admin", "admin interface"),
+            ("slack", "denied_in_slack", "in Slack"),
+            ("discord", "denied_in_discord", "in Discord"),
+            ("something-else", "denied", "by a human: no"),
+        ] {
+            let mut denied_request = request("denied");
+            denied_request.denied_via = Some(via.into());
+            let denied = settled(&denied_request).unwrap().unwrap_err();
+            assert_eq!(denied.kind, ErrorKind::Denied);
+            assert_eq!(denied.exit_code, 6);
+            assert_eq!(denied.reason.as_deref(), Some(reason), "{via}");
+            assert!(denied.message.contains(place), "{}", denied.message);
+        }
         assert_eq!(
             settled(&request("activated")).unwrap().unwrap_err().kind,
             ErrorKind::Expired

@@ -132,6 +132,7 @@ mod m00105_sso_credential_subject;
 mod mfork00008_slack;
 mod mfork00009_chat_integration_settings;
 mod mfork00010_slack_outbox;
+mod mfork00011_ticket_request_denied_via;
 
 pub(crate) mod helpers;
 
@@ -261,6 +262,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00008_slack::Migration),
             Box::new(mfork00009_chat_integration_settings::Migration),
             Box::new(mfork00010_slack_outbox::Migration),
+            Box::new(mfork00011_ticket_request_denied_via::Migration),
         ]
     }
 }
@@ -502,10 +504,11 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 3] = [
+    const FORK_AFTER_V0311: [&str; 4] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
+        "mfork00011_ticket_request_denied_via",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:
