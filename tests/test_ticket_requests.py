@@ -210,8 +210,9 @@ class TestTicketRequests:
         self,
         shared_wg: WarpgateProcess,
     ):
-        """Who filed which request with what reason, how it was decided, and
-        a request refused at filing, all in the stored audit log."""
+        """Who filed which request with what reason, how it was decided (with
+        the heavy mark the list showed), and a request refused at filing, all
+        in the stored audit log."""
         url = f"https://localhost:{shared_wg.http_port}"
         with admin_client(url) as api:
             user, role = self._setup_user_and_role(api)
@@ -229,7 +230,13 @@ class TestTicketRequests:
             assert resp.status_code == 201, resp.text
             request_id = resp.json()["request"]["id"]
             with admin_client(url) as api:
-                api.approve_ticket_request(request_id)
+                api.update_role_heavy(role.id, sdk.RoleHeavy(heavy=True))
+                pending = api.get_ticket_requests(
+                    status=sdk.TicketRequestStatus.PENDING
+                )
+                (listed,) = [r for r in pending if r.id == request_id]
+                assert listed.heavy is True
+                api.approve_ticket_request(request_id, heavy=listed.heavy)
             # Held now: refused at filing
             resp = session.post(
                 f"{url}/@warpgate/api/ticket-requests",
@@ -273,6 +280,8 @@ class TestTicketRequests:
             assert decided["via"] == "admin"
             assert decided["username"] == user.username
             assert decided["role_name"] == role.name
+            # The heavy mark the list showed is what the approval records
+            assert str(decided["shown_heavy"]).lower() == "true"
             assert found["TicketRoleGranted1"]["request_id"] == request_id
 
             refused = found["TicketRequestRefused1"]

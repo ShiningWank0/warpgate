@@ -1369,6 +1369,13 @@ const ja: Record<string, string> = {
     Reject: '拒否',
     'requests access to': 'がアクセスを申請：',
     'requests the role': 'がロールを申請：',
+    '⚠️ Heavy request: marked heavy, any command, secrets not masked':
+        '⚠️ 重い申請：重いロールに指定・任意のコマンド・シークレットのマスクなし',
+    '⚠️ Heavy request: marked heavy, any command':
+        '⚠️ 重い申請：重いロールに指定・任意のコマンド',
+    '⚠️ Heavy request: marked heavy, secrets not masked':
+        '⚠️ 重い申請：重いロールに指定・シークレットのマスクなし',
+    '⚠️ Heavy request: marked heavy': '⚠️ 重い申請：重いロールに指定',
     '⚠️ Heavy request: any command, secrets not masked':
         '⚠️ 重い申請：任意のコマンド・シークレットのマスクなし',
     '⚠️ Heavy request: any command': '⚠️ 重い申請：任意のコマンド',

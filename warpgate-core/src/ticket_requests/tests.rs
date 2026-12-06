@@ -1023,10 +1023,11 @@ async fn filing_and_deciding_are_audited_in_full() {
         &db,
         filed.request.id,
         Some(approver),
+        // The heavy mark is recorded as shown; it is not compared
         RequestWeight {
             any_command: true,
             secrets_unmasked: false,
-            heavy: false,
+            heavy: true,
         },
         None,
         TicketRequestDeniedVia::Slack,
@@ -1044,6 +1045,7 @@ async fn filing_and_deciding_are_audited_in_full() {
     assert_eq!(field(event, "via"), Some("slack"));
     assert_eq!(field(event, "shown_any_command"), Some("true"));
     assert_eq!(field(event, "shown_secrets_unmasked"), Some("false"));
+    assert_eq!(field(event, "shown_heavy"), Some("true"));
     assert_eq!(field(event, "deny_reason"), None);
     // The grant's end is in the grant event with the same request id
     let granted = audited("TicketRoleGranted1", "request_id", &id);

@@ -38,7 +38,7 @@
     import Fa from 'svelte-fa'
 
     function isHeavy(ticket: TicketRequest): boolean {
-        return ticket.anyCommand || ticket.secretsUnmasked
+        return ticket.heavy || ticket.anyCommand || ticket.secretsUnmasked
     }
 
     function subject(ticket: TicketRequest): string {
@@ -185,11 +185,16 @@
     async function approveTicket() {
         if (!approvalRequest) return
         // The weight shown here goes with the approval; the server refuses
-        // a role that is heavier now
-        const { id, anyCommand, secretsUnmasked } = approvalRequest
+        // a role that is heavier now (the heavy mark is only audited)
+        const { id, anyCommand, secretsUnmasked, heavy } = approvalRequest
         try {
             await runAction(() =>
-                api.approveTicketRequest({ id, anyCommand, secretsUnmasked }),
+                api.approveTicketRequest({
+                    id,
+                    anyCommand,
+                    secretsUnmasked,
+                    heavy,
+                }),
             )
         } finally {
             approvalRequest = undefined
@@ -219,11 +224,19 @@
 
 <!-- The same wording as the chat posts (warpgate-common/src/request_weight.rs) -->
 {#snippet heavyMarker(ticket: TicketRequest)}
-    {ticket.anyCommand && ticket.secretsUnmasked
-        ? '⚠️ Heavy request: any command, secrets not masked'
-        : ticket.anyCommand
-          ? '⚠️ Heavy request: any command'
-          : '⚠️ Heavy request: secrets not masked'}
+    {ticket.heavy && ticket.anyCommand && ticket.secretsUnmasked
+        ? '⚠️ Heavy request: marked heavy, any command, secrets not masked'
+        : ticket.heavy && ticket.anyCommand
+          ? '⚠️ Heavy request: marked heavy, any command'
+          : ticket.heavy && ticket.secretsUnmasked
+            ? '⚠️ Heavy request: marked heavy, secrets not masked'
+            : ticket.heavy
+              ? '⚠️ Heavy request: marked heavy'
+              : ticket.anyCommand && ticket.secretsUnmasked
+                ? '⚠️ Heavy request: any command, secrets not masked'
+                : ticket.anyCommand
+                  ? '⚠️ Heavy request: any command'
+                  : '⚠️ Heavy request: secrets not masked'}
 {/snippet}
 
 <div class="page-summary-bar">

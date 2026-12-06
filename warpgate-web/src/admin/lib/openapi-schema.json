@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.1-101-g9d73f7e8-modified"
+    "version": "v0.31.1-fork.1-103-g482c10bb-modified"
   },
   "servers": [
     {
@@ -1073,6 +1073,18 @@
             },
             "in": "query",
             "description": "The approver was shown that the role shows secrets unmasked",
+            "required": false,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "heavy",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "in": "query",
+            "description": "The approver was shown that the role is marked heavy",
             "required": false,
             "deprecated": false,
             "explode": true
@@ -13129,6 +13141,7 @@
           "user_id",
           "any_command",
           "secrets_unmasked",
+          "heavy",
           "permanent",
           "description",
           "status",
@@ -13172,6 +13185,10 @@
           "secrets_unmasked": {
             "type": "boolean",
             "description": "The role shows secrets unmasked: a heavy request"
+          },
+          "heavy": {
+            "type": "boolean",
+            "description": "The role is marked heavy by an administrator: a heavy request"
           },
           "grant_expires_at": {
             "type": "string",
