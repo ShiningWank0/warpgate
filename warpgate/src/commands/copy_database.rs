@@ -65,6 +65,7 @@ macro_rules! with_every_table_in_order {
             DiscordCursor,
             SlackUserLink,
             SlackPost,
+            SlackReply,
             SlackOutbox,
             SlackCursor,
             ChatIntegrationSettings,
