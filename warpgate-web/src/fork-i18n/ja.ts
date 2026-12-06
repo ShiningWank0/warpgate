@@ -1370,7 +1370,8 @@ const ja: Record<string, string> = {
     'requests access to': 'がアクセスを申請：',
     'requests the role': 'がロールを申請：',
     '⚠️ Heavy request': '⚠️ 重い申請',
-    'Any command, secrets not masked': '任意のコマンド・シークレットのマスクなし',
+    'Any command, secrets not masked':
+        '任意のコマンド・シークレットのマスクなし',
     'Any command': '任意のコマンド',
     'Secrets not masked': 'シークレットのマスクなし',
     'Permanent ·': '無期限 ·',
