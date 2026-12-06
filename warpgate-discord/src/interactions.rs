@@ -235,7 +235,15 @@ async fn decide(
 
     let decided = match action {
         Action::Approve => {
-            match approve_ticket_request(&bot.db, request_id, Some(user_id), shown).await {
+            match approve_ticket_request(
+                &bot.db,
+                request_id,
+                Some(user_id),
+                shown,
+                TicketRequestDeniedVia::Discord,
+            )
+            .await
+            {
                 Ok(decided) => decided,
                 Err(WarpgateError::RequestHeavierThanShown) => {
                     // Show the marker; the next press on the message decides

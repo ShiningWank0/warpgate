@@ -927,6 +927,7 @@ async fn requests_and_buttons_through_the_proxy() {
         own,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
     )
     .await
     .unwrap()

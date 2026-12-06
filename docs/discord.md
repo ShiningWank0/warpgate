@@ -81,7 +81,7 @@ Discord のボタンで決定できるのは、次の **すべて** を満たす
 
 監査ログには次の 2 つが残ります。
 
-- `TicketApprovalDecided1`: 決定した Warpgate ユーザー
+- `TicketApprovalDecided1`: 決定した Warpgate ユーザー、決定した場所(`via` は `discord`)、承認では表示されていた重さ
 - `ChatTicketDecision1`: 押した Discord ユーザー ID と、対応する Warpgate ユーザー
 
 断った押下は、理由付きで `ChatTicketDecisionRefused1` として残ります。
