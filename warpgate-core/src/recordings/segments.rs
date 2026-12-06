@@ -28,11 +28,11 @@ use super::{Error, Result};
 
 /// A segment is closed at the first item boundary after this long from its
 /// first item
-pub(crate) const SEGMENT_TIME: Duration = Duration::from_secs(60);
+pub const SEGMENT_TIME: Duration = Duration::from_secs(60);
 
 /// A segment is closed at the first item boundary after its ciphertext
 /// reaches this size. Bounds the ciphertext held in memory per file
-pub(crate) const SEGMENT_CAP: usize = 1024 * 1024;
+pub const SEGMENT_CAP: usize = 1024 * 1024;
 
 const BLOCK: usize = 512;
 
@@ -49,7 +49,7 @@ struct OpenSegment {
     first_item: Instant,
 }
 
-pub(crate) struct SegmentedArchive {
+pub struct SegmentedArchive {
     keys: Arc<KeySet>,
     file_name: &'static str,
     entries: u32,
@@ -58,7 +58,7 @@ pub(crate) struct SegmentedArchive {
 
 impl SegmentedArchive {
     /// The archive, and its first entry (a segment with no data) to put out
-    pub(crate) fn start(keys: Arc<KeySet>, file_name: &'static str) -> Result<(Self, Vec<u8>)> {
+    pub fn start(keys: Arc<KeySet>, file_name: &'static str) -> Result<(Self, Vec<u8>)> {
         let mut archive = Self {
             keys,
             file_name,
@@ -72,18 +72,18 @@ impl SegmentedArchive {
 
     /// Adds one item. Returns what to append to the archive: nothing, or a
     /// whole entry when this item closed its segment
-    pub(crate) fn write_item(&mut self, item: &[u8], now: Instant) -> Result<Vec<u8>> {
-        let segment = match &mut self.open {
-            Some(segment) => segment,
-            None => {
-                let mut stream = EncryptingStream::start(&self.keys)?;
-                let ciphertext = stream.take();
-                self.open.insert(OpenSegment {
-                    stream,
-                    ciphertext,
-                    first_item: now,
-                })
-            }
+    pub fn write_item(&mut self, item: &[u8], now: Instant) -> Result<Vec<u8>> {
+        if self.open.is_none() {
+            let mut stream = EncryptingStream::start(&self.keys)?;
+            let ciphertext = stream.take();
+            self.open = Some(OpenSegment {
+                stream,
+                ciphertext,
+                first_item: now,
+            });
+        }
+        let Some(segment) = &mut self.open else {
+            return Err(Error::Segments("no open segment"));
         };
         segment.stream.write_item(item)?;
         segment.ciphertext.extend(segment.stream.take());
@@ -94,7 +94,7 @@ impl SegmentedArchive {
     }
 
     /// Closes the open segment if its time is up. Returns what to append
-    pub(crate) fn tick(&mut self, now: Instant) -> Result<Vec<u8>> {
+    pub fn tick(&mut self, now: Instant) -> Result<Vec<u8>> {
         match &self.open {
             Some(segment) if now.saturating_duration_since(segment.first_item) >= SEGMENT_TIME => {
                 self.close()
@@ -104,7 +104,7 @@ impl SegmentedArchive {
     }
 
     /// Closes the open segment and ends the archive. Returns what to append
-    pub(crate) fn finish(mut self) -> Result<Vec<u8>> {
+    pub fn finish(mut self) -> Result<Vec<u8>> {
         let mut out = self.close()?;
         out.resize(out.len() + 2 * BLOCK, 0);
         Ok(out)
@@ -189,7 +189,7 @@ fn field(out: &mut Vec<u8>, value: &[u8], width: usize) {
 }
 
 #[cfg(test)]
-pub(crate) mod read {
+pub mod read {
     //! A reader of the archives above, for tests: the documented procedure
     //! (extract, decrypt each entry in order, join) with the crate's reader
     //! in place of the `age` tool

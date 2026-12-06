@@ -178,9 +178,12 @@ impl Drop for RawRecordingWriter {
 /// What the writer task puts in the sink: the items as they are, or an
 /// archive of encrypted segments of them ([`SegmentedArchive`]). Items are
 /// handled whole, one at a time, so segments end at item boundaries.
+/// After [`Self::finish`] it is `Closed` and writes nothing more, so nothing
+/// can follow an encrypted archive's end, plain or otherwise.
 enum Output {
     Plain,
     Encrypted(SegmentedArchive),
+    Closed,
 }
 
 impl Output {
@@ -191,6 +194,7 @@ impl Output {
                 let entry = archive.write_item(&item, Instant::now())?;
                 Self::put(sink, entry).await
             }
+            Self::Closed => Err(Error::Closed),
         }
     }
 
@@ -202,12 +206,13 @@ impl Output {
                 let entry = archive.tick(Instant::now())?;
                 Self::put(sink, entry).await
             }
+            Self::Closed => Err(Error::Closed),
         }
     }
 
     async fn finish(&mut self, sink: &mut RecordingSink) -> Result<()> {
-        match std::mem::replace(self, Self::Plain) {
-            Self::Plain => Ok(()),
+        match std::mem::replace(self, Self::Closed) {
+            Self::Plain | Self::Closed => Ok(()),
             Self::Encrypted(archive) => Self::put(sink, archive.finish()?).await,
         }
     }
@@ -336,3 +341,53 @@ mod completion {
 }
 
 pub use completion::{RecordingCompletion, WriterShutdown, WriterTicket};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::recordings::encryption::test_keys::{identity, stored};
+
+    /// Once finished, an output writes nothing more: no plaintext after an
+    /// encrypted archive's end, and nothing after a plain file's end
+    #[tokio::test]
+    async fn a_finished_output_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let protection = Protection::resolve(true, &[stored(&identity(), "one")]).unwrap();
+        let (archive, first) =
+            SegmentedArchive::start(protection.keys().unwrap().clone(), "data.ndjson").unwrap();
+        for (name, mut output, start) in [
+            ("encrypted", Output::Encrypted(archive), first),
+            ("plain", Output::Plain, vec![]),
+        ] {
+            let path = dir.path().join(name);
+            let mut sink = RecordingSink::Disk(
+                tokio::fs::File::options()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                    .await
+                    .unwrap(),
+            );
+            sink.write_all(&Bytes::from(start)).await.unwrap();
+            output
+                .write(&mut sink, Bytes::from_static(b"before\n"))
+                .await
+                .unwrap();
+            output.finish(&mut sink).await.unwrap();
+            sink.flush().await.unwrap();
+            let finished = std::fs::read(&path).unwrap();
+
+            assert!(matches!(
+                output
+                    .write(&mut sink, Bytes::from_static(b"after\n"))
+                    .await,
+                Err(Error::Closed)
+            ));
+            assert!(matches!(output.tick(&mut sink).await, Err(Error::Closed)));
+            output.finish(&mut sink).await.unwrap();
+            sink.flush().await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), finished, "{name}");
+        }
+    }
+}
