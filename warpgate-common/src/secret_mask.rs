@@ -1,9 +1,15 @@
 //! Masking of registered secret values in a byte stream.
 //!
 //! Every byte of the input that lies inside an occurrence of a registered
-//! value is withheld; each maximal run of such bytes is replaced by one
-//! [`MARKER`]. Occurrences may overlap or touch: their union is masked.
-//! Bytes outside every occurrence pass unchanged and in order.
+//! value is withheld; each maximal run of such bytes is replaced once.
+//! Occurrences may overlap or touch: their union is masked. Bytes outside
+//! every occurrence pass unchanged and in order.
+//!
+//! Each value may have its own replacement text. A run is replaced by that
+//! text when every occurrence in it has the same one, and by [`MARKER`] when
+//! they differ or have none. The run's replacement is written when the run is
+//! known to have ended: at the first byte after it that is released, or at
+//! the end of the stream.
 //!
 //! The output depends only on the whole stream, never on how it was cut into
 //! chunks: [`Masker`] holds back exactly the tail that is still a prefix of
@@ -19,8 +25,11 @@
 
 use std::collections::VecDeque;
 
-/// What replaces each masked run
+/// What replaces a masked run whose values have no replacement text, or
+/// different ones
 pub const MARKER: &[u8] = b"[MASKED]";
+/// Longest replacement text, in bytes
+pub const MAX_REPLACEMENT_LEN: usize = 32;
 /// Shortest value that may be registered, in bytes
 pub const MIN_VALUE_LEN: usize = 8;
 /// Longest value that may be registered, in bytes
@@ -32,6 +41,27 @@ pub const MAX_TOTAL_LEN: usize = 64 * 1024;
 
 const ROOT: u32 = 0;
 
+/// How a byte or a run is covered, as a number: [`NOT_MASKED`], [`MARKED`],
+/// or a replacement text of the automaton ([`Automaton::replacement`])
+pub type Cover = u32;
+/// Outside every occurrence
+pub const NOT_MASKED: Cover = 0;
+/// Replaced by [`MARKER`]: a value without a replacement text, or values
+/// with different ones
+pub const MARKED: Cover = 1;
+
+/// The cover of two occurrences in one run: the same replacement text, or
+/// [`MARKED`] when they differ. [`NOT_MASKED`] adds nothing.
+pub const fn join(a: Cover, b: Cover) -> Cover {
+    if a == NOT_MASKED {
+        b
+    } else if b == NOT_MASKED || a == b {
+        a
+    } else {
+        MARKED
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Node {
     /// Children sorted by byte
@@ -41,12 +71,16 @@ struct Node {
     depth: u32,
     /// Length of the longest pattern that is a suffix of this path, or 0
     longest: u32,
+    /// The join of the covers of every pattern that is a suffix of this path
+    cover: Cover,
 }
 
 /// An Aho-Corasick automaton over the patterns to mask.
 #[derive(Clone, Debug)]
 pub struct Patterns {
     nodes: Vec<Node>,
+    /// The replacement texts; cover `n` (from 2) is `replacements[n - 2]`
+    replacements: Vec<Vec<u8>>,
 }
 
 impl Default for Patterns {
@@ -60,13 +94,32 @@ impl Default for Patterns {
     reason = "node ids are only ever indexes of pushed nodes"
 )]
 impl Patterns {
+    /// Patterns without replacement texts: every run becomes [`MARKER`].
     /// Empty patterns are ignored.
     pub fn new<'a>(patterns: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        Self::with_replacements(patterns.into_iter().map(|pattern| (pattern, None)))
+    }
+
+    /// Patterns, each with its replacement text or none ([`MARKER`]). The
+    /// texts are taken as they are: check them with [`check_replacement`].
+    /// Equal texts are the same replacement. Empty patterns are ignored.
+    pub fn with_replacements<'a>(
+        patterns: impl IntoIterator<Item = (&'a [u8], Option<&'a [u8]>)>,
+    ) -> Self {
         let mut nodes = vec![Node::default()];
-        for pattern in patterns {
+        let mut replacements: Vec<Vec<u8>> = vec![];
+        for (pattern, replacement) in patterns {
             if pattern.is_empty() {
                 continue;
             }
+            let cover = replacement.map_or(MARKED, |text| {
+                if let Some(index) = replacements.iter().position(|r| r == text) {
+                    index as Cover + 2
+                } else {
+                    replacements.push(text.to_vec());
+                    replacements.len() as Cover + 1
+                }
+            });
             let mut at = ROOT;
             for &byte in pattern {
                 at = match child(&nodes[at as usize], byte) {
@@ -87,6 +140,7 @@ impl Patterns {
             }
             let node = &mut nodes[at as usize];
             node.longest = node.depth;
+            node.cover = join(node.cover, cover);
         }
 
         // Failure links and the longest pattern ending at each node, in
@@ -106,13 +160,18 @@ impl Patterns {
                     fail = nodes[fail as usize].fail;
                 };
                 let inherited = nodes[target as usize].longest;
+                let inherited_cover = nodes[target as usize].cover;
                 let node = &mut nodes[next as usize];
                 node.fail = target;
                 node.longest = node.longest.max(inherited);
+                node.cover = join(node.cover, inherited_cover);
                 queue.push_back(next);
             }
         }
-        Self { nodes }
+        Self {
+            nodes,
+            replacements,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -127,7 +186,7 @@ impl Patterns {
         let mut masker = Masker::new();
         let mut out = Vec::with_capacity(input.len());
         masker.push(self, input, &mut out);
-        masker.finish(&mut out);
+        masker.finish(self, &mut out);
         if out == input {
             input.into()
         } else {
@@ -162,6 +221,14 @@ pub trait Automaton {
     fn depth(&self, state: u32) -> usize;
     /// Length of the longest value that ends here, or 0
     fn longest(&self, state: u32) -> usize;
+    /// The join of the covers of every value that ends here
+    /// ([`NOT_MASKED`] when none does)
+    fn cover(&self, state: u32) -> Cover;
+    /// The text a run with this cover is replaced by: [`MARKER`] for
+    /// [`MARKED`] and for a cover it does not know
+    fn replacement(&self, cover: Cover) -> &[u8];
+    /// The cover of a replacement text, or [`MARKED`] when no value has it
+    fn cover_of(&self, replacement: &[u8]) -> Cover;
 }
 
 #[allow(
@@ -192,37 +259,55 @@ impl Automaton for Patterns {
     fn longest(&self, at: u32) -> usize {
         self.nodes[at as usize].longest as usize
     }
+
+    fn cover(&self, at: u32) -> Cover {
+        self.nodes[at as usize].cover
+    }
+
+    fn replacement(&self, cover: Cover) -> &[u8] {
+        cover
+            .checked_sub(2)
+            .and_then(|index| self.replacements.get(index as usize))
+            .map_or(MARKER, Vec::as_slice)
+    }
+
+    fn cover_of(&self, replacement: &[u8]) -> Cover {
+        self.replacements
+            .iter()
+            .position(|r| r == replacement)
+            .map_or(MARKED, |index| index as Cover + 2)
+    }
 }
 
-/// Where the masker keeps the bytes it has not released yet, each with
-/// whether it is masked
+/// Where the masker keeps the bytes it has not released yet, each with its
+/// cover
 pub trait Held: Default {
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    fn push_back(&mut self, entry: (u8, bool));
-    fn pop_front(&mut self) -> Option<(u8, bool)>;
-    /// Masks every entry from `start` on
-    fn mark_from(&mut self, start: usize);
+    fn push_back(&mut self, entry: (u8, Cover));
+    fn pop_front(&mut self) -> Option<(u8, Cover)>;
+    /// Joins `cover` into every entry from `start` on
+    fn cover_from(&mut self, start: usize, cover: Cover);
 }
 
-impl Held for VecDeque<(u8, bool)> {
+impl Held for VecDeque<(u8, Cover)> {
     fn len(&self) -> usize {
         Self::len(self)
     }
 
-    fn push_back(&mut self, entry: (u8, bool)) {
+    fn push_back(&mut self, entry: (u8, Cover)) {
         Self::push_back(self, entry);
     }
 
-    fn pop_front(&mut self) -> Option<(u8, bool)> {
+    fn pop_front(&mut self) -> Option<(u8, Cover)> {
         Self::pop_front(self)
     }
 
-    fn mark_from(&mut self, start: usize) {
+    fn cover_from(&mut self, start: usize, cover: Cover) {
         for entry in self.range_mut(start..) {
-            entry.1 = true;
+            entry.1 = join(entry.1, cover);
         }
     }
 }
@@ -231,8 +316,8 @@ impl Held for VecDeque<(u8, bool)> {
 pub trait Out {
     /// A byte outside every value
     fn byte(&mut self, byte: u8);
-    /// The start of a masked run
-    fn marker(&mut self);
+    /// What replaces a masked run, written once the run has ended
+    fn replacement(&mut self, text: &[u8]);
     /// Bytes outside every value
     fn bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
@@ -246,8 +331,8 @@ impl Out for Vec<u8> {
         self.push(byte);
     }
 
-    fn marker(&mut self) {
-        self.extend_from_slice(MARKER);
+    fn replacement(&mut self, text: &[u8]) {
+        self.extend_from_slice(text);
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -265,12 +350,13 @@ fn child(node: &Node, byte: u8) -> Option<u32> {
 
 /// The masking state of one stream.
 #[derive(Clone, Debug, Default)]
-pub struct Masker<H = VecDeque<(u8, bool)>> {
+pub struct Masker<H = VecDeque<(u8, Cover)>> {
     state: u32,
-    /// Bytes not yet released, and whether each is masked
+    /// Bytes not yet released, each with its cover
     held: H,
-    /// Whether the last released byte was masked (its run's marker is out)
-    in_run: bool,
+    /// The cover of the masked run released so far, whose replacement is
+    /// not written yet, or [`NOT_MASKED`]
+    run: Cover,
 }
 
 impl Masker {
@@ -278,7 +364,7 @@ impl Masker {
         Self {
             state: ROOT,
             held: VecDeque::new(),
-            in_run: false,
+            run: NOT_MASKED,
         }
     }
 }
@@ -299,13 +385,13 @@ impl<H: Held> Masker<H> {
         if patterns.is_empty() && self.held.is_empty() {
             // Nothing to match: what follows ends any masked run
             if !input.is_empty() {
-                self.in_run = false;
+                self.end_run(patterns, out);
             }
             out.bytes(input);
             return;
         }
         for &byte in input {
-            self.feed(patterns, byte, false, out);
+            self.feed(patterns, byte, NOT_MASKED, out);
         }
     }
 
@@ -313,52 +399,83 @@ impl<H: Held> Masker<H> {
         &mut self,
         patterns: &A,
         byte: u8,
-        masked: bool,
+        cover: Cover,
         out: &mut O,
     ) {
         self.state = patterns.step(self.state, byte);
-        self.held.push_back((byte, masked));
+        self.held.push_back((byte, cover));
         let longest = patterns.longest(self.state);
         // The matched value is a suffix of what is held: everything since
-        // the state's start is held, and the value is no longer than it
+        // the state's start is held, and the value is no longer than it.
+        // Whether a byte is masked depends on `longest` alone: a matched
+        // value whose cover is missing still masks, as `MARKED`.
         let start = self.held.len() - longest;
-        self.held.mark_from(start);
+        let matched = patterns.cover(self.state).max(MARKED);
+        self.held.cover_from(start, matched);
         let keep = patterns.depth(self.state);
         while self.held.len() > keep {
-            if let Some((byte, masked)) = self.held.pop_front() {
-                self.release(byte, masked, out);
+            if let Some((byte, cover)) = self.held.pop_front() {
+                self.release(patterns, byte, cover, out);
             }
         }
     }
 
-    fn release<O: Out + ?Sized>(&mut self, byte: u8, masked: bool, out: &mut O) {
-        if masked {
-            if !self.in_run {
-                out.marker();
-            }
-        } else {
+    fn release<A: Automaton + ?Sized, O: Out + ?Sized>(
+        &mut self,
+        patterns: &A,
+        byte: u8,
+        cover: Cover,
+        out: &mut O,
+    ) {
+        if cover == NOT_MASKED {
+            self.end_run(patterns, out);
             out.byte(byte);
+        } else {
+            self.run = join(self.run, cover);
         }
-        self.in_run = masked;
     }
 
-    /// The end of the stream: releases what is held.
-    pub fn finish<O: Out + ?Sized>(&mut self, out: &mut O) {
-        while let Some((byte, masked)) = self.held.pop_front() {
-            self.release(byte, masked, out);
+    /// Writes the replacement of the run released so far, if any
+    fn end_run<A: Automaton + ?Sized, O: Out + ?Sized>(&mut self, patterns: &A, out: &mut O) {
+        if self.run != NOT_MASKED {
+            out.replacement(patterns.replacement(self.run));
         }
+        self.run = NOT_MASKED;
+    }
+
+    /// The end of the stream: releases what is held, and the replacement of
+    /// a run at the end.
+    pub fn finish<A: Automaton + ?Sized, O: Out + ?Sized>(&mut self, patterns: &A, out: &mut O) {
+        while let Some((byte, cover)) = self.held.pop_front() {
+            self.release(patterns, byte, cover, out);
+        }
+        self.end_run(patterns, out);
         self.state = ROOT;
-        self.in_run = false;
     }
 
     /// Continues with other patterns (the registry changed). The bytes held
     /// are matched again against the new patterns; what they were masked by
-    /// stays masked. Anything released before is not looked at again.
-    pub fn rebase<A: Automaton + ?Sized, O: Out + ?Sized>(&mut self, patterns: &A, out: &mut O) {
+    /// stays masked. A replacement text kept from the old patterns stays
+    /// when the new ones have it too, and becomes [`MARKER`] when they do
+    /// not. Anything released before is not looked at again.
+    pub fn rebase<A: Automaton + ?Sized, B: Automaton + ?Sized, O: Out + ?Sized>(
+        &mut self,
+        old: &A,
+        patterns: &B,
+        out: &mut O,
+    ) {
+        let carry = |cover: Cover| {
+            if cover <= MARKED {
+                cover
+            } else {
+                patterns.cover_of(old.replacement(cover))
+            }
+        };
+        self.run = carry(self.run);
         let mut held = std::mem::take(&mut self.held);
         self.state = ROOT;
-        while let Some((byte, masked)) = held.pop_front() {
-            self.feed(patterns, byte, masked, out);
+        while let Some((byte, cover)) = held.pop_front() {
+            self.feed(patterns, byte, carry(cover), out);
         }
     }
 }
@@ -411,6 +528,41 @@ impl ValueProblem {
     }
 }
 
+/// Why a replacement text cannot be used
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacementProblem {
+    TooLong,
+    /// A character other than letters, digits and `.` `_` `-` `<` `>` `[` `]`
+    Character,
+}
+
+impl ReplacementProblem {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::TooLong => "the replacement must be at most 32 characters long",
+            Self::Character => "the replacement may only hold letters, digits and . _ - < > [ ]",
+        }
+    }
+}
+
+/// Checks a replacement text: `^[A-Za-z0-9._<>\[\]-]{1,32}$`. Empty (or
+/// none) is no replacement text, which is [`MARKER`]; it is `Ok(None)`.
+pub fn check_replacement(text: Option<&str>) -> Result<Option<&str>, ReplacementProblem> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.len() > MAX_REPLACEMENT_LEN {
+        return Err(ReplacementProblem::TooLong);
+    }
+    let allowed = |b: &u8| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'<' | b'>' | b'[' | b']')
+    };
+    if !text.as_bytes().iter().all(allowed) {
+        return Err(ReplacementProblem::Character);
+    }
+    Ok(Some(text))
+}
+
 pub fn check_value(value: &[u8]) -> Result<(), ValueProblem> {
     if value.len() < MIN_VALUE_LEN {
         return Err(ValueProblem::TooShort);
@@ -428,33 +580,47 @@ pub fn check_value(value: &[u8]) -> Result<(), ValueProblem> {
 mod tests {
     use super::*;
 
-    /// Masks by definition: marks every byte inside any occurrence of any
-    /// pattern, then writes one marker per run of marked bytes
-    fn reference(patterns: &[&[u8]], input: &[u8]) -> Vec<u8> {
-        let mut covered = vec![false; input.len()];
-        for pattern in patterns.iter().filter(|p| !p.is_empty()) {
+    /// Masks by definition: finds every occurrence of every pattern, and
+    /// writes each run of bytes inside occurrences as one replacement: the
+    /// occurrences' replacement text when they all have the same one (no
+    /// text counts as one), else the marker
+    fn reference_with(patterns: &[(&[u8], Option<&[u8]>)], input: &[u8]) -> Vec<u8> {
+        // Each byte: the replacement texts of the occurrences covering it
+        let mut covered: Vec<Vec<Option<&[u8]>>> = vec![vec![]; input.len()];
+        for (pattern, replacement) in patterns.iter().filter(|(p, _)| !p.is_empty()) {
             if pattern.len() > input.len() {
                 continue;
             }
             for start in 0..=input.len() - pattern.len() {
                 if &input[start..start + pattern.len()] == *pattern {
                     for c in &mut covered[start..start + pattern.len()] {
-                        *c = true;
+                        c.push(*replacement);
                     }
                 }
             }
         }
         let mut out = vec![];
+        let mut run: Vec<Option<&[u8]>> = vec![];
         for (i, &byte) in input.iter().enumerate() {
-            if covered[i] {
-                if i == 0 || !covered[i - 1] {
-                    out.extend_from_slice(MARKER);
-                }
-            } else {
+            if covered[i].is_empty() {
+                write_run(&mut out, &mut run);
                 out.push(byte);
+            } else {
+                run.extend(covered[i].iter().copied());
             }
         }
+        write_run(&mut out, &mut run);
         out
+    }
+
+    fn write_run(out: &mut Vec<u8>, run: &mut Vec<Option<&[u8]>>) {
+        if let Some(first) = run.first() {
+            match first {
+                Some(text) if run.iter().all(|r| r == first) => out.extend_from_slice(text),
+                _ => out.extend_from_slice(MARKER),
+            }
+        }
+        run.clear();
     }
 
     /// A small deterministic generator, so the tests need no new crate and
@@ -489,7 +655,7 @@ mod tests {
             at = cut;
         }
         masker.push(patterns, &input[at..], &mut out);
-        masker.finish(&mut out);
+        masker.finish(patterns, &mut out);
         out
     }
 
@@ -527,7 +693,7 @@ mod tests {
         assert_eq!(out, b"$ passport\n");
         assert_eq!(m.held(), 0);
         m.push(&p, b"passw", &mut out);
-        m.finish(&mut out);
+        m.finish(&p, &mut out);
         assert_eq!(out, b"$ passport\npassw");
     }
 
@@ -538,9 +704,9 @@ mod tests {
         let mut m = Masker::new();
         let mut out = vec![];
         m.push(&old, b"--abcd", &mut out);
-        m.rebase(&new, &mut out);
+        m.rebase(&old, &new, &mut out);
         m.push(&new, b"XYZW--", &mut out);
-        m.finish(&mut out);
+        m.finish(&new, &mut out);
         assert_eq!(out, b"--[MASKED]--");
     }
 
@@ -563,14 +729,19 @@ mod tests {
                     rng.bytes(alphabet, len)
                 })
                 .collect();
-            let refs: Vec<&[u8]> = values.iter().map(Vec::as_slice).collect();
-            let patterns = Patterns::new(refs.iter().copied());
+            // None, or one of two texts, so that runs mix them often
+            let texts: [Option<&[u8]>; 3] = [None, Some(b"<one>"), Some(b"<two>")];
+            let refs: Vec<(&[u8], Option<&[u8]>)> = values
+                .iter()
+                .map(|v| (v.as_slice(), texts[rng.below(3)]))
+                .collect();
+            let patterns = Patterns::with_replacements(refs.iter().copied());
             let len = rng.below(40);
             let input = rng.bytes(alphabet, len);
             let mut cuts: Vec<usize> = (0..rng.below(6)).map(|_| rng.below(len + 1)).collect();
             cuts.sort_unstable();
 
-            let expected = reference(&refs, &input);
+            let expected = reference_with(&refs, &input);
             let out = chunked(&patterns, &input, &cuts);
             assert_eq!(
                 out, expected,
@@ -591,9 +762,11 @@ mod tests {
 
     /// Every set of one or two values of one to three bytes over two
     /// letters, every input of up to five bytes over those letters and a
-    /// third, and every cut in two: the output is the definition's. This
-    /// covers the automaton (`Patterns::new` and its steps), which the Kani
-    /// proofs replace with a table.
+    /// third, and every cut in two: the output is the definition's, with no
+    /// replacement texts and with each way of giving the two values none,
+    /// the same or different ones. This covers the automaton
+    /// (`Patterns::with_replacements` and its steps), which the Kani proofs
+    /// replace with a table.
     #[test]
     fn every_small_case_masks_like_the_definition() {
         fn words(alphabet: &[u8], len: usize) -> Vec<Vec<u8>> {
@@ -620,16 +793,27 @@ mod tests {
                 sets.push(vec![a.as_slice(), b.as_slice()]);
             }
         }
+        let texts: [[Option<&[u8]>; 2]; 5] = [
+            [None, None],
+            [Some(b"<p>"), Some(b"<p>")],
+            [Some(b"<p>"), Some(b"<q>")],
+            [None, Some(b"<p>")],
+            [Some(b"<p>"), None],
+        ];
         for set in &sets {
-            let patterns = Patterns::new(set.iter().copied());
-            for input in &inputs {
-                let expected = reference(set, input);
-                for cut in 0..=input.len() {
-                    assert_eq!(
-                        chunked(&patterns, input, &[cut]),
-                        expected,
-                        "values {set:?} input {input:?} cut {cut}"
-                    );
+            for pair in &texts {
+                let with: Vec<(&[u8], Option<&[u8]>)> =
+                    set.iter().zip(pair).map(|(v, t)| (*v, *t)).collect();
+                let patterns = Patterns::with_replacements(with.iter().copied());
+                for input in &inputs {
+                    let expected = reference_with(&with, input);
+                    for cut in 0..=input.len() {
+                        assert_eq!(
+                            chunked(&patterns, input, &[cut]),
+                            expected,
+                            "values {with:?} input {input:?} cut {cut}"
+                        );
+                    }
                 }
             }
         }
@@ -687,12 +871,162 @@ mod tests {
         let mut masker = Masker::new();
         let mut out = vec![];
         masker.push(&some, b"secret-value", &mut out);
-        masker.rebase(&none, &mut out);
+        masker.rebase(&some, &none, &mut out);
         masker.push(&none, b"plain", &mut out);
-        masker.rebase(&some, &mut out);
+        masker.rebase(&none, &some, &mut out);
         masker.push(&some, b"secret-value", &mut out);
-        masker.finish(&mut out);
+        masker.finish(&some, &mut out);
         assert_eq!(out, b"[MASKED]plain[MASKED]");
+    }
+
+    fn named(values: &[(&'static [u8], Option<&'static [u8]>)]) -> Patterns {
+        Patterns::with_replacements(values.iter().copied())
+    }
+
+    #[test]
+    fn a_run_of_one_replacement_text_is_written_once() {
+        let p = named(&[
+            (b"10.1.2.3", Some(b"<ip>")),
+            (b"10.9.8.7", Some(b"<ip>")),
+            (b"tok-abcdef", Some(b"<token>")),
+        ]);
+        assert_eq!(&*p.mask(b"ssh 10.1.2.3 ok"), b"ssh <ip> ok");
+        // Touching, of one value and of two values with the same text
+        assert_eq!(&*p.mask(b"x10.1.2.310.1.2.3y"), b"x<ip>y");
+        assert_eq!(&*p.mask(b"x10.1.2.310.9.8.7y"), b"x<ip>y");
+        // Apart: one text each
+        assert_eq!(&*p.mask(b"10.1.2.3 tok-abcdef"), b"<ip> <token>");
+        assert_eq!(p.mask_str("at 10.9.8.7"), "at <ip>");
+    }
+
+    #[test]
+    fn a_run_of_different_texts_is_the_marker() {
+        let p = named(&[
+            (b"abcdef12", Some(b"<a>")),
+            (b"ef12gh34", Some(b"<b>")),
+            (b"zzzz9999", None),
+        ]);
+        // Overlapping
+        assert_eq!(&*p.mask(b"-abcdef12gh34-"), b"-[MASKED]-");
+        // Touching
+        assert_eq!(&*p.mask(b"-abcdef12ef12gh34-"), b"-[MASKED]-");
+        // A text next to no text
+        assert_eq!(&*p.mask(b"-abcdef12zzzz9999-"), b"-[MASKED]-");
+        assert_eq!(&*p.mask(b"-zzzz9999zzzz9999-"), b"-[MASKED]-");
+        // Overlapping, with the same text: one
+        let same = named(&[(b"abcdef12", Some(b"<a>")), (b"ef12gh34", Some(b"<a>"))]);
+        assert_eq!(&*same.mask(b"-abcdef12gh34-"), b"-<a>-");
+        // One pattern registered twice with different texts
+        let twice = named(&[(b"abcdef12", Some(b"<a>")), (b"abcdef12", Some(b"<b>"))]);
+        assert_eq!(&*twice.mask(b"-abcdef12-"), b"-[MASKED]-");
+    }
+
+    #[test]
+    fn the_replacement_waits_for_the_end_of_the_run_across_chunks() {
+        let p = named(&[(b"abcdef12", Some(b"<a>")), (b"12345678", Some(b"<b>"))]);
+        for (input, expected) in [
+            (&b"<<abcdef12>>"[..], &b"<<<a>>>"[..]),
+            (b"<<abcdef12abcdef12>>", b"<<<a>>>"),
+            (b"<<abcdef1212345678>>", b"<<[MASKED]>>"),
+            (b"<<abcdef12", b"<<<a>"),
+        ] {
+            for cut in 0..=input.len() {
+                for second in cut..=input.len() {
+                    assert_eq!(
+                        chunked(&p, input, &[cut, second]),
+                        expected,
+                        "{input:?} {cut} {second}"
+                    );
+                }
+            }
+        }
+        // The run's text is not out while the run may still go on
+        let mut m = Masker::new();
+        let mut out = vec![];
+        m.push(&p, b"abcdef12a", &mut out);
+        assert_eq!(out, b"");
+        m.push(&p, b"bcdef12", &mut out);
+        assert_eq!(out, b"");
+        m.push(&p, b"1", &mut out);
+        assert_eq!(out, b"");
+        m.push(&p, b"x", &mut out);
+        assert_eq!(out, b"<a>1x");
+    }
+
+    #[test]
+    fn rebase_keeps_a_text_only_when_the_new_patterns_have_it() {
+        let a = named(&[(b"abcdef12", Some(b"<a>"))]);
+        let renamed = named(&[(b"abcdef12", Some(b"<b>"))]);
+        let other = named(&[(b"zzzz9999", None), (b"abcdef12", Some(b"<a>"))]);
+
+        // The run's text is changed while the run is held: the old text
+        // and the new one differ
+        let mut m = Masker::new();
+        let mut out = vec![];
+        m.push(&a, b"-abcdef12", &mut out);
+        m.rebase(&a, &renamed, &mut out);
+        m.push(&renamed, b"abcdef12-", &mut out);
+        m.finish(&renamed, &mut out);
+        assert_eq!(out, b"-[MASKED]-");
+
+        // A run released but not ended (the `a` after it may start the
+        // value again) keeps its text across an unrelated change
+        let mut m = Masker::new();
+        let mut out = vec![];
+        m.push(&a, b"-abcdef12a", &mut out);
+        assert_eq!(out, b"-");
+        m.rebase(&a, &other, &mut out);
+        m.push(&other, b"-", &mut out);
+        m.finish(&other, &mut out);
+        assert_eq!(out, b"-<a>a-");
+
+        // The text is gone from the new patterns: the marker
+        let mut m = Masker::new();
+        let mut out = vec![];
+        m.push(&a, b"-abcdef12a", &mut out);
+        m.rebase(&a, &renamed, &mut out);
+        m.push(&renamed, b"-", &mut out);
+        m.finish(&renamed, &mut out);
+        assert_eq!(out, b"-[MASKED]a-");
+
+        // No patterns left: the run still ends with its replacement
+        let none = Patterns::default();
+        let mut m = Masker::new();
+        let mut out = vec![];
+        m.push(&a, b"-abcdef12a", &mut out);
+        m.rebase(&a, &none, &mut out);
+        m.push(&none, b"-", &mut out);
+        m.finish(&none, &mut out);
+        assert_eq!(out, b"-[MASKED]a-");
+    }
+
+    #[test]
+    fn replacements_are_checked() {
+        assert_eq!(check_replacement(None), Ok(None));
+        assert_eq!(check_replacement(Some("")), Ok(None));
+        assert_eq!(
+            check_replacement(Some("<db-password>")),
+            Ok(Some("<db-password>"))
+        );
+        assert_eq!(check_replacement(Some("[A.b_c-9]")), Ok(Some("[A.b_c-9]")));
+        let longest = "x".repeat(MAX_REPLACEMENT_LEN);
+        assert_eq!(
+            check_replacement(Some(&longest)),
+            Ok(Some(longest.as_str()))
+        );
+        assert_eq!(
+            check_replacement(Some(&"x".repeat(MAX_REPLACEMENT_LEN + 1))),
+            Err(ReplacementProblem::TooLong)
+        );
+        for bad in [
+            "a b", "<ip>\x1b", "\x1b[31m", "a\nb", "a\rb", "é", "a/b", "a:b", "{x}", "\t",
+        ] {
+            assert_eq!(
+                check_replacement(Some(bad)),
+                Err(ReplacementProblem::Character),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

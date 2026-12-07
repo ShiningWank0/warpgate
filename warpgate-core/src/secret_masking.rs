@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use tracing::{error, warn};
 use uuid::Uuid;
-use warpgate_common::secret_mask::{Masker, Patterns, patterns_of};
+use warpgate_common::secret_mask::{Masker, Patterns, check_replacement, patterns_of};
 use warpgate_common::{Secret, StoredSecret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::MaskedSecret;
 
@@ -133,7 +133,8 @@ impl StreamMask {
     fn follow_registry(&mut self, out: &mut Vec<u8>) {
         if generation() != self.snapshot.generation {
             let snapshot = current();
-            self.masker.rebase(&snapshot.patterns, out);
+            self.masker
+                .rebase(&self.snapshot.patterns, &snapshot.patterns, out);
             self.snapshot = snapshot;
         }
     }
@@ -150,14 +151,15 @@ impl StreamMask {
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = vec![];
         self.follow_registry(&mut out);
-        self.masker.finish(&mut out);
+        self.masker.finish(&self.snapshot.patterns, &mut out);
         out
     }
 }
 
 /// Reads the registry again and puts it in force if it changed. A value
 /// that cannot be decrypted (a missing key) is left out, and named in the
-/// log; the rest stay in force.
+/// log; the rest stay in force. A replacement text that fails the check of
+/// the admin API is not used: its value is still masked, as `[MASKED]`.
 pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
     let registry = registry();
     let mut built_from = registry.built_from.lock().await;
@@ -177,21 +179,31 @@ pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
         .order_by_asc(MaskedSecret::Column::Id)
         .all(db)
         .await?;
-    let mut values = vec![];
+    let mut patterns: Vec<(Vec<u8>, Option<&str>)> = vec![];
     for secret in &secrets {
-        match StoredSecret::new(Secret::new(secret.value.clone())).reveal() {
-            Ok(value) => values.push(value),
-            Err(_) => error!(
+        let Ok(value) = StoredSecret::new(Secret::new(secret.value.clone())).reveal() else {
+            error!(
                 name = %secret.name,
                 "A masked secret could not be decrypted and is not masked"
-            ),
-        }
+            );
+            continue;
+        };
+        let replacement = check_replacement(secret.replacement.as_deref()).unwrap_or_else(|_| {
+            error!(
+                name = %secret.name,
+                "A masked secret's replacement text is not allowed; it is masked as [MASKED]"
+            );
+            None
+        });
+        patterns.extend(
+            patterns_of(value.expose_secret().as_bytes())
+                .into_iter()
+                .map(|pattern| (pattern, replacement)),
+        );
     }
-    let patterns: Vec<Vec<u8>> = values
-        .iter()
-        .flat_map(|value| patterns_of(value.expose_secret().as_bytes()))
-        .collect();
-    install(Patterns::new(patterns.iter().map(Vec::as_slice)));
+    install(Patterns::with_replacements(patterns.iter().map(
+        |(pattern, replacement)| (pattern.as_slice(), replacement.map(str::as_bytes)),
+    )));
     *built_from = Some(
         secrets
             .iter()
@@ -260,6 +272,15 @@ mod tests {
     }
 
     async fn register(db: &DatabaseConnection, name: &str, value: &str) -> MaskedSecret::Model {
+        register_as(db, name, value, None).await
+    }
+
+    async fn register_as(
+        db: &DatabaseConnection,
+        name: &str,
+        value: &str,
+        replacement: Option<&str>,
+    ) -> MaskedSecret::Model {
         let now = OffsetDateTime::now_utc();
         MaskedSecret::ActiveModel {
             id: Set(Uuid::new_v4()),
@@ -268,6 +289,7 @@ mod tests {
                 .unwrap()
                 .stored_value()
                 .to_string()),
+            replacement: Set(replacement.map(Into::into)),
             created: Set(now),
             updated: Set(now),
         }
@@ -402,6 +424,23 @@ mod tests {
         broken.update(&db).await.unwrap();
         reload(&db).await.unwrap();
         assert_eq!(mask_str(OTHER), "[MASKED]");
+
+        // A replacement text; one the check refuses (written to the table
+        // directly) is masked as [MASKED]; a run of both is [MASKED]
+        register_as(&db, "tagged", "tagged-value-0001", Some("<tag>")).await;
+        register_as(&db, "bad", "refused-value-0002", Some("\x1b[2J")).await;
+        register_as(&db, "long", "too-long-value-0003", Some(&"x".repeat(33))).await;
+        reload(&db).await.unwrap();
+        assert_eq!(mask_str("a tagged-value-0001 b"), "a <tag> b");
+        assert_eq!(mask_str("tagged-value-0001tagged-value-0001"), "<tag>");
+        assert_eq!(mask_str("a refused-value-0002 b"), "a [MASKED] b");
+        assert_eq!(mask_str("too-long-value-0003"), "[MASKED]");
+        assert_eq!(mask_str("tagged-value-0001refused-value-0002"), "[MASKED]");
+        let mut stream = StreamMask::default();
+        let mut out = stream.push(b"x tagged-val");
+        out.extend(stream.push(b"ue-0001"));
+        out.extend(stream.finish());
+        assert_eq!(out, b"x <tag>");
 
         // Removing every value stops masking
         MaskedSecret::Entity::delete_many().exec(&db).await.unwrap();

@@ -1,6 +1,7 @@
 //! Secret values to mask in session output, recordings and logs (see
 //! `warpgate_core::secret_masking`). Write-only: no response carries a value,
-//! and the audit log records names only.
+//! and the audit log records names only. A secret's replacement text is not
+//! secret: it is returned and audited as it is.
 
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
@@ -10,7 +11,9 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::secret_mask::{MAX_TOTAL_LEN, MAX_VALUES, check_value};
+use warpgate_common::secret_mask::{
+    MAX_TOTAL_LEN, MAX_VALUES, check_replacement, check_value, patterns_of,
+};
 use warpgate_common::{AdminPermission, Secret, StoredSecret, WarpgateError};
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
 use warpgate_core::secret_masking;
@@ -25,6 +28,8 @@ use crate::api::common::is_unique_violation;
 pub struct MaskedSecretInfo {
     pub id: Uuid,
     pub name: String,
+    /// The text that replaces the value; none for `[MASKED]`
+    pub replacement: Option<String>,
     pub created: OffsetDateTime,
     pub updated: OffsetDateTime,
 }
@@ -34,6 +39,7 @@ impl From<MaskedSecret::Model> for MaskedSecretInfo {
         Self {
             id: model.id,
             name: model.name,
+            replacement: model.replacement,
             created: model.created,
             updated: model.updated,
         }
@@ -46,6 +52,10 @@ pub struct CreateMaskedSecretRequest {
     pub name: String,
     /// Matched byte for byte, as given. Write-only
     pub value: Secret<String>,
+    /// The text that replaces the value: letters, digits and `.` `_` `-`
+    /// `<` `>` `[` `]`, up to 32. None or empty for `[MASKED]`
+    #[oai(validator(max_length = 32, pattern = r"^[A-Za-z0-9._<>\[\]-]*$"))]
+    pub replacement: Option<String>,
 }
 
 #[derive(Object)]
@@ -54,6 +64,10 @@ pub struct UpdateMaskedSecretRequest {
     pub name: String,
     /// A new value, or none to keep the current one. Write-only
     pub value: Option<Secret<String>>,
+    /// The text that replaces the value, as for a new secret. Replaced on
+    /// every update: none or empty sets `[MASKED]`
+    #[oai(validator(max_length = 32, pattern = r"^[A-Za-z0-9._<>\[\]-]*$"))]
+    pub replacement: Option<String>,
 }
 
 #[derive(ApiResponse)]
@@ -66,7 +80,8 @@ enum ListResponse {
 enum CreateResponse {
     #[oai(status = 201)]
     Created(Json<MaskedSecretInfo>),
-    /// The value is too short, too long or blank, or the limits are reached
+    /// The value is too short, too long or blank, the replacement text is not
+    /// allowed, or the limits are reached
     #[oai(status = 400)]
     BadRequest(Json<String>),
     #[oai(status = 409)]
@@ -102,6 +117,8 @@ struct Audit<'a>(&'a MaskedSecret::Model);
 #[derive(Serialize)]
 struct Compared<'a> {
     value: &'a str,
+    /// Not secret: audited as it is
+    replacement: Option<&'a str>,
 }
 
 impl Audited for Audit<'_> {
@@ -117,49 +134,114 @@ impl Audited for Audit<'_> {
         &self,
         _db: &C,
     ) -> Result<ComparableValues, WarpgateError> {
+        let replacement = self.0.replacement.as_deref();
         audit::columns(
             &Compared {
                 value: &self.0.value,
+                replacement,
             },
-            &Compared { value: "" },
+            &Compared {
+                value: "",
+                replacement,
+            },
         )
     }
 }
 
-/// Checks a value, and that the registry stays within its limits with it.
-/// `replacing` is the secret whose value it replaces, if any.
-async fn check_limits<C: ConnectionTrait>(
+const REPLACEMENT_HOLDS_VALUE: &str = "the replacement must not contain a registered value";
+const VALUE_IN_REPLACEMENT: &str = "the value appears in a replacement text";
+
+/// Checks a secret about to be saved: its new value if it has one (and that
+/// the registry stays within its limits with it), and its replacement text.
+/// No replacement text may contain a registered value (as any of the
+/// patterns it is matched as), so that the masked output never shows one.
+/// `id` is the secret being changed, if any. Values that cannot be
+/// decrypted are not masked, and are left out of the comparison.
+async fn check_secret<C: ConnectionTrait>(
     db: &C,
-    value: &str,
-    replacing: Option<Uuid>,
+    id: Option<Uuid>,
+    value: Option<&str>,
+    replacement: Option<&str>,
 ) -> Result<Result<(), String>, WarpgateError> {
-    if let Err(problem) = check_value(value.as_bytes()) {
+    if let Some(value) = value
+        && let Err(problem) = check_value(value.as_bytes())
+    {
         return Ok(Err(problem.message().into()));
     }
-    let others: Vec<MaskedSecret::Model> = MaskedSecret::Entity::find()
-        .all(db)
-        .await?
-        .into_iter()
-        .filter(|secret| Some(secret.id) != replacing)
-        .collect();
-    if others.len() + 1 > MAX_VALUES {
-        return Ok(Err(format!(
-            "at most {MAX_VALUES} secrets can be registered"
-        )));
-    }
-    let mut total = value.len();
-    for secret in &others {
-        // A value that cannot be decrypted counts as its stored length
-        total += StoredSecret::new(Secret::new(secret.value.clone()))
+    let replacement = match check_replacement(replacement) {
+        Ok(replacement) => replacement,
+        Err(problem) => return Ok(Err(problem.message().into())),
+    };
+
+    let all = MaskedSecret::Entity::find().all(db).await?;
+    let reveal = |secret: &MaskedSecret::Model| {
+        StoredSecret::new(Secret::new(secret.value.clone()))
             .reveal()
+            .ok()
+    };
+    let mut values = vec![];
+    let mut others = 0;
+    let mut total = value.map_or(0, str::len);
+    for secret in &all {
+        let revealed = reveal(secret);
+        if Some(secret.id) == id {
+            // Its current value, unless a new one replaces it
+            if value.is_none()
+                && let Some(current) = revealed
+            {
+                values.push(current.expose_secret().clone());
+            }
+            continue;
+        }
+        others += 1;
+        // A value that cannot be decrypted counts as its stored length
+        total += revealed
+            .as_ref()
             .map_or(secret.value.len(), |v| v.expose_secret().len());
+        if let Some(other) = revealed {
+            values.push(other.expose_secret().clone());
+        }
+        if let (Some(value), Some(text)) = (value, secret.replacement.as_deref())
+            && holds_value(text, value)
+        {
+            return Ok(Err(VALUE_IN_REPLACEMENT.into()));
+        }
     }
-    if total > MAX_TOTAL_LEN {
-        return Ok(Err(format!(
-            "all registered values together must be at most {MAX_TOTAL_LEN} bytes"
-        )));
+    if let Some(value) = value {
+        if others + 1 > MAX_VALUES {
+            return Ok(Err(format!(
+                "at most {MAX_VALUES} secrets can be registered"
+            )));
+        }
+        if total > MAX_TOTAL_LEN {
+            return Ok(Err(format!(
+                "all registered values together must be at most {MAX_TOTAL_LEN} bytes"
+            )));
+        }
+        values.push(value.to_owned());
+    }
+    if let Some(text) = replacement
+        && values.iter().any(|value| holds_value(text, value))
+    {
+        return Ok(Err(REPLACEMENT_HOLDS_VALUE.into()));
     }
     Ok(Ok(()))
+}
+
+/// Whether `text` contains `value` as any of the patterns it is masked as
+fn holds_value(text: &str, value: &str) -> bool {
+    let text = text.as_bytes();
+    patterns_of(value.as_bytes()).iter().any(|pattern| {
+        !pattern.is_empty()
+            && text
+                .windows(pattern.len())
+                .any(|window| window == pattern.as_slice())
+    })
+}
+
+/// A replacement text as stored: none for empty
+fn stored_replacement(replacement: Option<&String>) -> Option<String> {
+    replacement.filter(|text| !text.is_empty()).cloned()
 }
 
 async fn reload<C: ConnectionTrait>(db: &C) {
@@ -207,7 +289,9 @@ impl Api {
         let value = body.value.expose_secret();
 
         let txn = begin_write(db).await?;
-        if let Err(message) = check_limits(&txn, value, None).await? {
+        if let Err(message) =
+            check_secret(&txn, None, Some(value), body.replacement.as_deref()).await?
+        {
             return Ok(CreateResponse::BadRequest(Json(message)));
         }
         let now = OffsetDateTime::now_utc();
@@ -217,6 +301,7 @@ impl Api {
             value: Set(StoredSecret::encrypted(value.clone())?
                 .stored_value()
                 .to_string()),
+            replacement: Set(stored_replacement(body.replacement.as_ref())),
             created: Set(now),
             updated: Set(now),
         };
@@ -251,14 +336,20 @@ impl Api {
         let Some(existing) = MaskedSecret::Entity::find_by_id(id).one(&txn).await? else {
             return Ok(UpdateResponse::NotFound);
         };
+        let value = body
+            .value
+            .as_ref()
+            .map(|value| value.expose_secret().as_str());
+        if let Err(message) =
+            check_secret(&txn, Some(id), value, body.replacement.as_deref()).await?
+        {
+            return Ok(UpdateResponse::BadRequest(Json(message)));
+        }
         let mut model: MaskedSecret::ActiveModel = existing.clone().into();
         model.name = Set(body.name.clone());
-        if let Some(value) = &body.value {
-            let value = value.expose_secret();
-            if let Err(message) = check_limits(&txn, value, Some(id)).await? {
-                return Ok(UpdateResponse::BadRequest(Json(message)));
-            }
-            model.value = Set(StoredSecret::encrypted(value.clone())?
+        model.replacement = Set(stored_replacement(body.replacement.as_ref()));
+        if let Some(value) = value {
+            model.value = Set(StoredSecret::encrypted(value.to_owned())?
                 .stored_value()
                 .to_string());
         }
@@ -296,5 +387,146 @@ impl Api {
         reload(db).await;
         audit::deleted(admin.changed_by(), &Audit(&model));
         Ok(DeleteResponse::Deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poem_openapi::types::ParseFromJSON;
+    use sea_orm::{Database, DatabaseConnection};
+    use serde_json::json;
+    use warpgate_common::secret_mask::ReplacementProblem;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    async fn db() -> DatabaseConnection {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        db
+    }
+
+    async fn register(db: &DatabaseConnection, value: &str, replacement: Option<&str>) -> Uuid {
+        let now = OffsetDateTime::now_utc();
+        let id = Uuid::new_v4();
+        MaskedSecret::ActiveModel {
+            id: Set(id),
+            name: Set(format!("s-{id}")),
+            value: Set(StoredSecret::encrypted(value.into())
+                .unwrap()
+                .stored_value()
+                .to_string()),
+            replacement: Set(replacement.map(Into::into)),
+            created: Set(now),
+            updated: Set(now),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn check(
+        db: &DatabaseConnection,
+        id: Option<Uuid>,
+        value: Option<&str>,
+        replacement: Option<&str>,
+    ) -> Result<(), String> {
+        check_secret(db, id, value, replacement).await.unwrap()
+    }
+
+    #[test]
+    fn the_request_checks_the_replacement() {
+        let parse = |replacement: serde_json::Value| {
+            CreateMaskedSecretRequest::parse_from_json(Some(json!({
+                "name": "db", "value": "some-value-123", "replacement": replacement,
+            })))
+            .map(|request| request.replacement)
+            .map_err(|error| error.into_message())
+        };
+        assert_eq!(
+            parse(json!("<db-password>")).unwrap().as_deref(),
+            Some("<db-password>")
+        );
+        assert_eq!(parse(json!("")).unwrap().as_deref(), Some(""));
+        assert_eq!(parse(json!(null)).unwrap(), None);
+        assert_eq!(
+            parse(json!("x".repeat(32))).unwrap().map(|r| r.len()),
+            Some(32)
+        );
+        for bad in [
+            json!("x".repeat(33)),
+            json!("a b"),
+            json!("\u{1b}[2J"),
+            json!("a\nb"),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        // An update without one clears it
+        let Ok(update) = UpdateMaskedSecretRequest::parse_from_json(Some(json!({ "name": "db" })))
+        else {
+            panic!("an update without a replacement is refused");
+        };
+        assert_eq!(stored_replacement(update.replacement.as_ref()), None);
+        assert_eq!(stored_replacement(Some(&String::new())), None);
+        assert_eq!(stored_replacement(Some(&"<a>".into())), Some("<a>".into()));
+    }
+
+    #[tokio::test]
+    async fn replacements_are_checked_and_never_hold_a_value() {
+        let db = db().await;
+        assert_eq!(
+            check(&db, None, Some("new-value-01"), Some("<ip>")).await,
+            Ok(())
+        );
+        assert_eq!(
+            check(&db, None, Some("new-value-01"), Some("")).await,
+            Ok(())
+        );
+        assert_eq!(check(&db, None, Some("new-value-01"), None).await, Ok(()));
+        assert_eq!(
+            check(&db, None, Some("new-value-01"), Some(&"x".repeat(33))).await,
+            Err(ReplacementProblem::TooLong.message().into())
+        );
+        assert_eq!(
+            check(&db, None, Some("new-value-01"), Some("\u{1b}[2J")).await,
+            Err(ReplacementProblem::Character.message().into())
+        );
+
+        let first = register(&db, "abcd1234", Some("<first>")).await;
+        // A replacement holding a registered value, its own or another's
+        for id in [None, Some(first)] {
+            assert_eq!(
+                check(&db, id, None, Some("<abcd1234>")).await,
+                Err(REPLACEMENT_HOLDS_VALUE.into())
+            );
+        }
+        assert_eq!(
+            check(&db, None, Some("efgh5678"), Some("[efgh5678]")).await,
+            Err(REPLACEMENT_HOLDS_VALUE.into())
+        );
+        // A new value for the secret frees its replacement of the old one
+        assert_eq!(
+            check(&db, Some(first), Some("zzzz0000"), Some("<abcd1234>")).await,
+            Ok(())
+        );
+        // A value that a replacement holds
+        register(&db, "ffff0000", Some("<host.example-01>")).await;
+        assert_eq!(
+            check(&db, None, Some("example-01"), None).await,
+            Err(VALUE_IN_REPLACEMENT.into())
+        );
+        assert_eq!(
+            check(&db, Some(first), Some("example-01"), Some("<first>")).await,
+            Err(VALUE_IN_REPLACEMENT.into())
+        );
+        // A line of a multi-line value counts too
+        assert_eq!(
+            check(&db, None, Some("-----\nhost.example\n-----"), None).await,
+            Err(VALUE_IN_REPLACEMENT.into())
+        );
+        assert_eq!(check(&db, None, Some("example-02"), None).await, Ok(()));
     }
 }

@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.1-105-ge0b4ec2d-modified"
+    "version": "v0.31.1-fork.3-modified"
   },
   "servers": [
     {
@@ -6543,7 +6543,7 @@
             }
           },
           "400": {
-            "description": "The value is too short, too long or blank, or the limits are reached",
+            "description": "The value is too short, too long or blank, the replacement text is not\nallowed, or the limits are reached",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -8900,6 +8900,12 @@
           "value": {
             "type": "string",
             "description": "Matched byte for byte, as given. Write-only"
+          },
+          "replacement": {
+            "type": "string",
+            "description": "The text that replaces the value: letters, digits and `.` `_` `-`\n`<` `>` `[` `]`, up to 32. None or empty for `[MASKED]`",
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
           }
         }
       },
@@ -10048,6 +10054,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "replacement": {
+            "type": "string",
+            "description": "The text that replaces the value; none for `[MASKED]`"
           },
           "created": {
             "type": "string",
@@ -13668,6 +13678,12 @@
           "value": {
             "type": "string",
             "description": "A new value, or none to keep the current one. Write-only"
+          },
+          "replacement": {
+            "type": "string",
+            "description": "The text that replaces the value, as for a new secret. Replaced on\nevery update: none or empty sets `[MASKED]`",
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
           }
         }
       },

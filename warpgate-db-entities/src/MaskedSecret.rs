@@ -17,6 +17,10 @@ pub struct Model {
     /// (as stored by `StoredSecret`). Never returned by the API.
     #[sea_orm(column_type = "Text")]
     pub value: String,
+    /// The text that replaces the value, or none for `[MASKED]`. Checked
+    /// with `warpgate_common::secret_mask::check_replacement` when it is
+    /// set and again when it is used. Not secret.
+    pub replacement: Option<String>,
     pub created: OffsetDateTime,
     pub updated: OffsetDateTime,
 }
@@ -27,6 +31,7 @@ impl std::fmt::Debug for Model {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("value", &"<hidden>")
+            .field("replacement", &self.replacement)
             .field("created", &self.created)
             .field("updated", &self.updated)
             .finish()
@@ -48,6 +53,7 @@ mod tests {
             id: Uuid::nil(),
             name: "db".into(),
             value: "not-shown-value".into(),
+            replacement: None,
             created: OffsetDateTime::UNIX_EPOCH,
             updated: OffsetDateTime::UNIX_EPOCH,
         };

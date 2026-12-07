@@ -16,6 +16,7 @@
     let editing: MaskedSecret | 'new' | undefined = $state()
     let name = $state('')
     let value = $state('')
+    let replacement = $state('')
 
     function load(): Observable<PaginatedResponse<MaskedSecret>> {
         return from(api.getMaskedSecrets()).pipe(
@@ -26,6 +27,7 @@
     function edit(secret: MaskedSecret | 'new') {
         editing = secret
         name = secret === 'new' ? '' : secret.name
+        replacement = secret === 'new' ? '' : (secret.replacement ?? '')
         value = ''
         error = undefined
     }
@@ -40,7 +42,7 @@
         try {
             if (editing === 'new') {
                 await api.createMaskedSecret({
-                    createMaskedSecretRequest: { name, value },
+                    createMaskedSecretRequest: { name, value, replacement },
                 })
             } else if (editing) {
                 await api.updateMaskedSecret({
@@ -48,6 +50,7 @@
                     updateMaskedSecretRequest: {
                         name,
                         value: value === '' ? undefined : value,
+                        replacement,
                     },
                 })
             }
@@ -83,7 +86,8 @@
 
 <p class="text-muted">
     Every occurrence of these values in SSH shell and exec output, recordings
-    and logs is replaced with [MASKED]. Values are never shown again.
+    and logs is replaced with its replacement text, or [MASKED]. Values are
+    never shown again.
 </p>
 
 {#if error}
@@ -109,6 +113,16 @@
                     pattern="[A-Za-z0-9._\-]+"
                     maxlength={64}
                     bind:value={name}
+                />
+            </FormGroup>
+            <FormGroup floating label="Replacement (empty for [MASKED])">
+                <Input
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    pattern="[A-Za-z0-9._<>\[\]\-]*"
+                    maxlength={32}
+                    bind:value={replacement}
                 />
             </FormGroup>
             <FormGroup>
@@ -147,6 +161,7 @@
                     class="list-group-item px-0 d-flex align-items-center gap-2"
                 >
                     <strong>{secret.name}</strong>
+                    <code>{secret.replacement ?? '[MASKED]'}</code>
                     <span class="text-muted small">
                         changed <RelativeDate date={secret.updated} />
                     </span>

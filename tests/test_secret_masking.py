@@ -65,7 +65,8 @@ class TestSecretMasking:
         assert resp.status_code == 201, resp.text
         assert SECRET not in resp.text
         created = resp.json()
-        assert set(created) == {"id", "name", "created", "updated"}
+        assert set(created) == {"id", "name", "replacement", "created", "updated"}
+        assert created["replacement"] is None
 
         listed = call("GET", "/masked-secrets")
         assert listed.status_code == 200
@@ -154,6 +155,106 @@ class TestSecretMasking:
         assert SECRET not in logs
         assert SECRET not in _log(wg)
 
+    def test_a_replacement_text(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.ssh_port)
+        url = f"https://localhost:{wg.http_port}"
+        call = _caller(wg)
+        other = "Other-Secret-Value-987654"
+        short = "abcd1234"
+
+        # Refused: characters, length, a registered value inside
+        for replacement in ["<a b>", "\x1b[2J", "a\nb", "x" * 33]:
+            resp = call(
+                "POST",
+                "/masked-secrets",
+                json={"name": "bad", "value": SECRET, "replacement": replacement},
+            )
+            assert resp.status_code == 400, (replacement, resp.text)
+        resp = call(
+            "POST",
+            "/masked-secrets",
+            json={"name": "short", "value": short, "replacement": "<short-key>"},
+        )
+        assert resp.status_code == 201, resp.text
+        short_id = resp.json()["id"]
+        resp = call(
+            "POST",
+            "/masked-secrets",
+            json={"name": "db", "value": SECRET, "replacement": f"<{short}>"},
+        )
+        assert resp.status_code == 400, resp.text
+        assert short not in resp.text
+
+        resp = call(
+            "POST",
+            "/masked-secrets",
+            json={"name": "db", "value": SECRET, "replacement": "<db-pw>"},
+        )
+        assert resp.status_code == 201, resp.text
+        created = resp.json()
+        assert created["replacement"] == "<db-pw>"
+        assert SECRET not in resp.text
+        resp = call("POST", "/masked-secrets", json={"name": "other", "value": other})
+        assert resp.status_code == 201, resp.text
+        listed = {s["name"]: s["replacement"] for s in call("GET", "/masked-secrets").json()}
+        assert listed == {"db": "<db-pw>", "other": None, "short": "<short-key>"}
+
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+
+        def run(command):
+            client = processes.start_ssh_client(
+                f"{user.username}:{target.name}@localhost",
+                "-p",
+                str(wg.ssh_port),
+                *common_args,
+                command,
+                password="123",
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = client.communicate(timeout=timeout)
+            assert client.returncode == 0, stderr
+            return stdout.decode()
+
+        head, tail = SECRET[:9], SECRET[9:]
+        out = run(
+            f"echo 'one {SECRET}'; "
+            f"printf 'split {head}'; sleep 0.5; printf '{tail}{SECRET} end\n'; "
+            f"echo 'mixed {SECRET}{other}'; "
+            f"echo 'none {other}'"
+        )
+        assert SECRET not in out and other not in out
+        assert "one <db-pw>\n" in out
+        assert "split <db-pw> end\n" in out
+        assert f"mixed {MARKER}\n" in out
+        assert f"none {MARKER}\n" in out
+        recorded = _recorded(url)
+        assert SECRET.encode() not in recorded
+        assert b"one <db-pw>" in recorded
+        logs = _logs_with(call, "SshExecRequested1", "one <db-pw>")
+        assert logs, "the exec request is not in the log"
+        assert SECRET not in logs
+
+        # The change is audited with the text; an update without one clears it
+        resp = call("PUT", f"/masked-secrets/{created['id']}", json={"name": "db"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["replacement"] is None
+        assert _logs_with(call, "MaskedSecret", "<db-pw>"), "no audit entry with the text"
+        assert f"one {MARKER}\n" in run(f"echo 'one {SECRET}'")
+
+        # Refused: a replacement text holding the secret's own new value, and
+        # a new value that an existing replacement text holds
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{short_id}",
+            json={"name": "short", "value": "short-xyz", "replacement": "<short-xyz>"},
+        )
+        assert resp.status_code == 400, resp.text
+        resp = call("POST", "/masked-secrets", json={"name": "s2", "value": "short-key"})
+        assert resp.status_code == 400, resp.text
 
     def test_a_role_can_show_the_values_to_the_client_only(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey

@@ -1882,6 +1882,7 @@ async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
         id: Set(Uuid::new_v4()),
         name: Set("reply-test".into()),
         value: Set(secret.into()),
+        replacement: Set(None),
         created: Set(now),
         updated: Set(now),
     }
