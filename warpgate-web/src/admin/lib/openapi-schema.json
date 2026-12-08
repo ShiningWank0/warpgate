@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.1-105-ge0b4ec2d-modified"
+    "version": "v0.31.1-fork.3-8-gffa8593b-modified"
   },
   "servers": [
     {
@@ -6543,7 +6543,7 @@
             }
           },
           "400": {
-            "description": "The value is too short, too long or blank, or the limits are reached",
+            "description": "There is no value, a value is too short, too long or blank, the\nreplacement text is not allowed, or the limits are reached",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -8887,8 +8887,7 @@
         "type": "object",
         "title": "CreateMaskedSecretRequest",
         "required": [
-          "name",
-          "value"
+          "name"
         ],
         "properties": {
           "name": {
@@ -8897,9 +8896,20 @@
             "minLength": 1,
             "pattern": "^[A-Za-z0-9._-]+$"
           },
-          "value": {
+          "values": {
+            "type": "array",
+            "description": "One to five values, each matched byte for byte, as given. The same\nvalue given twice counts once. None is refused. Write-only",
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "replacement": {
             "type": "string",
-            "description": "Matched byte for byte, as given. Write-only"
+            "description": "The text that replaces the values: letters, digits and `.` `_` `-`\n`<` `>` `[` `]`, up to 32. None or empty for the name in capitals in\nsquare brackets",
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
           }
         }
       },
@@ -10034,10 +10044,11 @@
       "MaskedSecret": {
         "type": "object",
         "title": "MaskedSecret",
-        "description": "A registered secret, without its value",
+        "description": "A registered secret, without its values",
         "required": [
           "id",
           "name",
+          "values",
           "created",
           "updated"
         ],
@@ -10049,11 +10060,41 @@
           "name": {
             "type": "string"
           },
+          "replacement": {
+            "type": "string",
+            "description": "The text that replaces the values; none for the name in capitals in\nsquare brackets (`db-1` gives `[DB-1]`)"
+          },
+          "values": {
+            "type": "array",
+            "description": "Its values, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/MaskedSecretValue"
+            }
+          },
           "created": {
             "type": "string",
             "format": "date-time"
           },
           "updated": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MaskedSecretValue": {
+        "type": "object",
+        "title": "MaskedSecretValue",
+        "description": "A saved value of a secret, without the value",
+        "required": [
+          "id",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created": {
             "type": "string",
             "format": "date-time"
           }
@@ -13678,9 +13719,30 @@
             "minLength": 1,
             "pattern": "^[A-Za-z0-9._-]+$"
           },
-          "value": {
+          "replacement": {
             "type": "string",
-            "description": "A new value, or none to keep the current one. Write-only"
+            "description": "The text that replaces the values, as for a new secret. Replaced on\nevery update: none or empty sets the name in capitals in square\nbrackets",
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
+          },
+          "add_values": {
+            "type": "array",
+            "description": "Values to add. A value the secret already holds, or given twice,\ncounts once. Write-only",
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "remove_values": {
+            "type": "array",
+            "description": "Saved values to remove, by id. The secret must keep at least one",
+            "default": [],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 5
           }
         }
       },
