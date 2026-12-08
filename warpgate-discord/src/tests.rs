@@ -1892,12 +1892,14 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Approved);
 }
 
-/// A role with many targets and long command lines, one of each holding a
-/// value registered for masking
-async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
-    use warpgate_db_entities::{
-        MaskedSecret, MaskedSecretValue, RegisteredCommand, RoleCommand, TargetRoleAssignment,
-    };
+/// The value the masking tests register. One value for all of them: the
+/// registry is one per process, and each test reloads it from its own
+/// database.
+const MASKED_VALUE: &str = "wg-reply-secret-5c1d9e";
+
+/// Registers `secret` for masking, under the name `reply-test`
+async fn masked_value(db: &DatabaseConnection, secret: &str) {
+    use warpgate_db_entities::{MaskedSecret, MaskedSecretValue};
     let now = OffsetDateTime::now_utc();
     let masked = MaskedSecret::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -1919,6 +1921,13 @@ async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
     .await
     .unwrap();
     warpgate_core::secret_masking::reload(db).await.unwrap();
+}
+
+/// A role with many targets and long command lines, one of each holding a
+/// value registered for masking
+async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
+    use warpgate_db_entities::{RegisteredCommand, RoleCommand, TargetRoleAssignment};
+    masked_value(db, secret).await;
 
     let role = target(db, "ops").await;
     let mut model: Role::ActiveModel = Role::Entity::find_by_id(role)
@@ -1992,13 +2001,98 @@ async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
     role
 }
 
+/// An alert's text and a report's title, agent and target are shown like
+/// every other text of a message: a value registered for masking never
+/// leaves.
+#[tokio::test]
+async fn alerts_and_report_notices_mask_registered_values() {
+    let db = db().await;
+    let secret = MASKED_VALUE;
+    // A message escapes the hyphens, so the value is looked for by its last
+    // part
+    let tail = secret.rsplit('-').next().unwrap();
+    masked_value(&db, secret).await;
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, Url::parse("http://127.0.0.1:9/").unwrap(), discord);
+    let s = bot.settings().await.unwrap();
+
+    let entry = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(entry),
+        text: Set(format!("refused {secret}")),
+        target: Set("audit".into()),
+        values: Set(json!({
+            "_type": "AgentRequestRefused1",
+            "username": format!("user-{secret}"),
+            "target_name": format!("host-{secret}"),
+        })),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let alert = notify::compose(&bot, &s, notify::KIND_ALERT, &entry.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = alert.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    for expected in [
+        "refused \\[REPLY\\-TEST\\]",
+        "user\\-\\[REPLY\\-TEST\\]",
+        "host\\-\\[REPLY\\-TEST\\]",
+    ] {
+        assert!(content.contains(expected), "{expected}: {content}");
+    }
+
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set(format!("agent-{secret}")),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set(format!("found {secret} in a file")),
+        target_id: Set(None),
+        target_name: Set(Some(format!("host-{secret}"))),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    for expected in [
+        "found \\[REPLY\\-TEST\\] in a file",
+        "agent\\-\\[REPLY\\-TEST\\]",
+        "host\\-\\[REPLY\\-TEST\\]",
+    ] {
+        assert!(content.contains(expected), "{expected}: {content}");
+    }
+}
+
 /// The post shows the first targets and a count; the reply lists every
 /// target and command line, split under Discord's 2000 characters, each
 /// part numbered. A value registered for masking never leaves, in either.
 #[tokio::test]
 async fn the_post_and_its_reply_show_the_role_masked_and_split() {
     let db = db().await;
-    let secret = "wg-reply-secret-5c1d9e";
+    let secret = MASKED_VALUE;
     let agent = user(&db, "agent-ci", true).await;
     let role = big_role(&db, secret).await;
     let id = request(&db, agent, role, 600, false).await;

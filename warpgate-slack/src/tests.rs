@@ -2201,13 +2201,14 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert_eq!(status(&db, id).await, TicketRequestStatus::Approved);
 }
 
-/// A role with many targets and long command lines, one of each holding a
-/// value registered for masking; `commands` registered commands
-async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> RoleId {
-    use warpgate_db_entities::{
-        MaskedSecret, MaskedSecretValue, RegisteredCommand, RoleCommand, Target,
-        TargetRoleAssignment,
-    };
+/// The value the masking tests register. One value for all of them: the
+/// registry is one per process, and each test reloads it from its own
+/// database.
+const MASKED_VALUE: &str = "wg-reply-secret-0b7e41";
+
+/// Registers `secret` for masking, under the name `reply-test`
+async fn masked_value(db: &DatabaseConnection, secret: &str) {
+    use warpgate_db_entities::{MaskedSecret, MaskedSecretValue};
     let now = OffsetDateTime::now_utc();
     let masked = MaskedSecret::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -2229,6 +2230,13 @@ async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> Rol
     .await
     .unwrap();
     warpgate_core::secret_masking::reload(db).await.unwrap();
+}
+
+/// A role with many targets and long command lines, one of each holding a
+/// value registered for masking; `commands` registered commands
+async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> RoleId {
+    use warpgate_db_entities::{RegisteredCommand, RoleCommand, Target, TargetRoleAssignment};
+    masked_value(db, secret).await;
     let role = target(db, "ops").await;
     for i in 0..40 {
         let name = if i == 7 {
@@ -2293,6 +2301,107 @@ async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> Rol
     role
 }
 
+/// An alert's text and a report's title, agent and target are shown like
+/// every other text of a post: a value registered for masking never leaves.
+#[tokio::test]
+async fn alerts_and_report_notices_mask_registered_values() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    config.channels.periodic_checks = Some(PERIODIC.into());
+    let bot = bot_with(&db, &net, config);
+    let secret = MASKED_VALUE;
+    masked_value(&db, secret).await;
+    // Positions start now
+    notify::run_once(&bot).await.unwrap();
+
+    let alert = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(alert),
+        text: Set(format!("refused {secret}")),
+        target: Set("audit".into()),
+        values: Set(json!({
+            "_type": "AgentRequestRefused1",
+            "username": format!("user-{secret}"),
+            "target_name": format!("host-{secret}"),
+        })),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set(format!("agent-{secret}")),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("high".into()),
+        title: Set(format!("found {secret} in a file")),
+        target_id: Set(None),
+        target_name: Set(Some(format!("host-{secret}"))),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set(BODY.into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+
+    assert_eq!(posts_about(&fake, ALERTS, alert).await, 1);
+    assert_eq!(posts_about(&fake, PERIODIC, report).await, 1);
+    for call in fake.calls("chat.postMessage").await {
+        let text = call.body.to_string();
+        assert!(!text.contains(secret), "{text}");
+    }
+    let post_to = |channel: &'static str| {
+        let fake = fake.clone();
+        async move {
+            fake.calls("chat.postMessage")
+                .await
+                .into_iter()
+                .find(|c| c.body["channel"] == channel)
+                .unwrap()
+                .body
+                .to_string()
+        }
+    };
+    let alert_post = post_to(ALERTS).await;
+    for expected in [
+        "refused [REPLY-TEST]",
+        "user-[REPLY-TEST]",
+        "host-[REPLY-TEST]",
+    ] {
+        assert!(alert_post.contains(expected), "{expected}: {alert_post}");
+    }
+    let report_post = post_to(PERIODIC).await;
+    for expected in [
+        "found [REPLY-TEST] in a file",
+        "agent-[REPLY-TEST]",
+        "host-[REPLY-TEST]",
+    ] {
+        assert!(report_post.contains(expected), "{expected}: {report_post}");
+    }
+}
+
 /// The reply goes into the request message's thread, split so that each
 /// part's section stays within Slack's 3000 characters, numbered, with a
 /// fallback text that holds no untrusted text. A value registered for
@@ -2312,7 +2421,7 @@ async fn the_reply_is_split_masked_and_rewritten_in_place() {
         }),
     };
     let bot = bot_with(&db, &net, slack_config(None));
-    let secret = "wg-reply-secret-0b7e41";
+    let secret = MASKED_VALUE;
     let agent = user(&db, "agent-ci", true).await;
     notify::run_once(&bot).await.unwrap();
     let role = big_role(&db, secret, 30).await;
