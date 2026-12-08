@@ -185,7 +185,9 @@
                 {/if}
             </div>
 
-            {#if !doNotShowAuthRequests && !$serverInfo?.needsMfaSetup}
+            {#if !onLoginPage &&
+                !doNotShowAuthRequests &&
+                !$serverInfo?.needsMfaSetup}
                 <RequestsButton class="mb-4" />
 
                 {#each webAuthRequests as authRequest (authRequest.id)}
