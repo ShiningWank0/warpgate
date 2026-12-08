@@ -66,9 +66,11 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let keep = patterns.depth(self.state);	let keep = 0;
-secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	            if !self.in_run {	            if true {
-secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	        self.in_run = masked;	
-secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	while let Some((byte, masked)) = self.held.pop_front() {	while let Some((byte, masked)) = None::<(u8, bool)> {
+secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	if self.run != NOT_MASKED {	if true {
+secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	self.run = join(self.run, cover);	self.run = cover;
+secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	} else if b == NOT_MASKED || a == b {	} else if b == NOT_MASKED {
+secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	out.replacement(patterns.replacement(self.run));	out.replacement(MARKER);
+secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	while let Some((byte, cover)) = self.held.pop_front() {	while let Some((byte, cover)) = None::<(u8, Cover)> {
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let start = self.held.len() - longest;	let start = self.held.len() - longest.min(1);
 agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {

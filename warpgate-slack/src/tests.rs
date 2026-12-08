@@ -2212,6 +2212,7 @@ async fn big_role(db: &DatabaseConnection, secret: &str, commands: usize) -> Rol
         id: Set(Uuid::new_v4()),
         name: Set("reply-test".into()),
         value: Set(secret.into()),
+        replacement: Set(None),
         created: Set(now),
         updated: Set(now),
     }
@@ -2341,8 +2342,8 @@ async fn the_reply_is_split_masked_and_rewritten_in_place() {
         all.push_str(text);
     }
     assert!(!all.contains(secret));
-    assert!(all.contains("• host-[MASKED]"), "{all}");
-    assert!(all.contains("--tag=[MASKED] {unit}"));
+    assert!(all.contains("• host-[REPLY-TEST]"), "{all}");
+    assert!(all.contains("--tag=[REPLY-TEST] {unit}"));
     for i in 0..30 {
         assert!(all.contains(&format!("• cmd-{i:02}: /usr/bin/systemctl restart --tag=")));
     }

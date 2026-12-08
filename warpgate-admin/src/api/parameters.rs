@@ -664,6 +664,7 @@ mod tests {
         Audit, Audited, LogoUpdate, ParameterUpdate, Parameters, RecordingsStorageConfig,
         merge_git_password, merge_secret, storage_to_save,
     };
+    use crate::test_keyring::use_test_key;
 
     fn git(url: &str, password: &str) -> GitopsSource {
         let update = ParameterUpdate::parse_from_json(Some(json!({ "gitops_source": {
@@ -920,14 +921,7 @@ mod tests {
 
     #[test]
     fn a_saved_secret_is_encrypted_at_rest() {
-        // SAFETY: no other test in this binary reads the keyring, and this runs
-        // before the keyring is first initialised from the environment.
-        unsafe {
-            std::env::set_var(
-                "WARPGATE_ENCRYPTION_KEY",
-                "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
-            );
-        }
+        use_test_key();
         assert!(env_keyring().primary().is_some());
 
         for config in [

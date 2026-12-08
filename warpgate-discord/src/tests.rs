@@ -1903,6 +1903,7 @@ async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
         id: Set(Uuid::new_v4()),
         name: Set("reply-test".into()),
         value: Set(secret.into()),
+        replacement: Set(None),
         created: Set(now),
         updated: Set(now),
     }
@@ -2010,7 +2011,7 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
     assert!(content.contains("+35 more"), "{content}");
     assert!(content.contains("Runs: 30 registered commands (listed in the reply); secrets masked"));
     assert!(
-        content.contains("Role description: token \\[MASKED\\]"),
+        content.contains("Role description: token \\[REPLY\\-TEST\\]"),
         "{content}"
     );
     assert!(!content.contains("<@&1>"), "{content}");
@@ -2040,7 +2041,7 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
     for i in (0..40).filter(|i| *i != 7) {
         assert!(all.contains(&format!("• host\\-{i:02}\\-")), "target {i}");
     }
-    assert!(all.contains("• host\\-\\[MASKED\\]"), "{all}");
+    assert!(all.contains("• host\\-\\[REPLY\\-TEST\\]"), "{all}");
     for i in 0..30 {
         assert!(
             all.contains(&format!(
@@ -2049,7 +2050,7 @@ async fn the_post_and_its_reply_show_the_role_masked_and_split() {
             "command {i}: {all}"
         );
     }
-    assert!(all.contains("\\-\\-tag=\\[MASKED\\] {unit}"), "{all}");
+    assert!(all.contains("\\-\\-tag=\\[REPLY\\-TEST\\] {unit}"), "{all}");
     assert!(all.contains("    unit = unit"));
 
     // Any command: no list, the reply says there is no restriction
