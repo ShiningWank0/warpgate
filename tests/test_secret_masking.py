@@ -18,6 +18,8 @@ from .util import wait_port
 HEADERS = {"X-Warpgate-Token": "token-value"}
 SECRET = "Sup3r-Secret-Value-0123456789"
 MARKER = "[MASKED]"
+# What replaces a value of the secret named "db" that has no replacement text
+DB = "[DB]"
 
 
 def _caller(wg):
@@ -138,19 +140,19 @@ class TestSecretMasking:
         out = stdout.decode()
         assert SECRET.encode() not in stdout
         assert SECRET.encode() not in stderr
-        assert f"whole {MARKER}\n" in out
-        assert f"before {MARKER} after\n" in out
-        assert f"err {MARKER}" in stderr.decode()
+        assert f"whole {DB}\n" in out
+        assert f"before {DB} after\n" in out
+        assert f"err {DB}" in stderr.decode()
         # A tail that could still have become the value is released at the end
         assert out.endswith(f"ends with {head}")
 
         # The recording holds the masked output
         recorded = _recorded(url)
         assert SECRET.encode() not in recorded
-        assert MARKER.encode() in recorded
+        assert DB.encode() in recorded
 
         # So do the logs: the exec request names the command, masked
-        logs = _logs_with(call, "SshExecRequested1", MARKER)
+        logs = _logs_with(call, "SshExecRequested1", DB)
         assert logs, "the exec request is not in the log"
         assert SECRET not in logs
         assert SECRET not in _log(wg)
@@ -230,7 +232,7 @@ class TestSecretMasking:
         assert "one <db-pw>\n" in out
         assert "split <db-pw> end\n" in out
         assert f"mixed {MARKER}\n" in out
-        assert f"none {MARKER}\n" in out
+        assert "none [OTHER]\n" in out
         recorded = _recorded(url)
         assert SECRET.encode() not in recorded
         assert b"one <db-pw>" in recorded
@@ -243,7 +245,7 @@ class TestSecretMasking:
         assert resp.status_code == 200, resp.text
         assert resp.json()["replacement"] is None
         assert _logs_with(call, "MaskedSecret", "<db-pw>"), "no audit entry with the text"
-        assert f"one {MARKER}\n" in run(f"echo 'one {SECRET}'")
+        assert f"one {DB}\n" in run(f"echo 'one {SECRET}'")
 
         # Refused: a replacement text holding the secret's own new value, and
         # a new value that an existing replacement text holds
@@ -300,8 +302,8 @@ class TestSecretMasking:
         # ...while the recording and the logs of the same session keep it masked
         recorded = _recorded(url)
         assert SECRET.encode() not in recorded
-        assert f"shown {MARKER}".encode() in recorded
-        logs = _logs_with(call, "SshExecRequested1", f"shown {MARKER}")
+        assert f"shown {DB}".encode() in recorded
+        logs = _logs_with(call, "SshExecRequested1", f"shown {DB}")
         assert logs, "the exec request is not in the log"
         assert SECRET not in logs
         assert SECRET not in _log(wg)
@@ -310,7 +312,7 @@ class TestSecretMasking:
         unmasked(False)
         out = run("hidden")
         assert SECRET not in out
-        assert f"hidden {MARKER}\n" in out
+        assert f"hidden {DB}\n" in out
 
 
 def _recording(url):

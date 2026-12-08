@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::secret_mask::{
-    MAX_TOTAL_LEN, MAX_VALUES, check_replacement, check_value, patterns_of,
+    MAX_TOTAL_LEN, MAX_VALUES, Replacement, check_replacement, check_value, patterns_of,
 };
 use warpgate_common::{AdminPermission, Secret, StoredSecret, WarpgateError};
 use warpgate_core::resources::audit::{self, Audited, ComparableValues, RowKind, Subject};
@@ -28,7 +28,8 @@ use crate::api::common::is_unique_violation;
 pub struct MaskedSecretInfo {
     pub id: Uuid,
     pub name: String,
-    /// The text that replaces the value; none for `[MASKED]`
+    /// The text that replaces the value; none for the name in capitals in
+    /// square brackets (`db-1` gives `[DB-1]`)
     pub replacement: Option<String>,
     pub created: OffsetDateTime,
     pub updated: OffsetDateTime,
@@ -53,7 +54,8 @@ pub struct CreateMaskedSecretRequest {
     /// Matched byte for byte, as given. Write-only
     pub value: Secret<String>,
     /// The text that replaces the value: letters, digits and `.` `_` `-`
-    /// `<` `>` `[` `]`, up to 32. None or empty for `[MASKED]`
+    /// `<` `>` `[` `]`, up to 32. None or empty for the name in capitals in
+    /// square brackets
     #[oai(validator(max_length = 32, pattern = r"^[A-Za-z0-9._<>\[\]-]*$"))]
     pub replacement: Option<String>,
 }
@@ -65,7 +67,8 @@ pub struct UpdateMaskedSecretRequest {
     /// A new value, or none to keep the current one. Write-only
     pub value: Option<Secret<String>>,
     /// The text that replaces the value, as for a new secret. Replaced on
-    /// every update: none or empty sets `[MASKED]`
+    /// every update: none or empty sets the name in capitals in square
+    /// brackets
     #[oai(validator(max_length = 32, pattern = r"^[A-Za-z0-9._<>\[\]-]*$"))]
     pub replacement: Option<String>,
 }
@@ -149,17 +152,21 @@ impl Audited for Audit<'_> {
 }
 
 const REPLACEMENT_HOLDS_VALUE: &str = "the replacement must not contain a registered value";
+const NAME_HOLDS_VALUE: &str =
+    "the name in capitals must not contain a registered value; set a replacement";
 const VALUE_IN_REPLACEMENT: &str = "the value appears in a replacement text";
 
 /// Checks a secret about to be saved: its new value if it has one (and that
 /// the registry stays within its limits with it), and its replacement text.
-/// No replacement text may contain a registered value (as any of the
-/// patterns it is matched as), so that the masked output never shows one.
-/// `id` is the secret being changed, if any. Values that cannot be
-/// decrypted are not masked, and are left out of the comparison.
+/// No text that replaces values, set or made from a name, may contain a
+/// registered value (as any of the patterns it is matched as), so that the
+/// masked output never shows one. `id` is the secret being changed, if any.
+/// Values that cannot be decrypted are not masked, and are left out of the
+/// comparison.
 async fn check_secret<C: ConnectionTrait>(
     db: &C,
     id: Option<Uuid>,
+    name: &str,
     value: Option<&str>,
     replacement: Option<&str>,
 ) -> Result<Result<(), String>, WarpgateError> {
@@ -168,10 +175,10 @@ async fn check_secret<C: ConnectionTrait>(
     {
         return Ok(Err(problem.message().into()));
     }
-    let replacement = match check_replacement(replacement) {
-        Ok(replacement) => replacement,
-        Err(problem) => return Ok(Err(problem.message().into())),
-    };
+    if let Err(problem) = check_replacement(replacement) {
+        return Ok(Err(problem.message().into()));
+    }
+    let replacement = Replacement::of(name, replacement);
 
     let all = MaskedSecret::Entity::find().all(db).await?;
     let reveal = |secret: &MaskedSecret::Model| {
@@ -201,7 +208,8 @@ async fn check_secret<C: ConnectionTrait>(
         if let Some(other) = revealed {
             values.push(other.expose_secret().clone());
         }
-        if let (Some(value), Some(text)) = (value, secret.replacement.as_deref())
+        if let Some(value) = value
+            && let Some(text) = Replacement::of(&secret.name, secret.replacement.as_deref()).text()
             && holds_value(text, value)
         {
             return Ok(Err(VALUE_IN_REPLACEMENT.into()));
@@ -220,10 +228,14 @@ async fn check_secret<C: ConnectionTrait>(
         }
         values.push(value.to_owned());
     }
-    if let Some(text) = replacement
+    if let Some(text) = replacement.text()
         && values.iter().any(|value| holds_value(text, value))
     {
-        return Ok(Err(REPLACEMENT_HOLDS_VALUE.into()));
+        return Ok(Err(match replacement {
+            Replacement::Name(_) => NAME_HOLDS_VALUE,
+            _ => REPLACEMENT_HOLDS_VALUE,
+        }
+        .into()));
     }
     Ok(Ok(()))
 }
@@ -289,8 +301,14 @@ impl Api {
         let value = body.value.expose_secret();
 
         let txn = begin_write(db).await?;
-        if let Err(message) =
-            check_secret(&txn, None, Some(value), body.replacement.as_deref()).await?
+        if let Err(message) = check_secret(
+            &txn,
+            None,
+            &body.name,
+            Some(value),
+            body.replacement.as_deref(),
+        )
+        .await?
         {
             return Ok(CreateResponse::BadRequest(Json(message)));
         }
@@ -340,8 +358,14 @@ impl Api {
             .value
             .as_ref()
             .map(|value| value.expose_secret().as_str());
-        if let Err(message) =
-            check_secret(&txn, Some(id), value, body.replacement.as_deref()).await?
+        if let Err(message) = check_secret(
+            &txn,
+            Some(id),
+            &body.name,
+            value,
+            body.replacement.as_deref(),
+        )
+        .await?
         {
             return Ok(UpdateResponse::BadRequest(Json(message)));
         }
@@ -434,7 +458,19 @@ mod tests {
         value: Option<&str>,
         replacement: Option<&str>,
     ) -> Result<(), String> {
-        check_secret(db, id, value, replacement).await.unwrap()
+        check_named(db, id, "new", value, replacement).await
+    }
+
+    async fn check_named(
+        db: &DatabaseConnection,
+        id: Option<Uuid>,
+        name: &str,
+        value: Option<&str>,
+        replacement: Option<&str>,
+    ) -> Result<(), String> {
+        check_secret(db, id, name, value, replacement)
+            .await
+            .unwrap()
     }
 
     #[test]
@@ -528,5 +564,63 @@ mod tests {
             Err(VALUE_IN_REPLACEMENT.into())
         );
         assert_eq!(check(&db, None, Some("example-02"), None).await, Ok(()));
+        // [MASKED] may be set as a replacement text
+        assert_eq!(
+            check(&db, None, Some("example-03"), Some("[MASKED]")).await,
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_text_made_from_a_name_never_holds_a_value() {
+        let db = db().await;
+        let upper = register(&db, "WIFI-MAIN", None).await;
+        // The name in capitals would show the value: refused, on a new
+        // secret, a renamed one, and the secret whose value it is
+        for id in [None, Some(upper)] {
+            assert_eq!(
+                check_named(&db, id, "wifi-main", None, None).await,
+                Err(NAME_HOLDS_VALUE.into())
+            );
+        }
+        assert_eq!(
+            check_named(&db, None, "wifi-main", Some("other-value-1"), None).await,
+            Err(NAME_HOLDS_VALUE.into())
+        );
+        // A replacement text of its own takes the name's place
+        assert_eq!(
+            check_named(&db, None, "wifi-main", Some("other-value-1"), Some("<w>")).await,
+            Ok(())
+        );
+        assert_eq!(
+            check_named(&db, None, "wifi-guest", Some("other-value-1"), None).await,
+            Ok(())
+        );
+
+        // A new value held by the text made from a secret's name
+        let now = OffsetDateTime::now_utc();
+        MaskedSecret::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            name: Set("office-router".into()),
+            value: Set(StoredSecret::encrypted("router-value-1".into())
+                .unwrap()
+                .stored_value()
+                .to_string()),
+            replacement: Set(None),
+            created: Set(now),
+            updated: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            check(&db, None, Some("OFFICE-ROUTER"), None).await,
+            Err(VALUE_IN_REPLACEMENT.into())
+        );
+        assert_eq!(
+            check(&db, Some(upper), Some("[OFFICE-ROUTER]"), Some("<u>")).await,
+            Err(VALUE_IN_REPLACEMENT.into())
+        );
+        assert_eq!(check(&db, None, Some("office-router"), None).await, Ok(()));
     }
 }

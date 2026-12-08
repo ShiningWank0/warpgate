@@ -86,8 +86,9 @@
 
 <p class="text-muted">
     Every occurrence of these values in SSH shell and exec output, recordings
-    and logs is replaced with its replacement text, or [MASKED]. Values are
-    never shown again.
+    and logs is replaced with its replacement text, or [NAME] when it has none.
+    Names and replacement texts are visible to anyone who sees the output.
+    Values are never shown again.
 </p>
 
 {#if error}
@@ -115,7 +116,7 @@
                     bind:value={name}
                 />
             </FormGroup>
-            <FormGroup floating label="Replacement (empty for [MASKED])">
+            <FormGroup floating label="Replacement (empty: [NAME])">
                 <Input
                     type="text"
                     autocomplete="off"
@@ -161,7 +162,9 @@
                     class="list-group-item px-0 d-flex align-items-center gap-2"
                 >
                     <strong>{secret.name}</strong>
-                    <code>{secret.replacement ?? '[MASKED]'}</code>
+                    <code>
+                        {secret.replacement ?? `[${secret.name.toUpperCase()}]`}
+                    </code>
                     <span class="text-muted small">
                         changed <RelativeDate date={secret.updated} />
                     </span>

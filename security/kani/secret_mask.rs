@@ -19,8 +19,8 @@ use secret_mask::{Automaton, Cover, Held, MARKED, MARKER, Masker, NOT_MASKED, Ou
 // has a fixed trip count.
 //
 // Bounds: three sets of two values of one to three bytes, chosen for the
-// automaton shapes that are easy to get wrong; each value has no
-// replacement text or one of two texts (every combination); and every input
+// automaton shapes that are easy to get wrong; each value is replaced by the
+// marker or by one of two texts (every combination); and every input
 // of four bytes over the values' letters and a third letter found in no
 // value, pushed one byte at a time. (With values registered, `push` handles
 // each byte alike whatever the chunks; the Rust tests check every cut.)

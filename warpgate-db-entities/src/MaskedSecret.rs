@@ -17,9 +17,10 @@ pub struct Model {
     /// (as stored by `StoredSecret`). Never returned by the API.
     #[sea_orm(column_type = "Text")]
     pub value: String,
-    /// The text that replaces the value, or none for `[MASKED]`. Checked
-    /// with `warpgate_common::secret_mask::check_replacement` when it is
-    /// set and again when it is used. Not secret.
+    /// The text that replaces the value, or none for the name in capitals
+    /// in square brackets. Checked with
+    /// `warpgate_common::secret_mask::check_replacement` when it is set and
+    /// again when it is used. Not secret.
     pub replacement: Option<String>,
     pub created: OffsetDateTime,
     pub updated: OffsetDateTime,

@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use tracing::{error, warn};
 use uuid::Uuid;
-use warpgate_common::secret_mask::{Masker, Patterns, check_replacement, patterns_of};
+use warpgate_common::secret_mask::{Masker, Patterns, Replacement, patterns_of};
 use warpgate_common::{Secret, StoredSecret, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::MaskedSecret;
 
@@ -158,8 +158,13 @@ impl StreamMask {
 
 /// Reads the registry again and puts it in force if it changed. A value
 /// that cannot be decrypted (a missing key) is left out, and named in the
-/// log; the rest stay in force. A replacement text that fails the check of
-/// the admin API is not used: its value is still masked, as `[MASKED]`.
+/// log; the rest stay in force.
+///
+/// Each value is replaced by its secret's replacement text, or by the
+/// secret's name in capitals in square brackets when it has none. A
+/// replacement text that fails the check of the admin API is not used, and
+/// neither is a name whose text would contain a registered value: the value
+/// is still masked, as `[MASKED]`.
 pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
     let registry = registry();
     let mut built_from = registry.built_from.lock().await;
@@ -179,7 +184,7 @@ pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
         .order_by_asc(MaskedSecret::Column::Id)
         .all(db)
         .await?;
-    let mut patterns: Vec<(Vec<u8>, Option<&str>)> = vec![];
+    let mut values = vec![];
     for secret in &secrets {
         let Ok(value) = StoredSecret::new(Secret::new(secret.value.clone())).reveal() else {
             error!(
@@ -188,21 +193,42 @@ pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
             );
             continue;
         };
-        let replacement = check_replacement(secret.replacement.as_deref()).unwrap_or_else(|_| {
-            error!(
-                name = %secret.name,
-                "A masked secret's replacement text is not allowed; it is masked as [MASKED]"
-            );
-            None
-        });
+        values.push((secret, patterns_of(value.expose_secret().as_bytes())));
+    }
+    // Every registered value, to keep them out of the texts made from names
+    let all = Patterns::new(
+        values
+            .iter()
+            .flat_map(|(_, patterns)| patterns.iter().map(Vec::as_slice)),
+    );
+    let mut patterns: Vec<(&[u8], Option<String>)> = vec![];
+    for (secret, of_value) in &values {
+        let replacement = match Replacement::of(&secret.name, secret.replacement.as_deref()) {
+            Replacement::Set(text) => Some(text),
+            Replacement::Name(text) if all.mask(text.as_bytes()) == text.as_bytes() => Some(text),
+            Replacement::Name(_) => {
+                error!(
+                    name = %secret.name,
+                    "A masked secret's name holds a registered value; it is masked as [MASKED]"
+                );
+                None
+            }
+            Replacement::Marker => {
+                error!(
+                    name = %secret.name,
+                    "A masked secret's replacement text or name cannot be used; it is masked as [MASKED]"
+                );
+                None
+            }
+        };
         patterns.extend(
-            patterns_of(value.expose_secret().as_bytes())
-                .into_iter()
-                .map(|pattern| (pattern, replacement)),
+            of_value
+                .iter()
+                .map(|pattern| (pattern.as_slice(), replacement.clone())),
         );
     }
     install(Patterns::with_replacements(patterns.iter().map(
-        |(pattern, replacement)| (pattern.as_slice(), replacement.map(str::as_bytes)),
+        |(pattern, replacement)| (*pattern, replacement.as_deref().map(str::as_bytes)),
     )));
     *built_from = Some(
         secrets
@@ -383,12 +409,12 @@ mod tests {
         let before = generation();
         assert_eq!(
             mask_str(&format!("x {VALUE} y")),
-            "x [MASKED] y",
-            "log text is masked"
+            "x [FIRST] y",
+            "log text is masked, by the name when there is no replacement text"
         );
         assert_eq!(
             mask_string(format!("{VALUE}{VALUE}")),
-            "[MASKED]",
+            "[FIRST]",
             "adjacent occurrences make one run"
         );
         let mut out = stream.push(&VALUE.as_bytes()[..10]);
@@ -396,7 +422,7 @@ mod tests {
         out.extend(stream.push(&VALUE.as_bytes()[10..]));
         out.extend(stream.push(b" after"));
         out.extend(stream.finish());
-        assert_eq!(out, b"[MASKED] after");
+        assert_eq!(out, b"[FIRST] after");
 
         // Nothing changed: nothing is rebuilt
         reload(&db).await.unwrap();
@@ -415,15 +441,15 @@ mod tests {
         out.extend(stream.push(&VALUE.as_bytes()[10..]));
         out.extend(stream.push(OTHER.as_bytes()));
         out.extend(stream.finish());
-        assert_eq!(out, format!("{VALUE}[MASKED]").as_bytes());
-        assert_eq!(mask_str("second-value-89"), "[MASKED]");
+        assert_eq!(out, format!("{VALUE}[FIRST]").as_bytes());
+        assert_eq!(mask_str("second-value-89"), "[SECOND]");
 
         // A value that cannot be decrypted is left out; the rest stay
         let mut broken: MaskedSecret::ActiveModel = register(&db, "broken", "x").await.into();
         broken.value = Set("wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAA".into());
         broken.update(&db).await.unwrap();
         reload(&db).await.unwrap();
-        assert_eq!(mask_str(OTHER), "[MASKED]");
+        assert_eq!(mask_str(OTHER), "[FIRST]");
 
         // A replacement text; one the check refuses (written to the table
         // directly) is masked as [MASKED]; a run of both is [MASKED]
@@ -436,6 +462,16 @@ mod tests {
         assert_eq!(mask_str("a refused-value-0002 b"), "a [MASKED] b");
         assert_eq!(mask_str("too-long-value-0003"), "[MASKED]");
         assert_eq!(mask_str("tagged-value-0001refused-value-0002"), "[MASKED]");
+        assert_eq!(mask_str("tagged-value-0001second-value-89"), "[MASKED]");
+        assert_eq!(mask_str("x second-value-89second-value-89"), "x [SECOND]");
+
+        // A text made from a name that would hold a registered value is not
+        // used: [MASKED]
+        register(&db, "upper", "HOLD-VAL-12345").await;
+        register(&db, "hold-val-12345", "another-v-0004").await;
+        reload(&db).await.unwrap();
+        assert_eq!(mask_str("HOLD-VAL-12345"), "[UPPER]");
+        assert_eq!(mask_str("another-v-0004"), "[MASKED]");
         let mut stream = StreamMask::default();
         let mut out = stream.push(b"x tagged-val");
         out.extend(stream.push(b"ue-0001"));

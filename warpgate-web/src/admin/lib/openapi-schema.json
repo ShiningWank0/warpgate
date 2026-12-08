@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.3-modified"
+    "version": "v0.31.1-fork.3-4-gb071c569-modified"
   },
   "servers": [
     {
@@ -8903,7 +8903,7 @@
           },
           "replacement": {
             "type": "string",
-            "description": "The text that replaces the value: letters, digits and `.` `_` `-`\n`<` `>` `[` `]`, up to 32. None or empty for `[MASKED]`",
+            "description": "The text that replaces the value: letters, digits and `.` `_` `-`\n`<` `>` `[` `]`, up to 32. None or empty for the name in capitals in\nsquare brackets",
             "maxLength": 32,
             "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
           }
@@ -10057,7 +10057,7 @@
           },
           "replacement": {
             "type": "string",
-            "description": "The text that replaces the value; none for `[MASKED]`"
+            "description": "The text that replaces the value; none for the name in capitals in\nsquare brackets (`db-1` gives `[DB-1]`)"
           },
           "created": {
             "type": "string",
@@ -13681,7 +13681,7 @@
           },
           "replacement": {
             "type": "string",
-            "description": "The text that replaces the value, as for a new secret. Replaced on\nevery update: none or empty sets `[MASKED]`",
+            "description": "The text that replaces the value, as for a new secret. Replaced on\nevery update: none or empty sets the name in capitals in square\nbrackets",
             "maxLength": 32,
             "pattern": "^[A-Za-z0-9._<>\\[\\]-]*$"
           }

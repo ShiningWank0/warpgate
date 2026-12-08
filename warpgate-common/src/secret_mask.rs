@@ -28,8 +28,11 @@ use std::collections::VecDeque;
 /// What replaces a masked run whose values have no replacement text, or
 /// different ones
 pub const MARKER: &[u8] = b"[MASKED]";
-/// Longest replacement text, in bytes
+/// Longest replacement text an administrator may set, in bytes
 pub const MAX_REPLACEMENT_LEN: usize = 32;
+/// Longest name of a registered secret, in bytes. The replacement made from
+/// a name ([`name_replacement`]) is two bytes longer.
+pub const MAX_NAME_LEN: usize = 64;
 /// Shortest value that may be registered, in bytes
 pub const MIN_VALUE_LEN: usize = 8;
 /// Longest value that may be registered, in bytes
@@ -545,8 +548,9 @@ impl ReplacementProblem {
     }
 }
 
-/// Checks a replacement text: `^[A-Za-z0-9._<>\[\]-]{1,32}$`. Empty (or
-/// none) is no replacement text, which is [`MARKER`]; it is `Ok(None)`.
+/// Checks a replacement text an administrator sets:
+/// `^[A-Za-z0-9._<>\[\]-]{1,32}$`. Empty (or none) is no replacement text
+/// (the secret's name is used, see [`Replacement::of`]); it is `Ok(None)`.
 pub fn check_replacement(text: Option<&str>) -> Result<Option<&str>, ReplacementProblem> {
     let Some(text) = text.filter(|text| !text.is_empty()) else {
         return Ok(None);
@@ -561,6 +565,51 @@ pub fn check_replacement(text: Option<&str>) -> Result<Option<&str>, Replacement
         return Err(ReplacementProblem::Character);
     }
     Ok(Some(text))
+}
+
+/// The text that replaces a secret's values when it has no replacement text
+/// of its own: its name in capitals, in square brackets (`wifi-main` gives
+/// `[WIFI-MAIN]`). None when the name is not `^[A-Za-z0-9._-]{1,64}$`, the
+/// rule the admin API keeps names to.
+pub fn name_replacement(name: &str) -> Option<String> {
+    let allowed = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    if name.is_empty() || name.len() > MAX_NAME_LEN || !name.as_bytes().iter().all(allowed) {
+        return None;
+    }
+    Some(format!("[{}]", name.to_ascii_uppercase()))
+}
+
+/// Where the text that replaces a secret's values comes from
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replacement {
+    /// The secret's own replacement text
+    Set(String),
+    /// Made from the secret's name ([`name_replacement`])
+    Name(String),
+    /// [`MARKER`]: the secret's own text fails [`check_replacement`], or it
+    /// has none and its name gives none
+    Marker,
+}
+
+impl Replacement {
+    /// The secret's own replacement text if it passes the check, else the
+    /// one made from its name. A text that fails the check is not replaced
+    /// by the name's: it gives [`MARKER`].
+    pub fn of(name: &str, replacement: Option<&str>) -> Self {
+        match check_replacement(replacement) {
+            Ok(Some(text)) => Self::Set(text.to_owned()),
+            Ok(None) => name_replacement(name).map_or(Self::Marker, Self::Name),
+            Err(_) => Self::Marker,
+        }
+    }
+
+    /// The text, or none for [`MARKER`]
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Set(text) | Self::Name(text) => Some(text),
+            Self::Marker => None,
+        }
+    }
 }
 
 pub fn check_value(value: &[u8]) -> Result<(), ValueProblem> {
@@ -1027,6 +1076,61 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_secret_without_a_text_is_replaced_by_its_name() {
+        assert_eq!(name_replacement("wifi-main"), Some("[WIFI-MAIN]".into()));
+        assert_eq!(name_replacement("Db_1.x"), Some("[DB_1.X]".into()));
+        let longest = "a".repeat(MAX_NAME_LEN);
+        assert_eq!(
+            name_replacement(&longest).map(|text| text.len()),
+            Some(MAX_NAME_LEN + 2)
+        );
+        for bad in [
+            "",
+            "a b",
+            "é",
+            "a\x1b",
+            "<x>",
+            &"a".repeat(MAX_NAME_LEN + 1),
+        ] {
+            assert_eq!(name_replacement(bad), None, "{bad:?}");
+        }
+
+        assert_eq!(
+            Replacement::of("db", None),
+            Replacement::Name("[DB]".into())
+        );
+        assert_eq!(
+            Replacement::of("db", Some("")),
+            Replacement::Name("[DB]".into())
+        );
+        assert_eq!(
+            Replacement::of("db", Some("<pw>")),
+            Replacement::Set("<pw>".into())
+        );
+        assert_eq!(
+            Replacement::of("db", Some("[MASKED]")).text(),
+            Some("[MASKED]")
+        );
+        // A text that fails the check is the marker, not the name
+        assert_eq!(Replacement::of("db", Some("\x1b[2J")), Replacement::Marker);
+        assert_eq!(Replacement::of("a b", None), Replacement::Marker);
+
+        // A text longer than an administrator may set is used as it is
+        let name = "n".repeat(MAX_NAME_LEN);
+        let text = name_replacement(&name).unwrap_or_default();
+        let p = Patterns::with_replacements([
+            (&b"value-one-1"[..], Some(text.as_bytes())),
+            (b"value-two-2", Some(text.as_bytes())),
+            (b"value-three", None),
+        ]);
+        assert_eq!(
+            p.mask(b"<value-one-1value-two-2>").into_owned(),
+            format!("<{text}>").into_bytes()
+        );
+        assert_eq!(&*p.mask(b"<value-one-1value-three>"), b"<[MASKED]>");
     }
 
     #[test]
