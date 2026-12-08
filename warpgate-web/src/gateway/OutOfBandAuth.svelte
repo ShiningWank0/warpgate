@@ -12,6 +12,7 @@
     import { errorStatus } from 'common/errors'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
+    import { handleReauthError } from 'common/reauth'
     import {
         ApiAuthState,
         ApprovalScope,
@@ -60,10 +61,19 @@
     }
 
     async function approve(scope: ApprovalScope) {
-        await api.approveAuth({
-            id: params.stateId,
-            approveAuthRequest: { scope },
-        })
+        try {
+            await api.approveAuth({
+                id: params.stateId,
+                approveAuthRequest: { scope },
+            })
+        } catch (err) {
+            // Approving needs a recent login: sign in again, which brings
+            // the user back to this page to approve
+            if (await handleReauthError(err)) {
+                await new Promise(() => undefined)
+            }
+            throw err
+        }
         resolved(ApiAuthState.Success)
     }
 

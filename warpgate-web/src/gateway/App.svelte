@@ -13,7 +13,7 @@
     import { reloadServerInfo, serverInfo } from 'gateway/lib/store'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
-    import Router, { push, type RouteDetail } from 'svelte-spa-router'
+    import Router, { push, type RouteDetail, router } from 'svelte-spa-router'
     import { wrap } from 'svelte-spa-router/wrap'
     import { type AuthStateResponseInternal, api } from './lib/api'
 
@@ -21,6 +21,8 @@
     let serverInfoPromise = reloadServerInfo()
     let webAuthRequests: AuthStateResponseInternal[] = $state([])
     let doNotShowAuthRequests = $state(false)
+    // The login page shows nothing at the top right, signed in or not
+    const onLoginPage = $derived(router.location === '/login')
 
     async function init() {
         await serverInfoPromise
@@ -160,27 +162,32 @@
                     <Brand />
                 </a>
 
-                <div class="ms-auto d-flex align-items-center">
-                    {#if $serverInfo?.username && !$serverInfo?.needsMfaSetup}
-                        <a href="/@warpgate/#/docs" class="me-3">
-                            Documentation
-                        </a>
-                    {/if}
-                    {#if $hasAdminAccess && !$serverInfo?.needsMfaSetup}
-                        <a
-                            href="/@warpgate/admin"
-                            class="btn btn-warning btn-sm d-flex align-items-center gap-1 me-3"
-                        >
-                            <Fa icon={faCog} class="mx-1" />
-                            <span class="me-1">Admin</span>
-                        </a>
-                    {/if}
+                {#if !onLoginPage}
+                    <div class="ms-auto d-flex align-items-center">
+                        {#if $serverInfo?.username &&
+                            !$serverInfo?.needsMfaSetup}
+                            <a href="/@warpgate/#/docs" class="me-3">
+                                Documentation
+                            </a>
+                        {/if}
+                        {#if $hasAdminAccess && !$serverInfo?.needsMfaSetup}
+                            <a
+                                href="/@warpgate/admin"
+                                class="btn btn-warning btn-sm d-flex align-items-center gap-1 me-3"
+                            >
+                                <Fa icon={faCog} class="mx-1" />
+                                <span class="me-1">Admin</span>
+                            </a>
+                        {/if}
 
-                    <AuthBar />
-                </div>
+                        <AuthBar />
+                    </div>
+                {/if}
             </div>
 
-            {#if !doNotShowAuthRequests && !$serverInfo?.needsMfaSetup}
+            {#if !onLoginPage &&
+                !doNotShowAuthRequests &&
+                !$serverInfo?.needsMfaSetup}
                 <RequestsButton class="mb-4" />
 
                 {#each webAuthRequests as authRequest (authRequest.id)}

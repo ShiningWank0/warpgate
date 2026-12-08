@@ -138,6 +138,22 @@
                 </HelpText>
             {/if}
 
+            <DurationInput
+                label="Login age limit for browser approval"
+                seconds={parameters.webApprovalLoginMaxAgeSeconds}
+                onChange={v => {
+                    // Always enforced: a cleared field keeps the saved value
+                    if (v !== undefined) {
+                        parameters.webApprovalLoginMaxAgeSeconds = v
+                    }
+                }}
+            />
+            <HelpText>
+                Users can approve their own logins in the browser only this soon
+                after signing in to the web UI; otherwise they sign in again
+                first. Rejecting is always possible. 1 minute to 1 day.
+            </HelpText>
+
             <FormGroup>
                 <label class="mb-2" for="mfaEnforcement">
                     MFA enforcement

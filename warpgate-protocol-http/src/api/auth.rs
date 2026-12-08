@@ -24,7 +24,9 @@ use warpgate_admin::approvals::{Approver, PendingApproval, resolve_pending_appro
 use warpgate_common::auth::{ApprovalKind, AuthCredential, AuthResult, AuthState, CredentialKind};
 use warpgate_common::helpers::username::username_eq_ci;
 use warpgate_common::{Secret, UserSessionId, WarpgateError};
-use warpgate_common_http::auth::{AuthenticatedRequestContext, UnauthenticatedRequestContext};
+use warpgate_common_http::auth::{
+    AuthenticatedRequestContext, UnauthenticatedRequestContext, web_approval_reauth_required,
+};
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{RequestAuthorization, SessionAuthorization};
 use warpgate_core::Services;
@@ -141,6 +143,27 @@ enum ApprovalActionResponse {
     Ok,
     #[oai(status = 404)]
     NotFound,
+}
+
+#[derive(ApiResponse)]
+enum ApproveActionResponse {
+    #[oai(status = 200)]
+    Ok,
+    /// Approving needs a recent web login (`web_approval_login_max_age_seconds`):
+    /// sign in again, then approve
+    #[oai(status = 401)]
+    ReauthRequired,
+    #[oai(status = 404)]
+    NotFound,
+}
+
+impl From<ApprovalActionResponse> for ApproveActionResponse {
+    fn from(response: ApprovalActionResponse) -> Self {
+        match response {
+            ApprovalActionResponse::Ok => Self::Ok,
+            ApprovalActionResponse::NotFound => Self::NotFound,
+        }
+    }
 }
 
 #[derive(ApiResponse)]
@@ -363,15 +386,24 @@ impl Api {
     async fn api_approve_auth(
         &self,
         ctx: AuthedSession,
+        session: &Session,
         id: Path<Uuid>,
         body: Json<ApproveAuthRequest>,
-    ) -> poem::Result<ApprovalActionResponse> {
+    ) -> poem::Result<ApproveActionResponse> {
+        // Only approving lets someone in, so only approving needs a recent
+        // login; a rejection is taken from any login. Checked before the
+        // request is looked up, so nothing is read or recorded for a login
+        // that is too old.
+        if ctx.auth.as_full_user().is_some() && web_approval_reauth_required(&ctx, session).await? {
+            return Ok(ApproveActionResponse::ReauthRequired);
+        }
         resolve_own_approval(
             &ctx,
             UserSessionId(*id),
             ApprovalDecision::Approved(body.scope),
         )
         .await
+        .map(Into::into)
     }
 
     #[oai(

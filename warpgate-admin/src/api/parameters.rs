@@ -154,6 +154,9 @@ struct ParameterValues {
     pub web_clients_enabled: bool,
     pub logo_etag: Option<String>,
     pub web_auth_max_age_seconds: Option<i64>,
+    /// How recent the user's web login must be for them to approve one of
+    /// their own logins in the browser
+    pub web_approval_login_max_age_seconds: i64,
     pub web_approval_grace_period_seconds: Option<i64>,
     // None = AuthStateStore's TIMEOUT
     pub admin_approval_timeout_seconds: Option<i64>,
@@ -216,6 +219,7 @@ impl ParameterValues {
             logo_etag: parameters.logo_etag(),
             web_clients_enabled: parameters.web_clients_enabled,
             web_auth_max_age_seconds: parameters.web_auth_max_age_seconds,
+            web_approval_login_max_age_seconds: parameters.web_approval_login_max_age_seconds,
             web_approval_grace_period_seconds: parameters.web_approval_grace_period_seconds,
             admin_approval_timeout_seconds: parameters.admin_approval_timeout_seconds,
             admin_approval_grace_period_seconds: parameters.admin_approval_grace_period_seconds,
@@ -341,6 +345,9 @@ struct ParameterUpdate {
     pub web_clients_enabled: Option<bool>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub web_auth_max_age_seconds: Option<Option<i64>>,
+    /// Always enforced, so it cannot be cleared
+    #[oai(validator(minimum(value = "60"), maximum(value = "86400")))]
+    pub web_approval_login_max_age_seconds: Option<i64>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub web_approval_grace_period_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
@@ -546,6 +553,8 @@ impl Api {
         parameters.banner = body.banner.clone().map_or(NotSet, Set);
         parameters.web_clients_enabled = body.web_clients_enabled.map_or(NotSet, Set);
         parameters.web_auth_max_age_seconds = body.web_auth_max_age_seconds.map_or(NotSet, Set);
+        parameters.web_approval_login_max_age_seconds =
+            body.web_approval_login_max_age_seconds.map_or(NotSet, Set);
         parameters.web_approval_grace_period_seconds =
             body.web_approval_grace_period_seconds.map_or(NotSet, Set);
         parameters.admin_approval_timeout_seconds =
@@ -964,6 +973,32 @@ mod tests {
         }));
         assert_eq!(set.rate_limit_bytes_per_second, Some(Some(1024)));
         assert_eq!(set.web_approval_grace_period_seconds, Some(Some(3600)));
+    }
+
+    #[test]
+    fn approval_login_age_stays_within_its_range() {
+        for seconds in [60, 300, 86_400] {
+            assert_eq!(
+                parse(json!({ "web_approval_login_max_age_seconds": seconds }))
+                    .web_approval_login_max_age_seconds,
+                Some(seconds)
+            );
+        }
+        // `null` leaves it as it is: it cannot be turned off
+        assert_eq!(
+            parse(json!({ "web_approval_login_max_age_seconds": null }))
+                .web_approval_login_max_age_seconds,
+            None
+        );
+        for value in [json!(59), json!(86_401), json!(0)] {
+            assert!(
+                ParameterUpdate::parse_from_json(Some(
+                    json!({ "web_approval_login_max_age_seconds": value })
+                ))
+                .is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

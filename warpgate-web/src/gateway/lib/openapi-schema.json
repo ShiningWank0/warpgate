@@ -229,6 +229,9 @@
           "200": {
             "description": ""
           },
+          "401": {
+            "description": "Approving needs a recent web login (`web_approval_login_max_age_seconds`):\nsign in again, then approve"
+          },
           "404": {
             "description": ""
           }
