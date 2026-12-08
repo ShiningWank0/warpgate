@@ -1896,16 +1896,24 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
 /// value registered for masking
 async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
     use warpgate_db_entities::{
-        MaskedSecret, RegisteredCommand, RoleCommand, TargetRoleAssignment,
+        MaskedSecret, MaskedSecretValue, RegisteredCommand, RoleCommand, TargetRoleAssignment,
     };
     let now = OffsetDateTime::now_utc();
-    MaskedSecret::ActiveModel {
+    let masked = MaskedSecret::ActiveModel {
         id: Set(Uuid::new_v4()),
         name: Set("reply-test".into()),
-        value: Set(secret.into()),
         replacement: Set(None),
         created: Set(now),
         updated: Set(now),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    MaskedSecretValue::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        secret_id: Set(masked.id),
+        value: Set(secret.into()),
+        created: Set(now),
     }
     .insert(db)
     .await

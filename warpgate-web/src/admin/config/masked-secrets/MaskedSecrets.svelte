@@ -1,6 +1,15 @@
 <script lang="ts">
+    import {
+        faArrowDown,
+        faArrowUp,
+        faPlus,
+    } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import { api, type MaskedSecret } from 'admin/lib/api'
+    import {
+        api,
+        type MaskedSecret,
+        type MaskedSecretValue,
+    } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import { adminPermissions } from 'admin/lib/store'
     import EmptyState from 'common/EmptyState.svelte'
@@ -8,15 +17,33 @@
     import ItemList, { type PaginatedResponse } from 'common/ItemList.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import { from, map, type Observable } from 'rxjs'
+    import Fa from 'svelte-fa'
+
+    // Values one secret may hold, saved and new together
+    const MAX_VALUES = 5
 
     let error: string | undefined = $state()
     let gen = $state(0)
-    // The secret being edited, or 'new'. A value typed here is never shown
-    // again once saved
+    // The secret being edited, or 'new'
     let editing: MaskedSecret | 'new' | undefined = $state()
     let name = $state('')
-    let value = $state('')
     let replacement = $state('')
+    // The saved values the secret keeps, numbered as listed when the edit
+    // began. A value is never shown, only its number
+    let saved: { n: number; value: MaskedSecretValue }[] = $state([])
+    // New values being typed. The order is for display only; the key keeps
+    // each field in place when it moves
+    let fields: { key: number; value: string }[] = $state([])
+    let nextKey = 0
+
+    // Empty fields are ignored
+    const typed = $derived(fields.map(f => f.value).filter(v => v !== ''))
+    // A secret keeps at least one value
+    const noValue = $derived(saved.length + typed.length === 0)
+
+    function field() {
+        return { key: nextKey++, value: '' }
+    }
 
     function load(): Observable<PaginatedResponse<MaskedSecret>> {
         return from(api.getMaskedSecrets()).pipe(
@@ -28,13 +55,27 @@
         editing = secret
         name = secret === 'new' ? '' : secret.name
         replacement = secret === 'new' ? '' : (secret.replacement ?? '')
-        value = ''
+        saved =
+            secret === 'new'
+                ? []
+                : secret.values.map((value, i) => ({ n: i + 1, value }))
+        fields = secret === 'new' ? [field()] : []
         error = undefined
     }
 
     function close() {
         editing = undefined
-        value = ''
+        fields = []
+        saved = []
+    }
+
+    function move(index: number, to: number) {
+        const moved = [...fields]
+        const [f] = moved.splice(index, 1)
+        if (f) {
+            moved.splice(to, 0, f)
+        }
+        fields = moved
     }
 
     async function save() {
@@ -42,15 +83,23 @@
         try {
             if (editing === 'new') {
                 await api.createMaskedSecret({
-                    createMaskedSecretRequest: { name, value, replacement },
+                    createMaskedSecretRequest: {
+                        name,
+                        values: typed,
+                        replacement,
+                    },
                 })
             } else if (editing) {
+                const kept = new Set(saved.map(s => s.value.id))
                 await api.updateMaskedSecret({
                     id: editing.id,
                     updateMaskedSecretRequest: {
                         name,
-                        value: value === '' ? undefined : value,
                         replacement,
+                        addValues: typed,
+                        removeValues: editing.values
+                            .map(v => v.id)
+                            .filter(id => !kept.has(id)),
                     },
                 })
             }
@@ -126,31 +175,96 @@
                     bind:value={replacement}
                 />
             </FormGroup>
-            <FormGroup>
-                {#if editing === 'new'}
-                    <Input
-                        type="textarea"
-                        rows={3}
-                        autocomplete="off"
-                        spellcheck={false}
-                        required
-                        placeholder="Value (at least 8 bytes)"
-                        bind:value
-                    />
-                {:else}
-                    <Input
-                        type="textarea"
-                        rows={3}
-                        autocomplete="off"
-                        spellcheck={false}
-                        placeholder="New value (leave empty to keep the current one)"
-                        bind:value
-                    />
-                {/if}
-            </FormGroup>
+            <div class="mb-3">
+                <div class="form-label">Values (up to 5)</div>
+                {#each saved as s (s.value.id)}
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <span class="flex-grow-1">Saved value {s.n}</span>
+                        <Button
+                            type="button"
+                            color="link"
+                            size="sm"
+                            onclick={() => {
+                                saved = saved.filter(
+                                    x => x.value.id !== s.value.id,
+                                )
+                            }}
+                        >
+                            Delete
+                        </Button>
+                    </div>
+                {/each}
+                {#each fields as f, index (f.key)}
+                    <div class="d-flex align-items-start gap-2 mb-2">
+                        <Input
+                            type="textarea"
+                            rows={2}
+                            autocomplete="off"
+                            spellcheck={false}
+                            placeholder="Value (at least 8 bytes)"
+                            bind:value={f.value}
+                        />
+                        {#if fields.length > 1}
+                            <Button
+                                type="button"
+                                color="link"
+                                size="sm"
+                                title="Move up"
+                                aria-label="Move up"
+                                disabled={index === 0}
+                                onclick={() => move(index, index - 1)}
+                            >
+                                <Fa icon={faArrowUp} />
+                            </Button>
+                            <Button
+                                type="button"
+                                color="link"
+                                size="sm"
+                                title="Move down"
+                                aria-label="Move down"
+                                disabled={index === fields.length - 1}
+                                onclick={() => move(index, index + 1)}
+                            >
+                                <Fa icon={faArrowDown} />
+                            </Button>
+                        {/if}
+                        {#if fields.length > 1 || editing !== 'new'}
+                            <Button
+                                type="button"
+                                color="link"
+                                size="sm"
+                                onclick={() => {
+                                    fields = fields.filter(x => x.key !== f.key)
+                                }}
+                            >
+                                Delete
+                            </Button>
+                        {/if}
+                    </div>
+                {/each}
+                <Button
+                    type="button"
+                    color="secondary"
+                    size="sm"
+                    disabled={saved.length + fields.length >= MAX_VALUES}
+                    onclick={() => {
+                        fields = [...fields, field()]
+                    }}
+                >
+                    <Fa icon={faPlus} class="me-1" />
+                    Add a value
+                </Button>
+            </div>
+            {#if noValue && editing !== 'new'}
+                <p class="text-danger small">Keep or add at least one value.</p>
+            {/if}
             <div class="d-flex gap-2">
-                <Button type="submit" color="primary">Save</Button>
-                <Button color="secondary" onclick={close}>Cancel</Button>
+                <Button type="submit" color="primary" disabled={noValue}>
+                    Save
+                </Button>
+                <Button type="button" color="secondary" onclick={close}>
+                    Cancel
+                </Button>
             </div>
         </form>
     {/if}

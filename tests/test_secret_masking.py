@@ -1,6 +1,7 @@
 """Registered secret values: write-only in the admin API, masked in what an
 SSH exec session sends to the client (stdout and stderr, whatever the
-chunking), in its recording, and in the logs."""
+chunking), in its recording, and in the logs. A secret is a name with one to
+five values."""
 
 import base64
 import json
@@ -63,37 +64,47 @@ class TestSecretMasking:
         wait_port(wg.http_port, recv=False)
         call = _caller(wg)
 
-        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        resp = call("POST", "/masked-secrets", json={"name": "db", "values": [SECRET]})
         assert resp.status_code == 201, resp.text
         assert SECRET not in resp.text
         created = resp.json()
-        assert set(created) == {"id", "name", "replacement", "created", "updated"}
+        assert set(created) == {"id", "name", "replacement", "values", "created", "updated"}
         assert created["replacement"] is None
+        assert [set(value) for value in created["values"]] == [{"id", "created"}]
 
         listed = call("GET", "/masked-secrets")
         assert listed.status_code == 200
         assert SECRET not in listed.text
         assert [s["name"] for s in listed.json()] == ["db"]
 
-        # Refused: too short, blank, a name taken
+        # Refused: too short, blank, none (empty or left out), six, a name taken
         for body, status in [
-            ({"name": "short", "value": "1234567"}, 400),
-            ({"name": "blank", "value": "        \n"}, 400),
-            ({"name": "db", "value": "another-value-123"}, 409),
+            ({"name": "short", "values": ["1234567"]}, 400),
+            ({"name": "blank", "values": ["        \n"]}, 400),
+            ({"name": "none", "values": []}, 400),
+            ({"name": "none"}, 400),
+            ({"name": "six", "values": [f"value-{i:04}" for i in range(6)]}, 400),
+            ({"name": "db", "values": ["another-value-123"]}, 409),
         ]:
             resp = call("POST", "/masked-secrets", json=body)
             assert resp.status_code == status, (body, resp.text)
 
-        # Rename only, then a new value
+        # Rename only, then a new value in place of the old one
         resp = call("PUT", f"/masked-secrets/{created['id']}", json={"name": "db-1"})
         assert resp.status_code == 200, resp.text
         resp = call(
             "PUT",
             f"/masked-secrets/{created['id']}",
-            json={"name": "db-1", "value": SECRET + "-new"},
+            json={
+                "name": "db-1",
+                "add_values": [SECRET + "-new"],
+                "remove_values": [created["values"][0]["id"]],
+            },
         )
         assert resp.status_code == 200, resp.text
         assert SECRET not in resp.text
+        (value,) = resp.json()["values"]
+        assert value["id"] != created["values"][0]["id"]
 
         resp = call("DELETE", f"/masked-secrets/{created['id']}")
         assert resp.status_code == 204
@@ -113,7 +124,7 @@ class TestSecretMasking:
         wait_port(wg.ssh_port)
         url = f"https://localhost:{wg.http_port}"
         call = _caller(wg)
-        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        resp = call("POST", "/masked-secrets", json={"name": "db", "values": [SECRET]})
         assert resp.status_code == 201, resp.text
 
         user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
@@ -173,20 +184,20 @@ class TestSecretMasking:
             resp = call(
                 "POST",
                 "/masked-secrets",
-                json={"name": "bad", "value": SECRET, "replacement": replacement},
+                json={"name": "bad", "values": [SECRET], "replacement": replacement},
             )
             assert resp.status_code == 400, (replacement, resp.text)
         resp = call(
             "POST",
             "/masked-secrets",
-            json={"name": "short", "value": short, "replacement": "<short-key>"},
+            json={"name": "short", "values": [short], "replacement": "<short-key>"},
         )
         assert resp.status_code == 201, resp.text
         short_id = resp.json()["id"]
         resp = call(
             "POST",
             "/masked-secrets",
-            json={"name": "db", "value": SECRET, "replacement": f"<{short}>"},
+            json={"name": "db", "values": [SECRET], "replacement": f"<{short}>"},
         )
         assert resp.status_code == 400, resp.text
         assert short not in resp.text
@@ -194,13 +205,13 @@ class TestSecretMasking:
         resp = call(
             "POST",
             "/masked-secrets",
-            json={"name": "db", "value": SECRET, "replacement": "<db-pw>"},
+            json={"name": "db", "values": [SECRET], "replacement": "<db-pw>"},
         )
         assert resp.status_code == 201, resp.text
         created = resp.json()
         assert created["replacement"] == "<db-pw>"
         assert SECRET not in resp.text
-        resp = call("POST", "/masked-secrets", json={"name": "other", "value": other})
+        resp = call("POST", "/masked-secrets", json={"name": "other", "values": [other]})
         assert resp.status_code == 201, resp.text
         listed = {s["name"]: s["replacement"] for s in call("GET", "/masked-secrets").json()}
         assert listed == {"db": "<db-pw>", "other": None, "short": "<short-key>"}
@@ -252,11 +263,104 @@ class TestSecretMasking:
         resp = call(
             "PUT",
             f"/masked-secrets/{short_id}",
-            json={"name": "short", "value": "short-xyz", "replacement": "<short-xyz>"},
+            json={
+                "name": "short",
+                "add_values": ["short-xyz"],
+                "replacement": "<short-xyz>",
+            },
         )
         assert resp.status_code == 400, resp.text
-        resp = call("POST", "/masked-secrets", json={"name": "s2", "value": "short-key"})
+        resp = call("POST", "/masked-secrets", json={"name": "s2", "values": ["short-key"]})
         assert resp.status_code == 400, resp.text
+
+    def test_several_values_under_one_name(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.http_port, recv=False)
+        wait_port(wg.ssh_port)
+        call = _caller(wg)
+        first, second = "Wifi-Main-Value-0001", "Wifi-Guest-Value-0002"
+
+        # The same value twice counts once; one held already is not added
+        resp = call("POST", "/masked-secrets", json={"name": "wifi", "values": [first, first]})
+        assert resp.status_code == 201, resp.text
+        secret = resp.json()
+        assert len(secret["values"]) == 1
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{secret['id']}",
+            json={"name": "wifi", "add_values": [second, first]},
+        )
+        assert resp.status_code == 200, resp.text
+        values = resp.json()["values"]
+        assert len(values) == 2
+        assert first not in resp.text and second not in resp.text
+
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+
+        def run(command):
+            client = processes.start_ssh_client(
+                f"{user.username}:{target.name}@localhost",
+                "-p",
+                str(wg.ssh_port),
+                *common_args,
+                command,
+                password="123",
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = client.communicate(timeout=timeout)
+            assert client.returncode == 0, stderr
+            return stdout.decode()
+
+        # Every value is replaced by the name, and a run of them is one run
+        out = run(f"echo 'a {first}'; echo 'b {second}'; echo 'c {first}{second}'")
+        assert first not in out and second not in out
+        assert "a [WIFI]\nb [WIFI]\nc [WIFI]\n" in out
+
+        # While both are registered, neither reaches the logs: the server's
+        # log holds this session (masked), and no value
+        logs = _logs_with(call, "SshExecRequested1", "c [WIFI]")
+        assert logs, "the exec request is not in the log"
+        assert first not in logs and second not in logs
+        assert _eventually(lambda: "c [WIFI]" in _log(wg)), "the session is not in the server log"
+        assert first not in _log(wg) and second not in _log(wg)
+        logs = _logs_with(call, "MaskedSecret", "values_added")
+        assert logs, "no audit entry with the values added"
+        assert first not in logs and second not in logs
+
+        # Refused: no value left, more than five
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{secret['id']}",
+            json={"name": "wifi", "remove_values": [v["id"] for v in values]},
+        )
+        assert resp.status_code == 400, resp.text
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{secret['id']}",
+            json={"name": "wifi", "add_values": [f"more-value-{i:04}" for i in range(4)]},
+        )
+        assert resp.status_code == 400, resp.text
+
+        # The oldest value removed is no longer masked; the other still is
+        resp = call(
+            "PUT",
+            f"/masked-secrets/{secret['id']}",
+            json={"name": "wifi", "remove_values": [values[0]["id"]]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert [v["id"] for v in resp.json()["values"]] == [values[1]["id"]]
+        assert f"d {first} [WIFI]\n" in run(f"echo 'd {first} {second}'")
+
+        # The audit counts the values, and never shows one
+        logs = _logs_with(call, "MaskedSecret", "values_removed")
+        assert logs, "no audit entry with the values removed"
+        assert first not in logs and second not in logs
+        # The value still registered stays out of the server's log; the one
+        # removed is no longer masked, so the later session shows it there
+        assert _eventually(lambda: f"d {first} [WIFI]" in _log(wg)), "the session is not in the server log"
+        assert second not in _log(wg)
 
     def test_a_role_can_show_the_values_to_the_client_only(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
@@ -266,7 +370,7 @@ class TestSecretMasking:
         wait_port(wg.ssh_port)
         url = f"https://localhost:{wg.http_port}"
         call = _caller(wg)
-        resp = call("POST", "/masked-secrets", json={"name": "db", "value": SECRET})
+        resp = call("POST", "/masked-secrets", json={"name": "db", "values": [SECRET]})
         assert resp.status_code == 201, resp.text
 
         user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
