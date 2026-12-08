@@ -74,6 +74,8 @@ impl Integration {
                 "posts.work_logs",
                 "alert_events",
                 "proxy",
+                "channels.login_approvals",
+                "posts.login_approvals",
             ],
         }
     }

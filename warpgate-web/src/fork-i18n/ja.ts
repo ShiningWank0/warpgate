@@ -476,6 +476,8 @@ const ja: Record<string, string> = {
     'You have no permission to change Slack settings.':
         'Slack の設定を変更する権限がありません。',
     'Workspace ID': 'ワークスペース ID',
+    'Post login approvals': 'ログインの承認を投稿',
+    'Login approvals channel ID': 'ログイン承認用チャンネル ID',
     Proxy: 'プロキシ',
     'App-level token': 'アプリレベルトークン',
     // admin/config/ldap/CreateLdapServer.svelte
