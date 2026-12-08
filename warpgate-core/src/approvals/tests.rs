@@ -1776,7 +1776,8 @@ mod delivery {
             SessionApprovalRequest::ApprovalRequestStatus::Pending
         );
 
-        // A policy that asks for the approval alone is ready at once
+        // A policy that asks for the approval alone never is: that login has
+        // proven nothing, so a chat approval would be its only check
         let other = UserSessionId(Uuid::new_v4());
         let alone = services.auth_state_store.lock().await.create(
             &other,
@@ -1787,7 +1788,7 @@ mod delivery {
             remembered_ip(),
         );
         assert!(advertise_user_request(&db, node, &alone).await.unwrap());
-        assert!(user_row(&db, other, "a-target").await.only_approval_left);
+        assert!(!user_row(&db, other, "a-target").await.only_approval_left);
     }
 
     /// A decision on a row as read settles that request only: once the

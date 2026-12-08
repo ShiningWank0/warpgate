@@ -21,14 +21,18 @@ fn needs_web_approval(state: &AuthState) -> bool {
     )
 }
 
-/// The web approval is the only credential the state still needs: every
-/// other one its policy asks for was given.
+/// The web approval is the only credential the state still needs, and the
+/// login has proven a stored credential (a password, a key, a code) on the
+/// way there. A login that has proven nothing is not such a login, even when
+/// its policy asks for the approval alone: nothing ties it to the user, so it
+/// is left to the user's own approval in the browser.
 fn needs_only_web_approval(state: &AuthState) -> bool {
-    matches!(
-        state.verify(),
-        AuthResult::Need(ref kinds)
-            if kinds.len() == 1 && kinds.contains(&CredentialKind::WebUserApproval)
-    )
+    state.has_verified_stored_credential()
+        && matches!(
+            state.verify(),
+            AuthResult::Need(ref kinds)
+                if kinds.len() == 1 && kinds.contains(&CredentialKind::WebUserApproval)
+        )
 }
 
 pub async fn try_web_approval_bypass(

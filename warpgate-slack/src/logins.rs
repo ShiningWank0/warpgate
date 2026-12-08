@@ -4,7 +4,8 @@
 //! `session_approval_requests` row. With login approvals switched on, each
 //! such question is posted to the login approvals channel once it is the
 //! only thing its login still needs (`only_approval_left`: the password, key
-//! or other credentials the user's policy asks for were given), with the
+//! or other credentials the user's policy asks for were given, and at least
+//! one was: a login that has proven nothing is never posted), with the
 //! user, protocol, target, address, security key and time, and Approve and
 //! Reject buttons. Agents never use the browser approval; their logins are
 //! never posted.

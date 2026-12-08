@@ -70,10 +70,12 @@ pub struct Model {
     /// only user approvals have these
     pub identification_string: Option<String>,
     pub match_digest: Option<String>,
-    /// A user approval that is the only thing its login still needs: every
-    /// other credential the user's policy asks for was given. Kept current
-    /// while the request is pending. Only such approvals are offered to the
-    /// chat integration.
+    /// A user approval that is the only thing its login still needs, on a
+    /// login that has proven at least one other credential (a password, a
+    /// key, a code). Never set for a login that has proven nothing, such as
+    /// one whose policy asks for the approval alone. Kept current while the
+    /// request is pending. Only such approvals are offered to the chat
+    /// integration.
     pub only_approval_left: bool,
     /// the spent ticket used for this session (for refund)
     pub ticket_id: Option<Uuid>,

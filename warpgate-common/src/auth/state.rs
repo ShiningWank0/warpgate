@@ -408,6 +408,16 @@ impl AuthState {
         self.current_verification_state()
     }
 
+    /// Whether this attempt has proven at least one stored credential (a
+    /// password, a key, a code). A web approval is not one: it has no stored
+    /// row.
+    #[must_use]
+    pub fn has_verified_stored_credential(&self) -> bool {
+        self.valid_credentials
+            .iter()
+            .any(|credential| credential.stored().is_some())
+    }
+
     /// Receives every verification-state change, including the terminal
     /// `Accepted` / `Rejected`. Sends happen while the state's lock is held,
     /// so subscribing under that lock cannot miss a transition.

@@ -105,7 +105,7 @@ pub struct ChatLogin {
     /// The approval is still waiting for a decision.
     pub pending: bool,
     /// The approval is the only thing the user's credential policy still
-    /// asks for: every other credential it needs was given.
+    /// asks for, and the login has proven at least one other credential.
     pub only_approval_left: bool,
     /// The login is an agent account's.
     pub agent: bool,
