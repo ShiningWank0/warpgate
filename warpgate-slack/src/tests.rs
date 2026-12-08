@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
+};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,18 +28,22 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
+use warpgate_common::auth::{ApprovalKind, ApprovalScope};
 use warpgate_common::{
-    ChatLanguage, RoleId, Secret, SlackConfig, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, NodeId, RoleId, Secret, SlackConfig, UserId, UserSessionId, WarpgateConfig,
+    WarpgateConfigStore,
 };
+use warpgate_core::approvals::ApprovalDecision;
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
-    AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, RequestableRole, Role, SlackPost,
-    SlackUserLink, TicketRequest, User, UserAdminRoleAssignment,
+    AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, RequestableRole, Role,
+    SessionApprovalRequest as Sar, SlackLoginPost, SlackPost, SlackUserLink, TicketRequest, User,
+    UserAdminRoleAssignment,
 };
 
 use crate::net::{Net, ProxyAddr, TestNet};
-use crate::press::{APPROVE_ACTION, DENY_ACTION};
+use crate::press::{APPROVE_ACTION, DENY_ACTION, LoginAction, login_button_value};
 use crate::{Bot, api, notices, notify};
 
 const BOT_TOKEN: &str = "xoxb-test-bot-token";
@@ -48,6 +54,7 @@ const APP: &str = "A0WARPGATE";
 const APPROVER: &str = "U0ALICE";
 const REQUESTER: &str = "U0BOB";
 const OUTSIDER: &str = "U0EVE";
+const BYSTANDER: &str = "U0CAROL";
 const WS_HOST: &str = "wss-primary.slack.com";
 
 // --- TLS --------------------------------------------------------------------
@@ -591,6 +598,7 @@ fn bot_with(db: &DatabaseConnection, net: &Net, slack: SlackConfig) -> Arc<Bot> 
         )
         .unwrap(),
         config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        services: None,
         app_id: RwLock::new(None),
         wake: Notify::new(),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
@@ -750,6 +758,9 @@ async fn requests_and_buttons_through_the_proxy() {
     link(&db, TEAM, REQUESTER, human).await;
     // The same Slack user ID in another workspace is someone else
     link(&db, "T0OTHER", OUTSIDER, approver).await;
+    // Linked, but without the permission to decide requests
+    let bystander = user(&db, "carol", false).await;
+    link(&db, TEAM, BYSTANDER, bystander).await;
     let agent = user(&db, "agent-ci", true).await;
     let listed = target(&db, "db-replica").await;
     let unlisted = target(&db, "prod-db").await;
@@ -869,20 +880,20 @@ async fn requests_and_buttons_through_the_proxy() {
     )
     .await;
     assert!(answer.contains("not linked"), "{answer}");
-    // The requester themself
+    // Linked without the permission to decide requests
     let answer = press_and_answer(
         &fake,
         &conn,
         &PressArgs {
             envelope: "e-4",
-            user: REQUESTER,
+            user: BYSTANDER,
             ts: &other_ts,
             request_id: own,
             ..ok
         },
     )
     .await;
-    assert!(answer.contains("your own request"), "{answer}");
+    assert!(answer.contains("may not decide requests"), "{answer}");
     // Not eligible for chat at all
     let elsewhere_ts = message_ts(&db, elsewhere).await;
     let answer = press_and_answer(
@@ -1036,6 +1047,30 @@ async fn requests_and_buttons_through_the_proxy() {
     .await;
     assert!(answer.starts_with("Approved"), "{answer}");
     assert_eq!(status(&db, fresh).await, TicketRequestStatus::Approved);
+    // The requester decides their own request too: they may decide requests
+    let mine = request(&db, human, listed).await;
+    notify::run_once(&bot).await.unwrap();
+    let mine_ts = message_ts(&db, mine).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn2,
+        &PressArgs {
+            envelope: "e-11",
+            user: REQUESTER,
+            ts: &mine_ts,
+            request_id: mine,
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.starts_with("Approved"), "{answer}");
+    let stored = TicketRequest::Entity::find_by_id(mine)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, TicketRequestStatus::Approved);
+    assert_eq!(stored.resolved_by_user_id, Some(human));
 
     // Every connection went through the proxy; none was made directly
     assert_eq!(trapped.load(Ordering::SeqCst), 0);
@@ -1403,6 +1438,7 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         db: db.clone(),
         config: config.clone(),
         secrets: secrets.clone(),
+        services: None,
         test: Some(test),
     };
     let agent = user(&db, "agent-ci", true).await;
@@ -1950,7 +1986,9 @@ fn a_switched_on_kind_needs_its_channel() {
         |c| c.posts.periodic_checks = Some(true),
         |c| c.posts.vulnerabilities = Some(true),
         |c| c.posts.work_logs = Some(true),
+        |c| c.posts.login_approvals = Some(true),
         |c| c.channels.alerts = Some("#alerts".into()),
+        |c| c.channels.login_approvals = Some("#logins".into()),
     ] {
         let mut c = slack_config(None);
         edit(&mut c);
@@ -1965,6 +2003,19 @@ fn a_switched_on_kind_needs_its_channel() {
     assert_eq!(s.notices.alerts_channel.as_deref(), Some(ALERTS));
     assert_eq!(s.notices.work_logs_channel, None);
     assert_eq!(s.notices.periodic_checks_channel, None);
+    // Login approvals are on only when switched on, not by a channel alone
+    c.channels.login_approvals = Some(LOGINS.into());
+    let s = Settings::from_config(&c, None).unwrap();
+    assert_eq!(s.login_approvals_channel, None);
+    c.posts.login_approvals = Some(true);
+    let s = Settings::from_config(&c, None).unwrap();
+    assert_eq!(s.login_approvals_channel.as_deref(), Some(LOGINS));
+    // The approvals channel may be used for them too
+    c.channels.login_approvals = Some(CHANNEL.into());
+    let s = Settings::from_config(&c, None).unwrap();
+    assert_eq!(s.login_approvals_channel.as_deref(), Some(CHANNEL));
+    c.posts.login_approvals = None;
+    c.channels.login_approvals = None;
     // Switched off, a switch may wait for its channel
     c.enabled = false;
     c.posts.periodic_checks = Some(true);
@@ -2330,5 +2381,464 @@ async fn the_reply_is_split_masked_and_rewritten_in_place() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+// --- Login approvals --------------------------------------------------------
+
+const LOGINS: &str = "C0LOGINS";
+
+/// An administrator role that may approve sessions (and nothing about
+/// ticket requests)
+async fn grant_session_approval(db: &DatabaseConnection, user_id: UserId) {
+    let role = Uuid::new_v4();
+    AdminRole::ActiveModel {
+        id: Set(role),
+        name: Set(format!("session-approvers-{role}")),
+        description: Set(String::new()),
+        builtin: Set(false),
+        targets_create: Set(false),
+        targets_edit: Set(false),
+        targets_delete: Set(false),
+        users_create: Set(false),
+        users_edit: Set(false),
+        users_delete: Set(false),
+        access_roles_create: Set(false),
+        access_roles_edit: Set(false),
+        access_roles_delete: Set(false),
+        access_roles_assign: Set(false),
+        sessions_view: Set(true),
+        sessions_terminate: Set(false),
+        approve_sessions: Set(true),
+        recordings_view: Set(false),
+        tickets_create: Set(false),
+        tickets_delete: Set(false),
+        config_edit: Set(false),
+        admin_roles_manage: Set(false),
+        ticket_requests_manage: Set(false),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    UserAdminRoleAssignment::ActiveModel {
+        user_id: Set(user_id),
+        admin_role_id: Set(role),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+/// A login of `name` to `target` asking for its browser approval with
+/// `key`; `ready` when nothing else is left to give
+async fn login_question(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    name: &str,
+    target: &str,
+    key: &str,
+    ready: bool,
+) -> UserSessionId {
+    let session_id = UserSessionId(Uuid::new_v4());
+    Sar::upsert_request(
+        db,
+        Sar::NewRequest {
+            session_id,
+            target: target.into(),
+            node_id: NodeId(Uuid::new_v4()),
+            protocol: "SSH".into(),
+            username: name.into(),
+            user_id,
+            remote_address: Some("203.0.113.7:50022".into()),
+            match_digest: None,
+            started: OffsetDateTime::now_utc(),
+            about: Sar::RequestAsk::User {
+                identification_string: key.into(),
+                only_approval_left: ready,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    session_id
+}
+
+async fn login_row(db: &DatabaseConnection, session_id: UserSessionId) -> Sar::Model {
+    Sar::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.session_id == session_id)
+        .unwrap()
+}
+
+async fn login_post(
+    db: &DatabaseConnection,
+    session_id: UserSessionId,
+) -> Option<SlackLoginPost::Model> {
+    SlackLoginPost::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.session_id == session_id)
+}
+
+/// The messages posted to the login approvals channel
+async fn login_messages(api: &FakeApi) -> Vec<Value> {
+    api.calls("chat.postMessage")
+        .await
+        .into_iter()
+        .filter(|c| c.body["channel"] == LOGINS)
+        .map(|c| c.body)
+        .collect()
+}
+
+/// The last update of the message `ts`
+async fn last_update(api: &FakeApi, ts: &str) -> Option<Value> {
+    api.calls("chat.update")
+        .await
+        .into_iter()
+        .map(|c| c.body)
+        .filter(|b| b["ts"] == ts)
+        .last()
+}
+
+fn has_buttons(body: &Value) -> bool {
+    body["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "actions")
+}
+
+/// Logins waiting for their browser approval are posted only when switched
+/// on, only once nothing else is left, never an agent's, and once. A press
+/// decides only for a linked account allowed to approve sessions, whoever's
+/// login it is, on the right channel and message, once, for this one
+/// connection. The message shows how it ended: decided in Slack or in the
+/// browser, or cancelled.
+#[tokio::test]
+async fn login_approvals_are_posted_and_decided_once() {
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    // The channel alone does not switch login approvals on
+    config.channels.login_approvals = Some(LOGINS.into());
+    let bot = bot_with(&db, &net, config);
+
+    let approver = user(&db, "alice", false).await;
+    grant_session_approval(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    // May decide ticket requests, not sessions
+    let bystander = user(&db, "carol", false).await;
+    grant_request_management(&db, bystander).await;
+    link(&db, TEAM, BYSTANDER, bystander).await;
+    let bob = user(&db, "bob <@U0EVE> https://evil.example", false).await;
+    let agent = user(&db, "agent-ci", true).await;
+
+    let ready = login_question(
+        &db,
+        bob,
+        "bob <@U0EVE> https://evil.example",
+        "db-1",
+        "AB12",
+        true,
+    )
+    .await;
+    let waiting = login_question(&db, bob, "bob", "db-2", "CD34", false).await;
+    let agents = login_question(&db, agent, "agent-ci", "db-1", "EF56", true).await;
+    let own = login_question(&db, approver, "alice", "", "GH78", true).await;
+    let from_browser = login_question(&db, bob, "bob", "db-3", "JK90", true).await;
+    let cancelled = login_question(&db, bob, "bob", "db-4", "LM12", true).await;
+
+    notify::run_once(&bot).await.unwrap();
+    assert!(login_messages(&fake).await.is_empty());
+    assert!(login_post(&db, ready).await.is_none());
+
+    save_tokens(&db, json!({"posts": {"login_approvals": true}}), None, None).await;
+    notify::run_once(&bot).await.unwrap();
+    // Again, and from a second instance (a restart or another node): no
+    // second post
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot_with(&db, &net, {
+        let mut c = slack_config(None);
+        c.channels.login_approvals = Some(LOGINS.into());
+        c
+    }))
+    .await
+    .unwrap();
+
+    let posted = login_messages(&fake).await;
+    assert_eq!(posted.len(), 4, "{posted:#?}");
+    assert!(login_post(&db, waiting).await.is_none());
+    assert!(login_post(&db, agents).await.is_none());
+    let post = login_post(&db, ready).await.unwrap();
+    let ts = post.message_ts.clone().unwrap();
+    let body = posted
+        .iter()
+        .find(|b| b.to_string().contains(&post.id.to_string()))
+        .unwrap();
+    assert_eq!(body["text"], "Warpgate: login approval requested");
+    let shown = body["blocks"].to_string();
+    for line in [
+        "Protocol: SSH",
+        "Target: db-1",
+        "From: 203.0.113.7:50022",
+        "Security key: A B 1 2",
+        "Requested: ",
+    ] {
+        assert!(shown.contains(line), "{line} in {shown}");
+    }
+    // Text from the login is neither a mention nor a link
+    assert!(!shown.contains("<@U0EVE>"), "{shown}");
+    assert!(!shown.contains("https://evil"), "{shown}");
+    assert!(has_buttons(body));
+    assert!(!body.to_string().contains("CD34"));
+
+    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+
+    let conn = &conn;
+    let api = fake.clone();
+    let login_press = move |envelope: &'static str,
+                            user: &'static str,
+                            channel: &'static str,
+                            ts: String,
+                            action: LoginAction,
+                            post_id: Uuid| {
+        let fake = api.clone();
+        async move {
+            press_value_and_answer(
+                &fake,
+                conn,
+                &PressArgs {
+                    envelope,
+                    team: TEAM,
+                    user,
+                    channel,
+                    ts: &ts,
+                    action: action.action_id(),
+                    request_id: post_id,
+                },
+                Some(&login_button_value(action, post_id)),
+            )
+            .await
+        }
+    };
+
+    // Not linked
+    let answer = login_press(
+        "l-1",
+        OUTSIDER,
+        LOGINS,
+        ts.clone(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    // Linked, without the permission to approve sessions
+    let answer = login_press(
+        "l-2",
+        BYSTANDER,
+        LOGINS,
+        ts.clone(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Warpgate user may not approve sessions."
+    );
+    // Another channel
+    let answer = login_press(
+        "l-3",
+        APPROVER,
+        CHANNEL,
+        ts.clone(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert_eq!(answer, "Not done: requests are decided in another channel.");
+    // Another message
+    let answer = login_press(
+        "l-4",
+        APPROVER,
+        LOGINS,
+        "1.000001".into(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert!(answer.starts_with("Not done: "), "{answer}");
+    assert_eq!(
+        login_row(&db, ready).await.status,
+        Sar::ApprovalRequestStatus::Pending
+    );
+
+    // Approved, for this one connection; a second press decides nothing
+    let answer = login_press(
+        "l-5",
+        APPROVER,
+        LOGINS,
+        ts.clone(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert_eq!(answer, "Login approved.");
+    let answer = login_press(
+        "l-6",
+        APPROVER,
+        LOGINS,
+        ts.clone(),
+        LoginAction::Reject,
+        post.id,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: the login was already decided or has ended."
+    );
+    let row = login_row(&db, ready).await;
+    assert_eq!(row.status, Sar::ApprovalRequestStatus::Approved);
+    assert_eq!(row.scope, Some(ApprovalScope::Once));
+    assert_eq!(row.resolved_by_user_id, Some(approver));
+    assert_eq!(row.resolved_by_username.as_deref(), Some("alice"));
+
+    // The approver's own login: whose login it is does not matter
+    let own_post = login_post(&db, own).await.unwrap();
+    let answer = login_press(
+        "l-7",
+        APPROVER,
+        LOGINS,
+        own_post.message_ts.clone().unwrap(),
+        LoginAction::Reject,
+        own_post.id,
+    )
+    .await;
+    assert_eq!(answer, "Login rejected.");
+    assert_eq!(
+        login_row(&db, own).await.status,
+        Sar::ApprovalRequestStatus::Rejected
+    );
+
+    // Decided in the browser; cancelled
+    assert!(
+        warpgate_core::approvals::record_decision(
+            &db,
+            from_browser,
+            ApprovalKind::User,
+            "db-3",
+            ApprovalDecision::Approved(ApprovalScope::Once),
+            Sar::ApprovalActor {
+                username: Some("alice".into()),
+                user_id: approver,
+            },
+        )
+        .await
+        .unwrap()
+    );
+    Sar::Entity::update_many()
+        .col_expr(
+            Sar::Column::Status,
+            sea_orm::sea_query::Expr::value(Sar::ApprovalRequestStatus::Abandoned),
+        )
+        .filter(Sar::Column::SessionId.eq(cancelled))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+
+    let shown_as = |session_id: UserSessionId| {
+        let db = db.clone();
+        let fake = fake.clone();
+        async move {
+            let ts = login_post(&db, session_id)
+                .await
+                .unwrap()
+                .message_ts
+                .unwrap();
+            let mut update = None;
+            for _ in 0..200 {
+                update = last_update(&fake, &ts).await;
+                if update.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            update.expect("the message was not rewritten")
+        }
+    };
+    let update = shown_as(ready).await;
+    assert_eq!(update["text"], "Warpgate: login approved");
+    assert!(update["blocks"].to_string().contains("Decided by: alice"));
+    assert!(!has_buttons(&update));
+    let update = shown_as(own).await;
+    assert_eq!(update["text"], "Warpgate: login rejected");
+    assert!(!has_buttons(&update));
+    let update = shown_as(from_browser).await;
+    assert_eq!(update["text"], "Warpgate: login approved");
+    assert!(update["blocks"].to_string().contains("Decided by: alice"));
+    assert!(!has_buttons(&update));
+    let update = shown_as(cancelled).await;
+    assert_eq!(update["text"], "Warpgate: login approval closed");
+    assert!(!has_buttons(&update));
+
+    // Rewritten once: a later scan changes nothing
+    let updates = fake.calls("chat.update").await.len();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(fake.calls("chat.update").await.len(), updates);
+    assert_eq!(login_messages(&fake).await.len(), 4);
+
+    // Switched off: a press decides nothing
+    let pending = login_question(&db, bob, "bob", "db-5", "NP34", true).await;
+    notify::run_once(&bot).await.unwrap();
+    let pending_post = login_post(&db, pending).await.unwrap();
+    save_tokens(
+        &db,
+        json!({"posts": {"login_approvals": false}}),
+        None,
+        None,
+    )
+    .await;
+    let answer = login_press(
+        "l-8",
+        APPROVER,
+        LOGINS,
+        pending_post.message_ts.clone().unwrap(),
+        LoginAction::Approve,
+        pending_post.id,
+    )
+    .await;
+    assert_eq!(answer, "Not done: login approval in Slack is off.");
+    assert_eq!(
+        login_row(&db, pending).await.status,
+        Sar::ApprovalRequestStatus::Pending
     );
 }

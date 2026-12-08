@@ -111,6 +111,20 @@ jobs:
         env:
           KANI_SUITE: recording
 
+  verify-chat-login-approval:
+    name: Kani proofs of login approvals from Slack
+    runs-on: ubuntu-24.04
+    # Above the 50 min worst case of the per-run limits in security/kani/check.sh
+    # with KANI_SUITE=login.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash security/kani/check.sh
+        env:
+          KANI_SUITE: login
+
   test-ticket-transactions:
     name: SQLite ticket transaction tests
     runs-on: ubuntu-24.04
