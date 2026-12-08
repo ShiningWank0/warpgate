@@ -114,7 +114,10 @@ Administrators with the ticket-request permission decide in
 **Status → Requests**, or with the Slack or Discord buttons. Approval reads
 the settings again: a role that is no longer requestable, or a requester
 who no longer meets its requirement, is refused, and the duration is capped
-by the maximum in force at that moment. The grant starts at approval.
+by the maximum in force at that moment. A request filed by an account an
+administrator has since disabled stays pending and is not approved, here or
+in chat, until the account is enabled again; it can be denied. The grant
+starts at approval.
 Approval never shortens a grant the requester already has and never turns a
 standing assignment into a time-limited one. Each decision is audited
 (`TicketApprovalDecided1`, and `TicketRoleGranted1` for the grant).

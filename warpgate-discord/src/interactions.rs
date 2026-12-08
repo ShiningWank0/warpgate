@@ -227,6 +227,11 @@ async fn decide(
     };
     let link = DiscordUserLink::Entity::find()
         .filter(DiscordUserLink::Column::DiscordUserId.eq(discord_user_id.clone()))
+        // A disabled account presses like an unlinked one
+        .filter(
+            DiscordUserLink::Column::UserId
+                .in_subquery(warpgate_db_entities::User::Entity::enabled_ids()),
+        )
         .one(&bot.db)
         .await?;
     let decider = match &link {

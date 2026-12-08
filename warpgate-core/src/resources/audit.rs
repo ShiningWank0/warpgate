@@ -488,6 +488,7 @@ mod tests {
             allowed_ip_ranges: ranges,
             provider: None,
             is_agent: false,
+            disabled: false,
         }
     }
 

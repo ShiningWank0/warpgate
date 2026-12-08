@@ -17,10 +17,10 @@ use warpgate_common::agent_policy::{
     AGENT_TOKEN_PREFIX, ExpiryRejection, MAX_LIVE_CREDENTIALS_PER_AGENT, check_credential_expiry,
 };
 use warpgate_common::helpers::hash::{generate_ticket_secret, hash_secret};
-use warpgate_common::{Secret, User, UserId, WarpgateError};
+use warpgate_common::{Protocol, Secret, User, UserId, WarpgateError};
 use warpgate_db_entities::{AgentCredential, User as UserEntity, begin_write};
 
-use crate::auth_state_store::{normalize_ip, vet_credential_bearer};
+use crate::auth_state_store::{normalize_ip, refused_for_disabled_account, vet_credential_bearer};
 use crate::logging::AuditEvent;
 use crate::login_protection::LoginProtectionService;
 
@@ -180,6 +180,12 @@ pub async fn authenticate_agent_token(
     // Account lockout and the agent's own allowed_ip_ranges, as for every
     // non-interactive credential.
     if !vet_credential_bearer(login_protection, &user, client_ip).await? {
+        return Ok(None);
+    }
+
+    // A disabled account reaches no part of the agent API (report submission
+    // included). Its per-entry-point settings are not read here.
+    if refused_for_disabled_account(&user, Protocol::Http, "agent credential", client_ip) {
         return Ok(None);
     }
 
@@ -453,6 +459,7 @@ mod db_tests {
             allowed_ip_ranges: Set(serde_json::Value::Null),
             provider: Set(None),
             is_agent: Set(is_agent),
+            disabled: Set(false),
         }
         .insert(db)
         .await
@@ -1235,5 +1242,249 @@ mod db_tests {
             "login",
             None
         ));
+    }
+    // A disabled account (`users.disabled`), a person's or an agent's.
+
+    async fn set_account_disabled(db: &DatabaseConnection, user: UserId, disabled: bool) {
+        let mut model = User::Entity::find_by_id(user)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        model.disabled = Set(disabled);
+        model.update(db).await.unwrap();
+    }
+
+    /// The `EntryPointRefused1` events recorded for `username` by `via`.
+    fn refusals(username: &str, via: &str) -> Vec<std::collections::HashMap<&'static str, String>> {
+        crate::approvals::tests::audit_events()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|values| {
+                values.get("_type").map(String::as_str) == Some("EntryPointRefused1")
+                    && values.get("username").map(String::as_str) == Some(username)
+                    && values.get("via").map(String::as_str) == Some(via)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A disabled person is refused at every entry point with every
+    /// credential they hold, and the audit log says the account is disabled.
+    /// Enabled again, the account is exactly as before: its per-entry
+    /// settings still refuse where they did, and its credentials work.
+    #[tokio::test]
+    async fn security_invariant_a_disabled_person_is_refused_everywhere_until_enabled() {
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        crate::approvals::tests::audit_events();
+        let (key, _) = second_factor_setup(&db, "disabled-person", false).await;
+        let id = crate::fork_user_names::find_user(&db, "disabled-person")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut model = User::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        let policy = serde_json::json!({"ssh": ["publickey", "otp"], "disabled": ["mysql"]});
+        model.credential_policy = Set(policy.clone());
+        model.update(&db).await.unwrap();
+        let provider = DatabaseConfigProvider::new(&db);
+        let everything = kinds(&[
+            CredentialKind::Password,
+            CredentialKind::PublicKey,
+            CredentialKind::Totp,
+            CredentialKind::Sso,
+            CredentialKind::WebUserApproval,
+            CredentialKind::Certificate,
+        ]);
+        let user = || async {
+            warpgate_common::User::try_from(
+                User::Entity::find_by_id(id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+
+        set_account_disabled(&db, id, true).await;
+        // The credentials themselves are kept
+        assert!(
+            provider
+                .validate_credential("disabled-person", &key)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let gate = provider
+            .get_credential_policy("disabled-person", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        let disabled = user().await;
+        assert!(disabled.disabled);
+        for protocol in Protocol::all() {
+            assert!(
+                matches!(
+                    gate.is_sufficient(protocol, &everything),
+                    CredentialPolicyResponse::Refused
+                ),
+                "{protocol:?}"
+            );
+            for via in ["login", "ticket", "API token", "Kubernetes credential"] {
+                assert!(crate::auth_state_store::refused_at_entry_point(
+                    &disabled, protocol, via, None
+                ));
+            }
+        }
+        let logged = refusals("disabled-person", "login");
+        assert_eq!(logged.len(), Protocol::all().count());
+        assert!(
+            logged
+                .iter()
+                .all(|v| v.get("account_disabled").map(String::as_str) == Some("true"))
+        );
+
+        set_account_disabled(&db, id, false).await;
+        let enabled = user().await;
+        assert_eq!(
+            serde_json::to_value(&enabled.credential_policy).unwrap(),
+            policy,
+            "the per-entry settings are as they were"
+        );
+        let gate = provider
+            .get_credential_policy("disabled-person", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            gate.is_sufficient(
+                Protocol::Ssh,
+                &kinds(&[CredentialKind::PublicKey, CredentialKind::Totp])
+            ),
+            CredentialPolicyResponse::Ok
+        ));
+        assert!(matches!(
+            gate.is_sufficient(Protocol::MySql, &everything),
+            CredentialPolicyResponse::Refused
+        ));
+        assert!(!crate::auth_state_store::refused_at_entry_point(
+            &enabled,
+            Protocol::Ssh,
+            "per-entry check",
+            None
+        ));
+        assert!(crate::auth_state_store::refused_at_entry_point(
+            &enabled,
+            Protocol::MySql,
+            "per-entry check",
+            None
+        ));
+        let per_entry = refusals("disabled-person", "per-entry check");
+        assert_eq!(per_entry.len(), 1);
+        assert_eq!(
+            per_entry[0].get("account_disabled").map(String::as_str),
+            Some("false")
+        );
+    }
+
+    /// A disabled agent's credentials reach no part of the agent API (report
+    /// submission included), and its key does not log it in on SSH. Enabled
+    /// again, the same credential works.
+    #[tokio::test]
+    async fn security_invariant_a_disabled_agent_is_refused_by_the_agent_api_and_on_ssh() {
+        use warpgate_common::auth::{CredentialKind, CredentialPolicyResponse};
+
+        use crate::{ConfigProvider, DatabaseConfigProvider};
+
+        let db = db().await;
+        crate::approvals::tests::audit_events();
+        let lp = LoginProtectionService::new(db.clone()).await.unwrap();
+        let (_, _) = second_factor_setup(&db, "agent-off", true).await;
+        let bot = crate::fork_user_names::find_user(&db, "agent-off")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let (_, secret) = create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
+            .await
+            .unwrap();
+        let provider = DatabaseConfigProvider::new(&db);
+
+        set_account_disabled(&db, bot, true).await;
+        assert!(
+            authenticate_agent_token(&db, &lp, secret.expose_secret(), ip("192.0.2.1"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let logged = refusals("agent-off", "agent credential");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].get("account_disabled").map(String::as_str),
+            Some("true")
+        );
+        let gate = provider
+            .get_credential_policy("agent-off", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            gate.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::PublicKey])),
+            CredentialPolicyResponse::Refused
+        ));
+
+        set_account_disabled(&db, bot, false).await;
+        let agent = authenticate_agent_token(&db, &lp, secret.expose_secret(), ip("192.0.2.1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(agent.user.id, bot);
+        let gate = provider
+            .get_credential_policy("agent-off", &SSH_KINDS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            gate.is_sufficient(Protocol::Ssh, &kinds(&[CredentialKind::PublicKey])),
+            CredentialPolicyResponse::Ok
+        ));
+    }
+
+    /// The agent API does not read an agent's per-entry settings: only a
+    /// disabled account closes it.
+    #[tokio::test]
+    async fn a_disabled_http_entry_point_does_not_close_the_agent_api() {
+        let db = db().await;
+        let lp = LoginProtectionService::new(db.clone()).await.unwrap();
+        let bot = account(&db, "agent-http-off", true).await;
+        let mut model = User::Entity::find_by_id(bot)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        model.credential_policy = Set(serde_json::json!({"disabled": ["http"]}));
+        model.update(&db).await.unwrap();
+        let (_, secret) = create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
+            .await
+            .unwrap();
+        assert!(
+            authenticate_agent_token(&db, &lp, secret.expose_secret(), None)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

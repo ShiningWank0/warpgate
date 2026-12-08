@@ -1,8 +1,9 @@
 //! Entry points (protocols) an administrator has disabled for a user, and the
 //! gate every way in goes through: a login's credential policy, a ticket and
-//! an API token. The Kani harness `security/kani/entry_point_policy.rs` checks
-//! it for every set of disabled entry points and every answer of the policy
-//! behind it. This file uses only `core`.
+//! an API token. A disabled account is closed at every entry point. The Kani
+//! harness `security/kani/entry_point_policy.rs` checks it for every set of
+//! disabled entry points, both states of the account and every answer of the
+//! policy behind it. This file uses only `core`.
 
 /// A way into Warpgate. One per `Protocol`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,29 @@ pub struct DisabledEntryPoints(u8);
 
 impl DisabledEntryPoints {
     pub const NONE: Self = Self(0);
+
+    /// Every entry point.
+    pub const ALL: Self = {
+        let mut bits = 0;
+        let mut rest: &[EntryPoint] = &EntryPoint::ALL;
+        while let [entry, tail @ ..] = rest {
+            bits |= entry.bit();
+            rest = tail;
+        }
+        Self(bits)
+    };
+
+    /// The entry points closed to an account: every one while an
+    /// administrator has disabled the whole account, otherwise `per_entry`,
+    /// the ones disabled one by one (kept as they are for when the account
+    /// is enabled again).
+    #[must_use]
+    pub const fn for_account(account_disabled: bool, per_entry: Self) -> Self {
+        if account_disabled {
+            return Self::ALL;
+        }
+        per_entry
+    }
 
     #[must_use]
     pub const fn with(self, entry: EntryPoint) -> Self {

@@ -135,6 +135,32 @@
         }
     }
 
+    async function toggleDisabled() {
+        if (!agent) {
+            return
+        }
+        const disabled = !agent.disabled
+        if (
+            disabled &&
+            !confirm(
+                `Disable ${agent.username}? Their open sessions are closed.`,
+            )
+        ) {
+            return
+        }
+        error = null
+        try {
+            const updated = await api.setAgentDisabled({
+                id: params.id,
+                accountDisabledRequest: { disabled },
+            })
+            // Unsaved edits on the page stay
+            agent.disabled = updated.disabled
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
+
     async function remove() {
         if (
             !agent ||
@@ -266,9 +292,20 @@
                     disabled={!$adminPermissions.usersEdit}
                     >Save</AsyncButton
                 >
+                <AsyncButton
+                    color="warning"
+                    class="ms-auto"
+                    click={toggleDisabled}
+                    disabled={!$adminPermissions.usersEdit}
+                >
+                    {#if agent.disabled}
+                        Enable
+                    {:else}
+                        Disable
+                    {/if}
+                </AsyncButton>
                 <Button
                     color="danger"
-                    class="ms-auto"
                     on:click={remove}
                     disabled={!$adminPermissions.usersDelete}
                     >Delete agent</Button

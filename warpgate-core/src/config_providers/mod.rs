@@ -903,4 +903,33 @@ mod tests {
         // can't be reached from a state that never passed the policy.
         assert!(AuthorizedIdentity::from_auth_state(&auth_state(false)).is_none());
     }
+    /// A ticket of a disabled account lets nobody in; it is kept, and works
+    /// again once the account is enabled.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_disabled_accounts_ticket_is_refused_until_enabled() {
+        use sea_orm::sea_query::Expr;
+
+        let (db, login_protection, _target, ticket_id, secret) = ticket_fixture(false, None).await;
+        let validate = || validate_ticket(&db, &login_protection, &secret, None, Protocol::Http);
+        let set_disabled = |disabled: bool| {
+            e::User::Entity::update_many()
+                .col_expr(e::User::Column::Disabled, Expr::value(disabled))
+                .exec(&db)
+        };
+        assert!(validate().await.unwrap().is_some());
+
+        set_disabled(true).await.unwrap();
+        assert!(validate().await.unwrap().is_none());
+        assert!(
+            e::Ticket::Entity::find_by_id(ticket_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        set_disabled(false).await.unwrap();
+        assert!(validate().await.unwrap().is_some());
+    }
 }

@@ -500,6 +500,13 @@ pub async fn approve_ticket_request(
     let Some(user) = User::Entity::find_by_id(request.user_id).one(&txn).await? else {
         return Err(WarpgateError::UserNotFound(request.user_id.to_string()));
     };
+    // The one check for every surface (admin interface and API, Slack,
+    // Discord): the request stays pending and can still be denied
+    if user.disabled {
+        return Err(WarpgateError::InvalidRequest(
+            "The requester's account is disabled".into(),
+        ));
+    }
     // Locked so that the role cannot become heavier between this check and
     // the commit
     let Some(role) = Role::Entity::find_by_id(role_id)
