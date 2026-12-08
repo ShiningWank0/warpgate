@@ -65,6 +65,55 @@ fn login_too_old(
     }
 }
 
+/// Bounds of `web_approval_login_max_age_seconds`, also enforced by the admin
+/// API; a stored value outside them is clamped
+pub const APPROVAL_LOGIN_MAX_AGE_RANGE: std::ops::RangeInclusive<u64> = 60..=86_400;
+
+/// Whether the caller's web login is too old to approve one of their own
+/// logins (`web_approval_login_max_age_seconds`). Only deciding is gated, and
+/// only approving: rejecting stays possible with any login.
+pub async fn web_approval_reauth_required(
+    ctx: &AuthenticatedRequestContext,
+    session: &Session,
+) -> Result<bool, WarpgateError> {
+    let max_age = ctx
+        .parameters()
+        .await?
+        .web_approval_login_max_age_seconds
+        .cast_unsigned();
+
+    Ok(approval_login_too_old(
+        &ctx.auth,
+        session.get::<u64>(AUTH_TIME_SESSION_KEY),
+        now_unix(),
+        max_age,
+    ))
+}
+
+/// Unlike [`login_too_old`], only a user's own cookie session can be recent
+/// enough: a token, a ticket, the admin token and a cluster peer never are.
+fn approval_login_too_old(
+    auth: &RequestAuthorization,
+    auth_time: Option<u64>,
+    now: u64,
+    max_age: u64,
+) -> bool {
+    let max_age = max_age.clamp(
+        *APPROVAL_LOGIN_MAX_AGE_RANGE.start(),
+        *APPROVAL_LOGIN_MAX_AGE_RANGE.end(),
+    );
+    match auth {
+        RequestAuthorization::Session(SessionAuthorization::User { .. }) => {
+            auth_time.is_none_or(|auth_time| now.saturating_sub(auth_time) >= max_age)
+        }
+        RequestAuthorization::Session(SessionAuthorization::Ticket { .. })
+        | RequestAuthorization::UserToken { .. }
+        | RequestAuthorization::AgentToken { .. }
+        | RequestAuthorization::AdminToken
+        | RequestAuthorization::ClusterPeer => true,
+    }
+}
+
 /// Represents the source of authentication of a session
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub enum SessionAuthorization {
@@ -340,7 +389,9 @@ mod tests {
     use uuid::Uuid;
     use warpgate_common::{TargetId, UserId};
 
-    use super::{RequestAuthorization, SessionAuthorization, login_too_old};
+    use super::{
+        RequestAuthorization, SessionAuthorization, approval_login_too_old, login_too_old,
+    };
 
     fn ticket() -> RequestAuthorization {
         RequestAuthorization::Session(SessionAuthorization::Ticket {
@@ -431,6 +482,75 @@ mod tests {
             None,
             100,
             3600
+        ));
+    }
+
+    #[test]
+    fn approval_needs_a_recent_login_of_the_user_themselves() {
+        // Within the window, and from the moment it runs out
+        assert!(!approval_login_too_old(
+            &user_session(),
+            Some(1000),
+            1299,
+            300
+        ));
+        assert!(approval_login_too_old(
+            &user_session(),
+            Some(1000),
+            1300,
+            300
+        ));
+        // A session that never recorded its login time
+        assert!(approval_login_too_old(&user_session(), None, 1000, 300));
+        // A login time in the future (clock moved back) counts as fresh
+        assert!(!approval_login_too_old(
+            &user_session(),
+            Some(2000),
+            1000,
+            300
+        ));
+
+        // Nothing but the user's own login is ever recent enough
+        for auth in [
+            user_token(),
+            agent_token(),
+            ticket(),
+            RequestAuthorization::AdminToken,
+            RequestAuthorization::ClusterPeer,
+        ] {
+            assert!(
+                approval_login_too_old(&auth, Some(1000), 1000, 86_400),
+                "{auth:?}"
+            );
+            assert!(
+                approval_login_too_old(&auth, None, 1000, 86_400),
+                "{auth:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn approval_login_age_is_clamped_to_its_range() {
+        // Below the minimum: one minute still counts
+        assert!(!approval_login_too_old(
+            &user_session(),
+            Some(1000),
+            1059,
+            0
+        ));
+        assert!(approval_login_too_old(&user_session(), Some(1000), 1060, 0));
+        // Above the maximum: a day is the longest
+        assert!(!approval_login_too_old(
+            &user_session(),
+            Some(0),
+            86_399,
+            u64::MAX
+        ));
+        assert!(approval_login_too_old(
+            &user_session(),
+            Some(0),
+            86_400,
+            u64::MAX
         ));
     }
 }

@@ -10437,6 +10437,13 @@
             "format": "int64",
             "minimum": 1.0
           },
+          "web_approval_login_max_age_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Always enforced, so it cannot be cleared",
+            "maximum": 86400.0,
+            "minimum": 60.0
+          },
           "web_approval_grace_period_seconds": {
             "type": "integer",
             "format": "int64",
@@ -10519,6 +10526,7 @@
           "lp_user_exempt_admins",
           "banner",
           "web_clients_enabled",
+          "web_approval_login_max_age_seconds",
           "recordings_enable",
           "recordings_storage",
           "gitops_sync_on_startup",
@@ -10665,6 +10673,11 @@
           "web_auth_max_age_seconds": {
             "type": "integer",
             "format": "int64"
+          },
+          "web_approval_login_max_age_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How recent the user's web login must be for them to approve one of\ntheir own logins in the browser"
           },
           "web_approval_grace_period_seconds": {
             "type": "integer",

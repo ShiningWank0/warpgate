@@ -48,7 +48,9 @@
 
     const urlParams = routeQueryParams()
     const nextURL = urlParams.get('next') ?? undefined
-    const reauthRequired = urlParams.get('reauth') === '1'
+    // Set on the address an SSO login without a `next` returns to, so that
+    // its finished login carries on from here (see `startSSO`)
+    const ssoReturn = urlParams.get('sso') === '1'
     const serverErrorMessage = new URLSearchParams(location.search).get(
         'login_error',
     )
@@ -65,6 +67,23 @@
             } else {
                 throw err
             }
+        }
+        if (authState === ApiAuthState.Success && !ssoReturn) {
+            // Signed in already: show the login form all the same. Logging
+            // in here starts a new login, which replaces the current one.
+            try {
+                await api.cancelDefaultAuth()
+            } catch (err) {
+                if (
+                    !(
+                        err instanceof ResponseError &&
+                        err.response.status === 404
+                    )
+                ) {
+                    throw err
+                }
+            }
+            authState = ApiAuthState.NotStarted
         }
         await continueWithState()
     }
@@ -176,7 +195,11 @@
     async function startSSO(provider: SsoProviderDescription) {
         busy = true
         try {
-            const p = await api.startSso({ name: provider.name, next: nextURL })
+            const p = await api.startSso({
+                name: provider.name,
+                // Without a `next`, the login comes back to this page
+                next: nextURL ?? '/@warpgate#/login?sso=1',
+            })
             navigateToExternalUrl(p.url)
         } catch (err) {
             error = await stringifyError(err)
@@ -283,12 +306,6 @@
             {@render localLoginForm()}
         {/if}
 
-        {#if reauthRequired}
-            <Alert class="mt-3" color="warning">
-                The security policy requires you to sign in again before
-                accessing this function.
-            </Alert>
-        {/if}
         {#if credentialRejected || authState === ApiAuthState.Failed}
             <Alert class="mt-3" color="danger">Incorrect credentials</Alert>
         {/if}

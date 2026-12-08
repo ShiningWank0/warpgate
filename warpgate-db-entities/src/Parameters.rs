@@ -341,6 +341,10 @@ pub struct Model {
     pub analytics_instance_id: String,
     pub instance_created_at: OffsetDateTime,
     pub web_auth_max_age_seconds: Option<i64>,
+    /// How recent the user's web login must be for them to approve one of
+    /// their own logins in the browser. Always enforced; kept within
+    /// 60..=86400 by the admin API.
+    pub web_approval_login_max_age_seconds: i64,
     pub web_approval_grace_period_seconds: Option<i64>,
     /// How long a session held for administrator approval waits before being
     /// auto-rejected. Unset (or zero) falls back to the AuthState timeout
@@ -595,6 +599,7 @@ mod tests {
             analytics_instance_id: "".into(),
             instance_created_at: OffsetDateTime::UNIX_EPOCH,
             web_auth_max_age_seconds: None,
+            web_approval_login_max_age_seconds: 300,
             web_approval_grace_period_seconds: None,
             recordings_enable: false,
             recordings_storage: "".into(),

@@ -541,6 +541,10 @@ const ja: Record<string, string> = {
         '再認証を要求するまでの時間（空欄 = なし）',
     "Forces users to sign in again once before accessing Web SSH or creating tickets if at least this much time has passed since they've logged in. Native SSH/database sessions are unaffected.":
         'ログインからこの時間以上経過している場合、Web SSH へのアクセスやチケットの作成の前に、ユーザーにもう一度ログインを求めます。ネイティブの SSH／データベースセッションには影響しません。',
+    'Login age limit for browser approval':
+        'ブラウザー承認に必要なログインの新しさ',
+    'Users can approve their own logins in the browser only this soon after signing in to the web UI; otherwise they sign in again first. Rejecting is always possible. 1 minute to 1 day.':
+        'ユーザーがブラウザーで自分のログインを承認できるのは、Web UI にログインしてからこの時間内だけです。過ぎていれば、先にログインし直します。拒否はいつでもできます。1 分〜1 日。',
     'MFA enforcement': '多要素認証の強制',
     Off: 'オフ',
     'Enroll (users must set up an OTP when they log in on the web)':
@@ -1679,8 +1683,6 @@ const ja: Record<string, string> = {
     'Log in': 'ログイン',
     Welcome: 'ようこそ',
     'Continue login': 'ログインを続行',
-    'The security policy requires you to sign in again before accessing this function.':
-        'セキュリティポリシーにより、この機能を使用する前に再度ログインする必要があります。',
     'Incorrect credentials': '認証情報が正しくありません',
     'Login denied: your IP address is not in the allowed range for this user':
         'ログインが拒否されました：IP アドレスがこのユーザーの許可範囲外です',

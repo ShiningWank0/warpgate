@@ -316,10 +316,7 @@ pub async fn get_or_create_auth_state_for_request(
     if let Some(state) = get_auth_state_for_request(req, ctx).await? {
         let reusable = {
             let state = state.lock().await;
-            // A terminally rejected attempt can never accept another
-            // credential, so a retry must start a fresh one.
-            username_eq_ci(&state.user_info().username, username)
-                && !matches!(state.verify(), AuthResult::Rejected)
+            login_attempt_reusable(&state.user_info().username, &state.verify(), username)
         };
         if reusable {
             return Ok(state);
@@ -349,6 +346,19 @@ pub async fn get_or_create_auth_state_for_request(
         .await?;
 
     Ok(state)
+}
+
+/// Whether a new login step for `username` continues the browser session's
+/// current attempt (`attempt_username`, now at `attempt`) rather than starting
+/// a fresh one.
+///
+/// A terminally rejected attempt can never accept another credential, so a
+/// retry must start a fresh one. A finished (accepted) attempt is not
+/// continued either: logging in again while signed in is a new login that
+/// replaces the current one, and it must present every credential again
+/// rather than ride on the factors the earlier login already passed.
+fn login_attempt_reusable(attempt_username: &str, attempt: &AuthResult, username: &str) -> bool {
+    username_eq_ci(attempt_username, username) && matches!(attempt, AuthResult::Need(_))
 }
 
 /// The login attempt in progress on this browser session, if any. Auth states
@@ -741,6 +751,38 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
 #[cfg(test)]
 mod tests {
     use super::{StatusCode, gateway_redirect, host_is_subdomain_of_or_equal};
+
+    #[test]
+    fn only_an_unfinished_attempt_of_the_same_user_is_continued() {
+        use std::collections::HashSet;
+
+        use uuid::Uuid;
+        use warpgate_common::UserId;
+        use warpgate_common::auth::{AuthResult, AuthStateUserInfo, CredentialKind};
+
+        use super::login_attempt_reusable;
+
+        let need = AuthResult::Need(HashSet::from([CredentialKind::Totp]));
+        assert!(login_attempt_reusable("alice", &need, "alice"));
+        assert!(login_attempt_reusable("alice", &need, "ALICE"));
+        assert!(!login_attempt_reusable("alice", &need, "bob"));
+
+        assert!(!login_attempt_reusable(
+            "alice",
+            &AuthResult::Rejected,
+            "alice"
+        ));
+
+        // Signed in already: a new login starts over, for the same user too
+        let accepted = AuthResult::Accepted {
+            user_info: AuthStateUserInfo {
+                id: UserId(Uuid::nil()),
+                username: "alice".into(),
+            },
+        };
+        assert!(!login_attempt_reusable("alice", &accepted, "alice"));
+        assert!(!login_attempt_reusable("alice", &accepted, "bob"));
+    }
 
     const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
 

@@ -143,6 +143,7 @@ mod mfork00019_role_heavy;
 mod mfork00020_recording_keys;
 mod mfork00021_recording_encryption;
 mod mfork00024_slack_replies;
+mod mfork00027_web_approval_login_max_age;
 
 pub(crate) mod helpers;
 
@@ -283,6 +284,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00020_recording_keys::Migration),
             Box::new(mfork00021_recording_encryption::Migration),
             Box::new(mfork00024_slack_replies::Migration),
+            Box::new(mfork00027_web_approval_login_max_age::Migration),
         ]
     }
 }
@@ -524,7 +526,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 14] = [
+    const FORK_AFTER_V0311: [&str; 15] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -539,6 +541,7 @@ mod tests {
         "mfork00020_recording_keys",
         "mfork00021_recording_encryption",
         "mfork00024_slack_replies",
+        "mfork00027_web_approval_login_max_age",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:
