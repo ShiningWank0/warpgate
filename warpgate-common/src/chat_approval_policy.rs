@@ -1,13 +1,20 @@
-//! Whether a ticket request may be decided (approved or denied) from chat
-//! (the Slack and Discord buttons) rather than in the Warpgate admin
-//! interface. Kept free of I/O and of dependencies outside `std`, with
-//! booleans and small integers only, so that the Kani harness in
-//! `security/kani/chat_approval.rs` can load it as-is and check every input.
+//! Whether a ticket request, or a login waiting for its browser approval,
+//! may be decided (approved or denied) from chat (the Slack and Discord
+//! buttons; logins in Slack only) rather than in Warpgate. Kept free of I/O
+//! and of dependencies outside `std`, with booleans and small integers only,
+//! so that the Kani harnesses in `security/kani/chat_approval.rs` and
+//! `security/kani/chat_login_approval.rs` can load it as-is and check every
+//! input.
 //!
 //! Every pending request for a limited time can be decided from chat once
 //! the integration is set up, by a linked person who holds the permission to
-//! decide requests and is not the requester: the same people who can decide
-//! it in the admin interface.
+//! decide requests: the same people who can decide it in the admin
+//! interface.
+//!
+//! A login can be approved or rejected from chat once login approvals are
+//! switched on, while its browser approval is pending and is the only thing
+//! its credential policy still asks for, by a linked person who holds the
+//! permission to approve sessions.
 
 /// The request side: what is being asked for and whether chat decisions are
 /// set up. Buttons are offered only when this passes.
@@ -31,8 +38,6 @@ pub struct ChatDecider {
     pub linked: bool,
     /// That Warpgate user holds the permission to decide ticket requests.
     pub may_manage_requests: bool,
-    /// That Warpgate user is the one who filed the request.
-    pub is_requester: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +48,6 @@ pub enum ChatRefusal {
     NotPending,
     UnlinkedDecider,
     NoPermission,
-    OwnRequest,
 }
 
 /// Whether the request may be decided from chat by someone. The first reason
@@ -78,9 +82,6 @@ pub const fn check_chat_decision(r: ChatRequest, d: ChatDecider) -> Result<(), C
     if !d.may_manage_requests {
         return Err(ChatRefusal::NoPermission);
     }
-    if d.is_requester {
-        return Err(ChatRefusal::OwnRequest);
-    }
     Ok(())
 }
 
@@ -93,6 +94,76 @@ pub const fn duration_for_policy(seconds: i64) -> Option<u32> {
     } else {
         Some(seconds as u32)
     }
+}
+
+/// The login side: a login waiting for its browser approval (the
+/// `WebUserApproval` credential). Buttons are offered only when this passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatLogin {
+    /// Login approvals are switched on, with valid settings and a channel.
+    pub login_approval_enabled: bool,
+    /// The approval is still waiting for a decision.
+    pub pending: bool,
+    /// The approval is the only thing the user's credential policy still
+    /// asks for: every other credential it needs was given.
+    pub only_approval_left: bool,
+    /// The login is an agent account's.
+    pub agent: bool,
+}
+
+/// The person who pressed a login button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatLoginDecider {
+    /// An administrator linked this chat account to a Warpgate user.
+    pub linked: bool,
+    /// That Warpgate user holds the permission to approve sessions.
+    pub may_approve_sessions: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRefusal {
+    Disabled,
+    NotPending,
+    /// Other credentials are still needed.
+    NotReady,
+    Agent,
+    UnlinkedDecider,
+    NoPermission,
+}
+
+/// Whether the login may be approved or rejected from chat by someone. The
+/// first reason it may not is returned.
+pub const fn check_login_request(login: ChatLogin) -> Result<(), LoginRefusal> {
+    if !login.login_approval_enabled {
+        return Err(LoginRefusal::Disabled);
+    }
+    if !login.pending {
+        return Err(LoginRefusal::NotPending);
+    }
+    if !login.only_approval_left {
+        return Err(LoginRefusal::NotReady);
+    }
+    if login.agent {
+        return Err(LoginRefusal::Agent);
+    }
+    Ok(())
+}
+
+/// Whether this person may approve or reject this login from chat.
+pub const fn check_login_decision(
+    login: ChatLogin,
+    approver: ChatLoginDecider,
+) -> Result<(), LoginRefusal> {
+    if let Err(refusal) = check_login_request(login) {
+        return Err(refusal);
+    }
+    if !approver.linked {
+        return Err(LoginRefusal::UnlinkedDecider);
+    }
+    if !approver.may_approve_sessions {
+        return Err(LoginRefusal::NoPermission);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -108,7 +179,6 @@ mod tests {
     const OK_DECIDER: ChatDecider = ChatDecider {
         linked: true,
         may_manage_requests: true,
-        is_requester: false,
     };
 
     #[test]
@@ -183,13 +253,6 @@ mod tests {
                 },
                 ChatRefusal::NoPermission,
             ),
-            (
-                ChatDecider {
-                    is_requester: true,
-                    ..OK_DECIDER
-                },
-                ChatRefusal::OwnRequest,
-            ),
         ] {
             assert_eq!(check_chat_decision(OK_REQUEST, decider), Err(refusal));
         }
@@ -203,5 +266,81 @@ mod tests {
         assert_eq!(duration_for_policy(i64::from(u32::MAX)), Some(u32::MAX));
         assert_eq!(duration_for_policy(i64::from(u32::MAX) + 1), None);
         assert_eq!(duration_for_policy(i64::MAX), None);
+    }
+
+    const OK_LOGIN: ChatLogin = ChatLogin {
+        login_approval_enabled: true,
+        pending: true,
+        only_approval_left: true,
+        agent: false,
+    };
+    const OK_APPROVER: ChatLoginDecider = ChatLoginDecider {
+        linked: true,
+        may_approve_sessions: true,
+    };
+
+    #[test]
+    fn a_login_waiting_only_for_its_approval_may_be_decided() {
+        assert_eq!(check_login_request(OK_LOGIN), Ok(()));
+        assert_eq!(check_login_decision(OK_LOGIN, OK_APPROVER), Ok(()));
+    }
+
+    #[test]
+    fn every_other_login_or_person_is_refused() {
+        for (login, refusal) in [
+            (
+                ChatLogin {
+                    login_approval_enabled: false,
+                    ..OK_LOGIN
+                },
+                LoginRefusal::Disabled,
+            ),
+            (
+                ChatLogin {
+                    pending: false,
+                    ..OK_LOGIN
+                },
+                LoginRefusal::NotPending,
+            ),
+            (
+                ChatLogin {
+                    only_approval_left: false,
+                    ..OK_LOGIN
+                },
+                LoginRefusal::NotReady,
+            ),
+            (
+                ChatLogin {
+                    agent: true,
+                    ..OK_LOGIN
+                },
+                LoginRefusal::Agent,
+            ),
+        ] {
+            assert_eq!(check_login_request(login), Err(refusal), "{login:?}");
+            assert_eq!(
+                check_login_decision(login, OK_APPROVER),
+                Err(refusal),
+                "{login:?}"
+            );
+        }
+        for (approver, refusal) in [
+            (
+                ChatLoginDecider {
+                    linked: false,
+                    ..OK_APPROVER
+                },
+                LoginRefusal::UnlinkedDecider,
+            ),
+            (
+                ChatLoginDecider {
+                    may_approve_sessions: false,
+                    ..OK_APPROVER
+                },
+                LoginRefusal::NoPermission,
+            ),
+        ] {
+            assert_eq!(check_login_decision(OK_LOGIN, approver), Err(refusal));
+        }
     }
 }

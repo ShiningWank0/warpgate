@@ -98,7 +98,6 @@ chat_messages! {
         "Discord アカウントが Warpgate ユーザーに紐付けられていません";
     RefusedNoPermission => "your Warpgate user may not decide requests",
         "Warpgate ユーザーに申請を承認・却下する権限がありません";
-    RefusedOwnRequest => "you cannot decide your own request", "自分の申請は承認・却下できません";
 }
 
 pub const fn refusal(refusal: ChatRefusal) -> Msg {
@@ -109,7 +108,6 @@ pub const fn refusal(refusal: ChatRefusal) -> Msg {
         ChatRefusal::NotPending => Msg::RefusedNotPending,
         ChatRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
         ChatRefusal::NoPermission => Msg::RefusedNoPermission,
-        ChatRefusal::OwnRequest => Msg::RefusedOwnRequest,
     }
 }
 
