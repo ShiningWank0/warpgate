@@ -1711,12 +1711,14 @@ const ja: Record<string, string> = {
         'すべてのターゲットを許可して {0} 記憶',
     'Authorize this time only': '今回のみ許可',
     Authorize: '許可',
-    // gateway/Profile.svelte
-    'Manage your API tokens': 'API トークンを管理',
-    'Manage your passwords and keys': 'パスワードと鍵を管理',
+    // admin/account (My account) and common/OwnLoginRequests.svelte
+    'My account': '自分のアカウント',
+    'Login approvals': 'ログインの承認',
+    'login approvals': 'ログインの承認',
+    Credentials: '認証情報',
     'Ticket requests': 'チケット申請',
-    'Request and manage self-service access tickets':
-        'セルフサービスのアクセスチケットを申請・管理',
+    'Your logins awaiting approval': '承認を待っているあなたのログイン',
+    'Nothing is waiting': '待っているものはありません',
     // gateway/ProfileApiTokens.svelte
     'User API': 'ユーザー API',
     Playground: 'プレイグラウンド',

@@ -1,7 +1,7 @@
 <script lang="ts">
     import { Alert } from '@sveltestrap/sveltestrap'
+    import CredentialManager from 'gateway/CredentialManager.svelte'
     import { serverInfo } from 'gateway/lib/store'
-    import CredentialManager from './CredentialManager.svelte'
 </script>
 
 <div class="page-summary-bar">

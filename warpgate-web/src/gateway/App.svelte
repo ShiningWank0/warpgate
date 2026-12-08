@@ -67,6 +67,22 @@
         return true
     }
 
+    // Keeps the query (e.g. a prefilled ticket request)
+    function toAccount(route: string) {
+        return wrap({
+            component: DelayedSpinner,
+            conditions: [
+                (detail: RouteDetail) => {
+                    const query = detail.querystring
+                        ? `?${detail.querystring}`
+                        : ''
+                    location.replace(`/@warpgate/admin#${route}${query}`)
+                    return false
+                },
+            ],
+        })
+    }
+
     const routes = {
         '/': wrap({
             asyncComponent: () => import('./TargetList.svelte'),
@@ -75,18 +91,10 @@
             },
             conditions: [requireLogin],
         }),
-        '/profile': wrap({
-            asyncComponent: () => import('./Profile.svelte'),
-            conditions: [requireLogin],
-        }),
-        '/profile/api-tokens': wrap({
-            asyncComponent: () => import('./ProfileApiTokens.svelte'),
-            conditions: [requireLogin],
-        }),
-        '/profile/credentials': wrap({
-            asyncComponent: () => import('./ProfileCredentials.svelte'),
-            conditions: [requireLogin],
-        }),
+        // The account pages moved into the admin shell's "My account"
+        '/profile': toAccount('/account'),
+        '/profile/api-tokens': toAccount('/account/api-tokens'),
+        '/profile/credentials': toAccount('/account/credentials'),
         '/authorize-terminal': wrap({
             asyncComponent: () => import('./AuthorizeTerminal.svelte'),
             conditions: [requireLogin],
@@ -99,10 +107,7 @@
             asyncComponent: () => import('./Docs.svelte'),
             conditions: [requireLogin],
         }),
-        '/ticket-requests': wrap({
-            asyncComponent: () => import('./TicketRequests.svelte'),
-            conditions: [requireLogin],
-        }),
+        '/ticket-requests': toAccount('/account/ticket-requests'),
         '/mfa-setup': wrap({
             asyncComponent: () => import('./MfaSetup.svelte'),
             conditions: [requireMfaSetupPending],
