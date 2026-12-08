@@ -591,8 +591,11 @@ mod tests {
     use warpgate_db_migrations::migrate_database;
 
     use super::*;
+    use crate::test_keyring::use_test_key;
 
     async fn db() -> DatabaseConnection {
+        // Values are encrypted and decrypted
+        use_test_key();
         set_config_migration_values(ConfigMigrationValues::default());
         let db = Database::connect("sqlite::memory:").await.unwrap();
         migrate_database(&db).await.unwrap();
