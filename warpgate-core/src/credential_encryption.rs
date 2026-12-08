@@ -12,8 +12,8 @@ use warpgate_common::{
 };
 use warpgate_db_entities::Parameters::RecordingsStorageConfig;
 use warpgate_db_entities::{
-    ChatIntegrationSettings, MaskedSecret, Parameters, SecretBackend, SshClientKey, Target,
-    begin_write,
+    ChatIntegrationSettings, MaskedSecret, MaskedSecretValue, Parameters, SecretBackend,
+    SshClientKey, Target, begin_write,
 };
 
 use crate::cluster::alive_nodes;
@@ -217,12 +217,19 @@ async fn probe_undecryptable(db: &DatabaseConnection) -> Result<Vec<String>, War
         }
     }
 
-    for row in MaskedSecret::Entity::find().all(db).await? {
+    // Each masked secret once, by name, however many of its values fail
+    let mut masked = std::collections::BTreeSet::new();
+    for row in MaskedSecretValue::Entity::find().all(db).await? {
         if StoredSecret::new(Secret::new(row.value.clone()))
             .reveal()
             .is_err()
         {
-            undecryptable.push(format!("masked secret `{}`", row.name));
+            masked.insert(row.secret_id);
+        }
+    }
+    for secret in MaskedSecret::Entity::find().all(db).await? {
+        if masked.contains(&secret.id) {
+            undecryptable.push(format!("masked secret `{}`", secret.name));
         }
     }
 
@@ -371,13 +378,13 @@ async fn rewrite_all(db: &DatabaseConnection) -> Result<usize, WarpgateError> {
         }
     }
 
-    for id in row_ids::<MaskedSecret::Entity>(db, MaskedSecret::Column::Id).await? {
-        let Some((txn, row)) = lock_row::<MaskedSecret::Entity>(db, id).await? else {
+    for id in row_ids::<MaskedSecretValue::Entity>(db, MaskedSecretValue::Column::Id).await? {
+        let Some((txn, row)) = lock_row::<MaskedSecretValue::Entity>(db, id).await? else {
             continue;
         };
         let mut secret = StoredSecret::new(Secret::new(row.value.clone()));
         if matches!(secret.reencrypt_all(), Ok(true)) {
-            let mut model: MaskedSecret::ActiveModel = row.into();
+            let mut model: MaskedSecretValue::ActiveModel = row.into();
             model.value = Set(secret.stored_value().to_string());
             model.update(&txn).await?;
             txn.commit().await?;

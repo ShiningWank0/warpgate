@@ -772,9 +772,14 @@ const ja: Record<string, string> = {
     'Replacement (empty: [NAME])': '置き換える文字（空なら [名前]）',
     'You have no permission to manage masked secrets.':
         'マスクするシークレットを管理する権限がありません。',
+    'Values (up to 5)': '値（5 個まで）',
+    'Saved value {0}': '保存済みの値 {0}',
     'Value (at least 8 bytes)': '値（8 バイト以上）',
-    'New value (leave empty to keep the current one)':
-        '新しい値（空欄なら今の値のまま）',
+    'Move up': '上へ',
+    'Move down': '下へ',
+    'Add a value': '値を追加',
+    'Keep or add at least one value.':
+        '値を 1 つ以上残すか、追加してください。',
     'Register a password or token to keep it out of session output':
         'パスワードやトークンを登録すると、セッションの出力に表示されなくなります',
     'Delete this masked secret?': 'このマスクするシークレットを削除しますか？',
