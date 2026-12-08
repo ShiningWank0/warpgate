@@ -556,6 +556,30 @@ pub enum AuditEvent {
         user_id: Option<UserId>,
         reason: String,
     },
+    /// A login's browser approval was approved or rejected with a Slack
+    /// button. The regular `SessionApprovalResolved1` names the same Warpgate
+    /// user as the one who decided.
+    SlackLoginDecision {
+        session_id: UserSessionId,
+        /// The user logging in
+        login_user_id: UserId,
+        approved: bool,
+        slack_team_id: String,
+        slack_user_id: String,
+        user_id: UserId,
+    },
+    /// A press of a Slack login approval button was refused; `reason` says
+    /// why. Fields that did not arrive in a valid form, or were not looked up
+    /// before the refusal, are empty.
+    SlackLoginDecisionRefused {
+        /// The message's id, as its button names it
+        post_id: Option<Uuid>,
+        session_id: Option<UserSessionId>,
+        slack_team_id: Option<String>,
+        slack_user_id: Option<String>,
+        user_id: Option<UserId>,
+        reason: String,
+    },
     SlackUserLinked {
         slack_team_id: String,
         slack_user_id: String,
@@ -1789,6 +1813,51 @@ impl AuditEvent {
                     reason = %reason,
                     related_users = %format_related_ids(&related),
                     "Slack button press refused"
+                );
+            }
+            Self::SlackLoginDecision {
+                session_id,
+                login_user_id,
+                approved,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SlackLoginDecision1",
+                    session = %session_id,
+                    login_user_id = %login_user_id,
+                    approved = *approved,
+                    via = "slack",
+                    slack_team_id = %slack_team_id,
+                    slack_user_id = %slack_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*login_user_id, *user_id]),
+                    "Login approval decided from Slack"
+                );
+            }
+            Self::SlackLoginDecisionRefused {
+                post_id,
+                session_id,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "SlackLoginDecisionRefused1",
+                    post_id = post_id.map(|id| id.to_string()),
+                    session = session_id.map(|id| id.to_string()),
+                    via = "slack",
+                    slack_team_id = slack_team_id.as_deref(),
+                    slack_user_id = slack_user_id.as_deref(),
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Slack login approval button press refused"
                 );
             }
             Self::SlackUserLinked {

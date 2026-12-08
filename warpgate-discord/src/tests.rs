@@ -40,6 +40,7 @@ const CHANNEL: &str = "100";
 const APPROVER: &str = "111";
 const OUTSIDER: &str = "222";
 const REQUESTER: &str = "333";
+const BYSTANDER: &str = "555";
 
 #[handler]
 async fn create_message(
@@ -482,6 +483,9 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     let human = user(&db, "bob", false).await;
     grant_request_management(&db, human).await;
     link(&db, REQUESTER, human).await;
+    // Linked, but without the permission to decide requests
+    let bystander = user(&db, "carol", false).await;
+    link(&db, BYSTANDER, bystander).await;
     let agent = user(&db, "agent-ci", true).await;
     let listed = target(&db, "db-replica").await;
     let unlisted = target(&db, "prod-db").await;
@@ -607,15 +611,15 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .await
         .unwrap();
     assert!(followup_text(&calls, "9001").await.contains("not linked"));
-    // The requester's own linked account cannot decide its own request
+    // Linked without the permission to decide requests
     events
-        .send(press(&db, "9002", REQUESTER, "approve", own).await)
+        .send(press(&db, "9002", BYSTANDER, "approve", own).await)
         .await
         .unwrap();
     assert!(
         followup_text(&calls, "9002")
             .await
-            .contains("your own request")
+            .contains("may not decide requests")
     );
     // Not for chat at all
     events
@@ -671,6 +675,23 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
             .unwrap();
         assert_eq!(r.status, TicketRequestStatus::Pending);
     }
+    // The requester decides their own request too: they may decide requests
+    events
+        .send(press(&db, "9007", REQUESTER, "approve", own).await)
+        .await
+        .unwrap();
+    assert!(
+        followup_text(&calls, "9007").await.starts_with("Approved"),
+        "{}",
+        followup_text(&calls, "9007").await
+    );
+    let stored = TicketRequest::Entity::find_by_id(own)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, TicketRequestStatus::Approved);
+    assert_eq!(stored.resolved_by_user_id, Some(human));
 
     // Comments in a request's thread are kept; the bot's own and other channels are not
     let thread = DiscordPost::Entity::find()

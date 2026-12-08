@@ -9,7 +9,11 @@
 //! * lets linked people approve or deny the narrow class of requests the
 //!   operator allowed (see `warpgate_common::chat_approval_policy`, the same
 //!   policy as for Discord), through the same functions the admin interface
-//!   uses.
+//!   uses,
+//! * when switched on, posts logins waiting for their browser approval (once
+//!   nothing else is left to give) with their security key, and lets linked
+//!   administrators who may approve sessions approve or reject them, through
+//!   the same function as the browser (see [`logins`]).
 //!
 //! Nothing typed in Slack is read: the app asks for no scope to read
 //! messages, and only button presses on the messages it posted count.
@@ -24,6 +28,7 @@
 
 mod api;
 mod lang;
+mod logins;
 mod net;
 mod notices;
 mod notify;
@@ -69,6 +74,9 @@ pub const APP_TOKEN_ENV: &str = "WARPGATE_SLACK_APP_TOKEN";
 pub(crate) struct Settings {
     pub team_id: String,
     pub approvals_channel: String,
+    /// Where logins waiting for their browser approval are posted; `None`
+    /// when login approvals are switched off
+    pub login_approvals_channel: Option<String>,
     /// The output-only posts: alerts and report notices
     pub notices: Notices,
     /// Base of links into the admin interface, without a trailing slash.
@@ -136,6 +144,12 @@ impl Settings {
         let vulnerabilities_channel =
             kind(&c.vulnerabilities, p.vulnerabilities, "vulnerabilities")?;
         let work_logs_channel = kind(&c.work_logs, p.work_logs, "work_logs")?;
+        // On only when switched on explicitly: a channel alone does not do it
+        let login_approvals_channel = kind(
+            &c.login_approvals,
+            Some(p.login_approvals == Some(true)),
+            "login_approvals",
+        )?;
         let admin_url = match (&config.admin_url, external_host) {
             (Some(url), _) => {
                 let parsed = Url::parse(url).map_err(|_| SettingsError::AdminUrl)?;
@@ -159,6 +173,7 @@ impl Settings {
         Ok(Self {
             team_id,
             approvals_channel,
+            login_approvals_channel,
             notices: Notices {
                 alerts_channel,
                 periodic_checks_channel,
@@ -193,6 +208,10 @@ pub(crate) struct Bot {
     /// afresh (with the settings saved in the admin interface laid over it)
     /// through [`Bot::settings`].
     pub config: Arc<Mutex<WarpgateConfig>>,
+    /// Where a login decided from Slack is delivered at once and announced
+    /// to the cluster, as from the browser. Without it (tests), the decision
+    /// is still recorded and every node's sweep delivers it.
+    pub services: Option<Services>,
     /// The app ID Slack named in the current connection's `hello`. Until it
     /// is known, every button press is refused.
     pub app_id: RwLock<Option<String>>,
@@ -504,6 +523,7 @@ pub(crate) struct Ctx {
     pub db: DatabaseConnection,
     pub config: Arc<Mutex<WarpgateConfig>>,
     pub secrets: Arc<dyn SecretResolver>,
+    pub services: Option<Services>,
     /// Where connections go in tests
     #[cfg(test)]
     pub test: Option<net::TestNet>,
@@ -577,6 +597,7 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         db: ctx.db.clone(),
         api,
         config: ctx.config.clone(),
+        services: ctx.services.clone(),
         app_id: RwLock::new(None),
         wake: Notify::new(),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
@@ -598,6 +619,7 @@ pub async fn spawn(services: &Services) {
         db: services.db.clone(),
         config: services.config.clone(),
         secrets: services.secret_backends.clone(),
+        services: Some(services.clone()),
         #[cfg(test)]
         test: None,
     })

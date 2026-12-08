@@ -41,6 +41,7 @@ macro_rules! with_every_entity {
             RoleCommand,
             SecretBackend,
             SlackCursor,
+            SlackLoginPost,
             SlackPost,
             SlackReply,
             SlackOutbox,
