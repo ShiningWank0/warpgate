@@ -20,6 +20,7 @@ use warpgate_common::chat_text::fill;
 use warpgate_db_entities::{AgentReport, LogEntry, SlackCursor, SlackOutbox};
 
 use crate::lang::Msg;
+use crate::notify::shown_text;
 use crate::text::{admin_link, fields, inline, plain};
 use crate::{Bot, Settings};
 
@@ -264,7 +265,7 @@ pub(crate) async fn compose(
                 fill(Msg::EventLine.text(l), &[("event", &inline(event, 64))]),
                 fill(
                     Msg::DetailLine.text(l),
-                    &[("text", &inline(&entry.text, 200))],
+                    &[("text", &shown_text(&entry.text, 200))],
                 ),
             ];
             if let Some(user) = entry
@@ -272,12 +273,15 @@ pub(crate) async fn compose(
                 .as_deref()
                 .or(crate::at(&entry.values, "/username").as_str())
             {
-                lines.push(fill(Msg::UserLine.text(l), &[("user", &inline(user, 100))]));
+                lines.push(fill(
+                    Msg::UserLine.text(l),
+                    &[("user", &shown_text(user, 100))],
+                ));
             }
             if let Some(target) = crate::at(&entry.values, "/target_name").as_str() {
                 lines.push(fill(
                     Msg::TargetLine.text(l),
-                    &[("target", &inline(target, 100))],
+                    &[("target", &shown_text(target, 100))],
                 ));
             }
             let id = entry.id.to_string();
@@ -301,11 +305,12 @@ pub(crate) async fn compose(
                 return Ok(None);
             };
             // Title, severity, agent, target and a link only: the body stays
-            // in Warpgate
+            // in Warpgate. An agent writes the title, so it is masked like
+            // every other text a post shows
             let mut lines = vec![
                 fill(
                     Msg::TitleLine.text(l),
-                    &[("title", &inline(&report.title, 200))],
+                    &[("title", &shown_text(&report.title, 200))],
                 ),
                 fill(
                     Msg::SeverityLine.text(l),
@@ -313,13 +318,13 @@ pub(crate) async fn compose(
                 ),
                 fill(
                     Msg::AgentLine.text(l),
-                    &[("agent", &inline(&report.agent_username, 100))],
+                    &[("agent", &shown_text(&report.agent_username, 100))],
                 ),
             ];
             if let Some(target) = &report.target_name {
                 lines.push(fill(
                     Msg::TargetLine.text(l),
-                    &[("target", &inline(target, 100))],
+                    &[("target", &shown_text(target, 100))],
                 ));
             }
             let id = report.id.to_string();

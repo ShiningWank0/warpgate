@@ -910,19 +910,22 @@ pub(crate) async fn compose(
                 .unwrap_or(Msg::UnknownEvent.text(l));
             let mut lines = vec![
                 fill(Msg::AlertTitle.text(l), &[("event", &inline(event, 64))]),
-                inline(&entry.text, 200),
+                shown_text(&entry.text, 200),
             ];
             if let Some(user) = entry
                 .username
                 .as_deref()
                 .or(crate::at(&entry.values, "/username").as_str())
             {
-                lines.push(fill(Msg::UserLine.text(l), &[("user", &inline(user, 100))]));
+                lines.push(fill(
+                    Msg::UserLine.text(l),
+                    &[("user", &shown_text(user, 100))],
+                ));
             }
             if let Some(target) = crate::at(&entry.values, "/target_name").as_str() {
                 lines.push(fill(
                     Msg::TargetLine.text(l),
-                    &[("target", &inline(target, 100))],
+                    &[("target", &shown_text(target, 100))],
                 ));
             }
             lines.push(fill(
@@ -948,24 +951,26 @@ pub(crate) async fn compose(
             else {
                 return Ok(None);
             };
-            // Title, severity and a link only: the body stays in Warpgate
+            // Title, severity and a link only: the body stays in Warpgate.
+            // An agent writes the title, so it is masked like every other
+            // text a message shows
             let mut lines = vec![
                 fill(
                     Msg::ReportTitle.text(l),
                     &[
                         ("severity", &inline(&report.severity, 16)),
-                        ("title", &inline(&report.title, 200)),
+                        ("title", &shown_text(&report.title, 200)),
                     ],
                 ),
                 fill(
                     Msg::AgentLine.text(l),
-                    &[("agent", &inline(&report.agent_username, 100))],
+                    &[("agent", &shown_text(&report.agent_username, 100))],
                 ),
             ];
             if let Some(target) = &report.target_name {
                 lines.push(fill(
                     Msg::TargetLine.text(l),
-                    &[("target", &inline(target, 100))],
+                    &[("target", &shown_text(target, 100))],
                 ));
             }
             lines.push(fill(
