@@ -3,7 +3,6 @@
         faArrowDown,
         faArrowUp,
         faPlus,
-        faTrash,
     } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Button, FormGroup, Input } from '@sveltestrap/sveltestrap'
     import {
@@ -185,15 +184,13 @@
                             type="button"
                             color="link"
                             size="sm"
-                            title="Delete"
-                            aria-label="Delete"
                             onclick={() => {
                                 saved = saved.filter(
                                     x => x.value.id !== s.value.id,
                                 )
                             }}
                         >
-                            <Fa icon={faTrash} />
+                            Delete
                         </Button>
                     </div>
                 {/each}
@@ -236,13 +233,11 @@
                                 type="button"
                                 color="link"
                                 size="sm"
-                                title="Delete"
-                                aria-label="Delete"
                                 onclick={() => {
                                     fields = fields.filter(x => x.key !== f.key)
                                 }}
                             >
-                                <Fa icon={faTrash} />
+                                Delete
                             </Button>
                         {/if}
                     </div>
