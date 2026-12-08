@@ -101,7 +101,6 @@ const fn refusal_code(refusal: ChatRefusal) -> &'static str {
         ChatRefusal::NotPending => "not_pending",
         ChatRefusal::UnlinkedDecider => "unlinked",
         ChatRefusal::NoPermission => "no_permission",
-        ChatRefusal::OwnRequest => "own_request",
     }
 }
 
@@ -236,12 +235,10 @@ async fn decide(
             may_manage_requests: user_admin_permission_set(&bot.db, link.user_id)
                 .await?
                 .contains(AdminPermission::TicketRequestsManage),
-            is_requester: link.user_id == request.user_id,
         },
         None => ChatDecider {
             linked: false,
             may_manage_requests: false,
-            is_requester: false,
         },
     };
     let user_id = link.as_ref().map(|l| l.user_id);

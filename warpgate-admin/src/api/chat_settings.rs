@@ -572,7 +572,13 @@ mod tests {
         };
         slack.channels.approvals = Some("C0FILE".into());
         assert!(check_saved::<Slack>(&slack, &json!({}), None).is_ok());
-        for kind in ["alerts", "periodic_checks", "vulnerabilities", "work_logs"] {
+        for kind in [
+            "alerts",
+            "periodic_checks",
+            "vulnerabilities",
+            "work_logs",
+            "login_approvals",
+        ] {
             let refused =
                 check_saved::<Slack>(&slack, &json!({"posts": {kind: true}}), None).unwrap_err();
             assert!(refused.contains(&format!("channels.{kind}")), "{refused}");
