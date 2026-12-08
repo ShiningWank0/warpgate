@@ -60,8 +60,8 @@ pub struct CreateMaskedSecretRequest {
     #[oai(validator(min_length = 1, max_length = 64, pattern = r"^[A-Za-z0-9._-]+$"))]
     pub name: String,
     /// One to five values, each matched byte for byte, as given. The same
-    /// value given twice counts once. Write-only
-    #[oai(validator(min_items = 1, max_items = 5))]
+    /// value given twice counts once. None is refused. Write-only
+    #[oai(default, validator(max_items = 5))]
     pub values: Vec<Secret<String>>,
     /// The text that replaces the values: letters, digits and `.` `_` `-`
     /// `<` `>` `[` `]`, up to 32. None or empty for the name in capitals in
@@ -98,8 +98,8 @@ enum ListResponse {
 enum CreateResponse {
     #[oai(status = 201)]
     Created(Json<MaskedSecretInfo>),
-    /// A value is too short, too long or blank, the replacement text is not
-    /// allowed, or the limits are reached
+    /// There is no value, a value is too short, too long or blank, the
+    /// replacement text is not allowed, or the limits are reached
     #[oai(status = 400)]
     BadRequest(Json<String>),
     #[oai(status = 409)]
@@ -721,8 +721,14 @@ mod tests {
         };
         assert!(values(json!(["value-0001"])));
         assert!(values(json!(vec!["value-0001"; 5])));
-        assert!(!values(json!([])));
         assert!(!values(json!(vec!["value-0001"; 6])));
+        // None parses, and is refused by the check (`NO_VALUE`)
+        assert!(values(json!([])));
+        let Ok(none) = CreateMaskedSecretRequest::parse_from_json(Some(json!({ "name": "db" })))
+        else {
+            panic!("a secret without values does not parse");
+        };
+        assert!(none.values.is_empty());
         assert!(!values(json!("value-0001")));
         // An update without a replacement clears it, and changes no value
         let Ok(update) = UpdateMaskedSecretRequest::parse_from_json(Some(json!({ "name": "db" })))

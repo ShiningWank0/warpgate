@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.3-5-gc1cb121e-modified"
+    "version": "v0.31.1-fork.3-8-gffa8593b-modified"
   },
   "servers": [
     {
@@ -6543,7 +6543,7 @@
             }
           },
           "400": {
-            "description": "A value is too short, too long or blank, the replacement text is not\nallowed, or the limits are reached",
+            "description": "There is no value, a value is too short, too long or blank, the\nreplacement text is not allowed, or the limits are reached",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -8887,8 +8887,7 @@
         "type": "object",
         "title": "CreateMaskedSecretRequest",
         "required": [
-          "name",
-          "values"
+          "name"
         ],
         "properties": {
           "name": {
@@ -8899,12 +8898,12 @@
           },
           "values": {
             "type": "array",
-            "description": "One to five values, each matched byte for byte, as given. The same\nvalue given twice counts once. Write-only",
+            "description": "One to five values, each matched byte for byte, as given. The same\nvalue given twice counts once. None is refused. Write-only",
+            "default": [],
             "items": {
               "type": "string"
             },
-            "maxItems": 5,
-            "minItems": 1
+            "maxItems": 5
           },
           "replacement": {
             "type": "string",

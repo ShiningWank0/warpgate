@@ -77,11 +77,12 @@ class TestSecretMasking:
         assert SECRET not in listed.text
         assert [s["name"] for s in listed.json()] == ["db"]
 
-        # Refused: too short, blank, none, six, a name taken
+        # Refused: too short, blank, none (empty or left out), six, a name taken
         for body, status in [
             ({"name": "short", "values": ["1234567"]}, 400),
             ({"name": "blank", "values": ["        \n"]}, 400),
             ({"name": "none", "values": []}, 400),
+            ({"name": "none"}, 400),
             ({"name": "six", "values": [f"value-{i:04}" for i in range(6)]}, 400),
             ({"name": "db", "values": ["another-value-123"]}, 409),
         ]:
@@ -317,6 +318,17 @@ class TestSecretMasking:
         assert first not in out and second not in out
         assert "a [WIFI]\nb [WIFI]\nc [WIFI]\n" in out
 
+        # While both are registered, neither reaches the logs: the server's
+        # log holds this session (masked), and no value
+        logs = _logs_with(call, "SshExecRequested1", "c [WIFI]")
+        assert logs, "the exec request is not in the log"
+        assert first not in logs and second not in logs
+        assert _eventually(lambda: "c [WIFI]" in _log(wg)), "the session is not in the server log"
+        assert first not in _log(wg) and second not in _log(wg)
+        logs = _logs_with(call, "MaskedSecret", "values_added")
+        assert logs, "no audit entry with the values added"
+        assert first not in logs and second not in logs
+
         # Refused: no value left, more than five
         resp = call(
             "PUT",
@@ -345,7 +357,10 @@ class TestSecretMasking:
         logs = _logs_with(call, "MaskedSecret", "values_removed")
         assert logs, "no audit entry with the values removed"
         assert first not in logs and second not in logs
-        assert first not in _log(wg) and second not in _log(wg)
+        # The value still registered stays out of the server's log; the one
+        # removed is no longer masked, so the later session shows it there
+        assert _eventually(lambda: f"d {first} [WIFI]" in _log(wg)), "the session is not in the server log"
+        assert second not in _log(wg)
 
     def test_a_role_can_show_the_values_to_the_client_only(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
