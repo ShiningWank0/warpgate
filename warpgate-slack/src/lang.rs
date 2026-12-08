@@ -3,7 +3,7 @@
 //! request's deny reason) and button action IDs and values are not here:
 //! they stay in English.
 
-use warpgate_common::chat_approval_policy::ChatRefusal;
+use warpgate_common::chat_approval_policy::{ChatRefusal, LoginRefusal};
 use warpgate_common::chat_messages;
 
 use crate::press::Refusal;
@@ -67,6 +67,26 @@ chat_messages! {
         "Warpgate の管理画面で承認・却下してください（{refusal}）。";
     OpenInWarpgate => "Open in Warpgate", "Warpgate で開く";
 
+    // A login waiting for its browser approval
+    LoginPendingTitle => "Login approval", "ログインの承認";
+    LoginApprovedTitle => "Login approved", "ログインを承認しました";
+    LoginRejectedTitle => "Login rejected", "ログインを拒否しました";
+    LoginEndedTitle => "Login approval closed", "ログインの承認依頼は終了しました";
+    LoginPendingNotice => "Warpgate: login approval requested", "Warpgate：ログインの承認依頼";
+    LoginApprovedNotice => "Warpgate: login approved", "Warpgate：ログインを承認しました";
+    LoginRejectedNotice => "Warpgate: login rejected", "Warpgate：ログインを拒否しました";
+    LoginEndedNotice => "Warpgate: login approval closed", "Warpgate：ログインの承認依頼は終了しました";
+    ProtocolLine => "Protocol: {protocol}", "プロトコル：{protocol}";
+    AddressLine => "From: {address}", "接続元：{address}";
+    UnknownAddress => "unknown", "不明";
+    KeyLine => "Security key: {key}", "セキュリティキー：{key}";
+    RequestedAtLine => "Requested: {time}", "依頼の時刻：{time}";
+    LoginEndedLine => "No decision: cancelled or expired", "決定なし（取り消しまたは期限切れ）";
+    UnknownDecider => "unknown", "不明";
+    LoginHint => "Approve only if the user gave you this key. It admits this one connection only.",
+        "利用者から伝えられたキーと一致するときだけ承認してください。承認はこの 1 回の接続だけに効きます。";
+    RejectButton => "Reject", "拒否";
+
     // Security alerts and agent report notices (output only)
     UnknownEvent => "unknown", "不明";
     AlertTitle => "Security alert: attempt refused", "セキュリティアラート：拒否された試み";
@@ -88,6 +108,8 @@ chat_messages! {
     NotDone => "Not done: {reason}.", "実行しませんでした：{reason}。";
     Approved => "Approved request {id}.", "申請 {id} を承認しました。";
     Denied => "Denied request {id}.", "申請 {id} を却下しました。";
+    LoginApproved => "Login approved.", "ログインを承認しました。";
+    LoginRejected => "Login rejected.", "ログインを拒否しました。";
 
     // Why a press is refused
     RefusedNotOurs => "this button is not one Warpgate handles",
@@ -115,7 +137,17 @@ chat_messages! {
         "Slack アカウントが Warpgate ユーザーに紐付けられていません";
     RefusedNoPermission => "your Warpgate user may not decide requests",
         "Warpgate ユーザーに申請を承認・却下する権限がありません";
-    RefusedOwnRequest => "you cannot decide your own request", "自分の申請は承認・却下できません";
+    RefusedNoSuchLogin => "the login request no longer exists",
+        "ログインの承認依頼はもう存在しません";
+    RefusedLoginDisabled => "login approval in Slack is off", "Slack でのログインの承認は無効です";
+    RefusedLoginNotPending => "the login was already decided or has ended",
+        "このログインはすでに決定済みか、終了しています";
+    RefusedLoginNotReady => "the login still needs other credentials",
+        "このログインにはまだ他の認証が必要です";
+    RefusedLoginAgent => "agent logins are not approved in Slack",
+        "エージェントのログインは Slack では承認できません";
+    RefusedNoSessionPermission => "your Warpgate user may not approve sessions",
+        "Warpgate ユーザーにセッションを承認する権限がありません";
 }
 
 pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {
@@ -126,7 +158,17 @@ pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {
         ChatRefusal::NotPending => Msg::RefusedNotPending,
         ChatRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
         ChatRefusal::NoPermission => Msg::RefusedNoPermission,
-        ChatRefusal::OwnRequest => Msg::RefusedOwnRequest,
+    }
+}
+
+pub const fn login_refusal(refusal: LoginRefusal) -> Msg {
+    match refusal {
+        LoginRefusal::Disabled => Msg::RefusedLoginDisabled,
+        LoginRefusal::NotPending => Msg::RefusedLoginNotPending,
+        LoginRefusal::NotReady => Msg::RefusedLoginNotReady,
+        LoginRefusal::Agent => Msg::RefusedLoginAgent,
+        LoginRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
+        LoginRefusal::NoPermission => Msg::RefusedNoSessionPermission,
     }
 }
 
@@ -142,6 +184,8 @@ pub const fn refusal(refusal: Refusal) -> Msg {
         Refusal::HeavierThanShown => Msg::RefusedHeavierThanShown,
         Refusal::ChangedSinceShown => Msg::RefusedChangedSinceShown,
         Refusal::Policy(r) => policy_refusal(r),
+        Refusal::NoSuchLogin => Msg::RefusedNoSuchLogin,
+        Refusal::Login(r) => login_refusal(r),
     }
 }
 

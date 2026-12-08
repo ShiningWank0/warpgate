@@ -219,11 +219,6 @@ pub async fn record_decision(
 ) -> Result<bool, WarpgateError> {
     use SessionApprovalRequest::ApprovalRequestStatus;
 
-    let (status, scope) = match decision {
-        ApprovalDecision::Approved(scope) => (ApprovalRequestStatus::Approved, Some(scope)),
-        ApprovalDecision::Rejected => (ApprovalRequestStatus::Rejected, None),
-    };
-
     let Some(row) = find_row(db, session_id, kind, target)
         .await?
         .filter(|row| row.status == ApprovalRequestStatus::Pending)
@@ -232,10 +227,30 @@ pub async fn record_decision(
         return Ok(false);
     };
 
-    let recorded = SessionApprovalRequest::settle_request(db, &row, status, scope, &actor).await?;
+    record_decision_on_row(db, &row, decision, actor).await
+}
+
+/// Records a decision on the very request `row` was read from: the request
+/// asked at `row.started`, and only while it is still pending. A request
+/// reopened since (asked again) is a different one and is left alone.
+/// Returns whether this decision is what settled it.
+pub async fn record_decision_on_row(
+    db: &DatabaseConnection,
+    row: &SessionApprovalRequest::Model,
+    decision: ApprovalDecision,
+    actor: ApprovalActor,
+) -> Result<bool, WarpgateError> {
+    use SessionApprovalRequest::ApprovalRequestStatus;
+
+    let (status, scope) = match decision {
+        ApprovalDecision::Approved(scope) => (ApprovalRequestStatus::Approved, Some(scope)),
+        ApprovalDecision::Rejected => (ApprovalRequestStatus::Rejected, None),
+    };
+
+    let recorded = SessionApprovalRequest::settle_request(db, row, status, scope, &actor).await?;
     if recorded {
         emit_resolved_event(
-            &row,
+            row,
             &actor,
             matches!(decision, ApprovalDecision::Approved(_)),
         );

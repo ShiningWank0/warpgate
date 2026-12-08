@@ -21,6 +21,16 @@ fn needs_web_approval(state: &AuthState) -> bool {
     )
 }
 
+/// The web approval is the only credential the state still needs: every
+/// other one its policy asks for was given.
+fn needs_only_web_approval(state: &AuthState) -> bool {
+    matches!(
+        state.verify(),
+        AuthResult::Need(ref kinds)
+            if kinds.len() == 1 && kinds.contains(&CredentialKind::WebUserApproval)
+    )
+}
+
 pub async fn try_web_approval_bypass(
     db: &DatabaseConnection,
     cluster: &Arc<Cluster>,
@@ -178,6 +188,9 @@ pub async fn advertise_user_request(
         started: *state.started(),
         about: SessionApprovalRequest::RequestAsk::User {
             identification_string: state.identification_string().to_owned(),
+            // Re-advertised on every change of what the state needs, so
+            // this stays current while the request is pending
+            only_approval_left: needs_only_web_approval(&state),
         },
     };
 

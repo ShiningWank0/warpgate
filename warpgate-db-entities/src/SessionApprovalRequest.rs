@@ -70,6 +70,11 @@ pub struct Model {
     /// only user approvals have these
     pub identification_string: Option<String>,
     pub match_digest: Option<String>,
+    /// A user approval that is the only thing its login still needs: every
+    /// other credential the user's policy asks for was given. Kept current
+    /// while the request is pending. Only such approvals are offered to the
+    /// chat integration.
+    pub only_approval_left: bool,
     /// the spent ticket used for this session (for refund)
     pub ticket_id: Option<Uuid>,
     pub started: OffsetDateTime,
@@ -126,8 +131,14 @@ impl StatusTransition {
 }
 
 pub enum RequestAsk {
-    Admin { ticket_id: Option<Uuid> },
-    User { identification_string: String },
+    Admin {
+        ticket_id: Option<Uuid>,
+    },
+    User {
+        identification_string: String,
+        /// See [`Model::only_approval_left`]
+        only_approval_left: bool,
+    },
 }
 
 impl RequestAsk {
@@ -168,11 +179,16 @@ impl NewRequest {
 
 impl From<NewRequest> for ActiveModel {
     fn from(request: NewRequest) -> Self {
-        let (identification_string, ticket_id) = match &request.about {
-            RequestAsk::Admin { ticket_id } => (None, *ticket_id),
+        let (identification_string, ticket_id, only_approval_left) = match &request.about {
+            RequestAsk::Admin { ticket_id } => (None, *ticket_id, false),
             RequestAsk::User {
                 identification_string,
-            } => (Some(identification_string.clone()), None),
+                only_approval_left,
+            } => (
+                Some(identification_string.clone()),
+                None,
+                *only_approval_left,
+            ),
         };
         Self {
             session_id: Set(request.session_id),
@@ -185,6 +201,7 @@ impl From<NewRequest> for ActiveModel {
             remote_address: Set(request.remote_address),
             identification_string: Set(identification_string),
             match_digest: Set(request.match_digest),
+            only_approval_left: Set(only_approval_left),
             ticket_id: Set(ticket_id),
             started: Set(request.started),
             // Not the asker's to state: a question is asked unanswered.

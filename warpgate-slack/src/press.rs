@@ -1,15 +1,18 @@
-//! Approve and Deny buttons. A press is accepted only if all of these hold
-//! at the moment it arrives, checked in this order:
+//! Approve and Deny buttons of ticket requests (and, through the same checks,
+//! the Approve and Reject buttons of logins, see [`crate::logins`]). A press
+//! is accepted only if all of these hold at the moment it arrives, checked in
+//! this order:
 //!
 //! 1. it is a `block_actions` payload with exactly one of our buttons, for
 //!    the app this connection belongs to (`api_app_id`),
 //! 2. from the configured workspace (`team.id`),
-//! 3. in the configured channel (`container.channel_id`),
+//! 3. in the configured channel (`container.channel_id`; for a login button,
+//!    the login approvals channel),
 //! 4. on the very message Warpgate posted for that request
 //!    (`container.message_ts`),
 //! 5. by a Slack account an administrator linked to a Warpgate user, and
-//! 6. `check_chat_decision` passes for that user and request under the
-//!    settings in force now.
+//! 6. `check_chat_decision` (for a login, `check_login_decision`) passes for
+//!    that user and request under the settings in force now.
 //!
 //! Then the request is decided through the same functions the admin
 //! interface uses, which change a request only while it is still pending:
@@ -23,7 +26,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::chat_approval_policy::{
-    ChatDecider, ChatRefusal, ChatRequest, check_chat_decision, duration_for_policy,
+    ChatDecider, ChatRefusal, ChatRequest, LoginRefusal, check_chat_decision, duration_for_policy,
 };
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
@@ -33,7 +36,7 @@ use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
-use warpgate_db_entities::{SlackPost, SlackUserLink, TicketRequest};
+use warpgate_db_entities::{SlackLoginPost, SlackPost, SlackUserLink, TicketRequest};
 
 use crate::api::is_message_ts;
 use crate::lang::{self, Msg};
@@ -77,6 +80,54 @@ pub fn button_value(
         ),
         Action::Deny => format!("wg:deny:{}", request_id.hyphenated()),
     }
+}
+
+pub const LOGIN_APPROVE_ACTION: &str = "wg_login_approve";
+pub const LOGIN_REJECT_ACTION: &str = "wg_login_reject";
+
+/// A button on a login's message
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginAction {
+    Approve,
+    Reject,
+}
+
+impl LoginAction {
+    pub const fn action_id(self) -> &'static str {
+        match self {
+            Self::Approve => LOGIN_APPROVE_ACTION,
+            Self::Reject => LOGIN_REJECT_ACTION,
+        }
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+        }
+    }
+}
+
+/// A login button's `value`: `wg:login:approve:<uuid>` or
+/// `wg:login:reject:<uuid>`, where `<uuid>` is the id of the message's
+/// `slack_login_posts` row.
+pub fn login_button_value(action: LoginAction, post_id: Uuid) -> String {
+    format!("wg:login:{}:{}", action.word(), post_id.hyphenated())
+}
+
+/// A login button's `action_id` and `value`, if they are ours and agree with
+/// each other. Only the canonical form is accepted.
+pub fn parse_login_button(action_id: &str, value: &str) -> Option<(LoginAction, Uuid)> {
+    let rest = value.strip_prefix("wg:login:")?;
+    let (word, id) = rest.split_once(':')?;
+    let action = [LoginAction::Approve, LoginAction::Reject]
+        .into_iter()
+        .find(|a| a.word() == word)?;
+    if action.action_id() != action_id {
+        return None;
+    }
+    let parsed = Uuid::parse_str(id).ok()?;
+    (parsed.hyphenated().to_string() == id).then_some((action, parsed))
 }
 
 /// What an approve button's message showed: its weight, and the digest of
@@ -144,6 +195,10 @@ pub enum Refusal {
     /// predates the digest; the message is updated to show it
     ChangedSinceShown,
     Policy(ChatRefusal),
+    /// The login's approval request is gone, or was asked again since the
+    /// message was posted
+    NoSuchLogin,
+    Login(LoginRefusal),
 }
 
 impl Refusal {
@@ -165,7 +220,15 @@ impl Refusal {
                 ChatRefusal::NotPending => "not_pending",
                 ChatRefusal::UnlinkedDecider => "unlinked",
                 ChatRefusal::NoPermission => "no_permission",
-                ChatRefusal::OwnRequest => "own_request",
+            },
+            Self::NoSuchLogin => "no_such_login",
+            Self::Login(r) => match r {
+                LoginRefusal::Disabled => "disabled",
+                LoginRefusal::NotPending => "not_pending",
+                LoginRefusal::NotReady => "not_ready",
+                LoginRefusal::Agent => "agent",
+                LoginRefusal::UnlinkedDecider => "unlinked",
+                LoginRefusal::NoPermission => "no_permission",
             },
         }
     }
@@ -204,6 +267,8 @@ pub struct Press {
     /// The container is a message in a channel, not ephemeral.
     pub in_channel_message: bool,
     pub button: Option<(Action, Uuid)>,
+    /// A login's button (then `button` is `None`)
+    pub login_button: Option<(LoginAction, Uuid)>,
     /// The weight the pressed message showed (approve buttons)
     pub shown: RequestWeight,
     /// The digest of what the pressed message showed of the role (approve
@@ -220,20 +285,20 @@ fn checked(value: &Value, pointer: &str, valid: fn(&str) -> bool) -> Option<Stri
 
 pub fn parse_press(payload: &Value) -> Press {
     let actions = crate::at(payload, "/actions").as_array();
-    let button = match actions.map(Vec::as_slice) {
+    let pressed = match actions.map(Vec::as_slice) {
         Some([only]) if crate::at(only, "/type").as_str() == Some("button") => {
             match (
                 crate::at(only, "/action_id").as_str(),
                 crate::at(only, "/value").as_str(),
             ) {
-                (Some(action_id), Some(value)) if value.len() <= 100 => {
-                    parse_button(action_id, value)
-                }
+                (Some(action_id), Some(value)) if value.len() <= 100 => Some((action_id, value)),
                 _ => None,
             }
         }
         _ => None,
     };
+    let button = pressed.and_then(|(action_id, value)| parse_button(action_id, value));
+    let login_button = pressed.and_then(|(action_id, value)| parse_login_button(action_id, value));
     let (shown, shown_digest) = button
         .as_ref()
         .map_or_else(|| (RequestWeight::default(), None), |b| b.2.clone());
@@ -250,6 +315,7 @@ pub fn parse_press(payload: &Value) -> Press {
             && crate::at(payload, "/container/type").as_str() == Some("message")
             && crate::at(payload, "/container/is_ephemeral").as_bool() != Some(true),
         button,
+        login_button,
         shown,
         shown_digest,
     }
@@ -268,6 +334,36 @@ pub fn check_origin(
     let Some(settings) = settings else {
         return Err(Refusal::Policy(ChatRefusal::Disabled));
     };
+    check_place(press, our_app, settings, &settings.approvals_channel)?;
+    Ok(button)
+}
+
+/// The same checks for a login's button, whose channel is the login
+/// approvals channel. Login approvals switched off refuse as disabled.
+pub fn check_login_origin(
+    press: &Press,
+    our_app: Option<&str>,
+    settings: Option<&Settings>,
+) -> Result<(LoginAction, Uuid), Refusal> {
+    let Some(button) = press.login_button else {
+        return Err(Refusal::NotOurs);
+    };
+    let Some((settings, channel)) =
+        settings.and_then(|s| Some((s, s.login_approvals_channel.as_ref()?)))
+    else {
+        return Err(Refusal::Login(LoginRefusal::Disabled));
+    };
+    check_place(press, our_app, settings, channel)?;
+    Ok(button)
+}
+
+/// App, workspace and channel
+fn check_place(
+    press: &Press,
+    our_app: Option<&str>,
+    settings: &Settings,
+    channel: &str,
+) -> Result<(), Refusal> {
     match (press.app_id.as_deref(), our_app) {
         (Some(theirs), Some(ours)) if theirs == ours => {}
         _ => return Err(Refusal::WrongApp),
@@ -276,7 +372,7 @@ pub fn check_origin(
         return Err(Refusal::WrongWorkspace);
     }
     if !press.in_channel_message
-        || press.channel_id.as_deref() != Some(settings.approvals_channel.as_str())
+        || press.channel_id.as_deref() != Some(channel)
         || press
             .other_channel_id
             .as_ref()
@@ -284,7 +380,7 @@ pub fn check_origin(
     {
         return Err(Refusal::WrongChannel);
     }
-    Ok(button)
+    Ok(())
 }
 
 /// Whether the press was on the message recorded for the request.
@@ -292,10 +388,40 @@ pub fn check_message(press: &Press, post: Option<&SlackPost::Model>) -> Result<(
     let Some(post) = post else {
         return Err(Refusal::WrongMessage);
     };
+    on_message(
+        press,
+        &post.team_id,
+        &post.channel_id,
+        post.message_ts.as_ref(),
+    )
+}
+
+/// Whether the press was on the message recorded for the login.
+pub fn check_login_message(
+    press: &Press,
+    post: Option<&SlackLoginPost::Model>,
+) -> Result<(), Refusal> {
+    let Some(post) = post else {
+        return Err(Refusal::WrongMessage);
+    };
+    on_message(
+        press,
+        &post.team_id,
+        &post.channel_id,
+        post.message_ts.as_ref(),
+    )
+}
+
+fn on_message(
+    press: &Press,
+    team_id: &String,
+    channel_id: &String,
+    message_ts: Option<&String>,
+) -> Result<(), Refusal> {
     let matches = press.message_ts.is_some()
-        && post.message_ts == press.message_ts
-        && Some(&post.channel_id) == press.channel_id.as_ref()
-        && Some(&post.team_id) == press.team_id.as_ref()
+        && message_ts == press.message_ts.as_ref()
+        && Some(channel_id) == press.channel_id.as_ref()
+        && Some(team_id) == press.team_id.as_ref()
         && press
             .other_message_ts
             .as_ref()
@@ -313,7 +439,12 @@ pub fn check_message(press: &Press, post: Option<&SlackPost::Model>) -> Result<(
 pub async fn handle(bot: &Bot, payload: &Value) {
     let press = parse_press(payload);
     let settings = bot.settings().await;
-    let answer = match decide(bot, &press, settings.as_ref()).await {
+    let decided = if press.login_button.is_some() {
+        crate::logins::decide(bot, &press, settings.as_ref()).await
+    } else {
+        decide(bot, &press, settings.as_ref()).await
+    };
+    let answer = match decided {
         Ok(answer) => answer,
         Err(e) => {
             warn!(error = %e, "Slack button press failed");
@@ -408,12 +539,10 @@ async fn decide(
             may_manage_requests: user_admin_permission_set(&bot.db, link.user_id)
                 .await?
                 .contains(AdminPermission::TicketRequestsManage),
-            is_requester: link.user_id == request.user_id,
         },
         None => ChatDecider {
             linked: false,
             may_manage_requests: false,
-            is_requester: false,
         },
     };
     let user_id = link.as_ref().map(|l| l.user_id);
@@ -589,11 +718,118 @@ mod tests {
         Settings {
             team_id: "T0TEAM".into(),
             approvals_channel: "C0APPROVE".into(),
+            login_approvals_channel: Some("C0LOGIN".into()),
             notices: Default::default(),
             admin_url: None,
             proxy: None,
             language: ChatLanguage::En,
         }
+    }
+
+    #[test]
+    fn login_button_values() {
+        let id = Uuid::parse_str(ID).unwrap();
+        for action in [LoginAction::Approve, LoginAction::Reject] {
+            let value = login_button_value(action, id);
+            assert!(value.len() <= 100);
+            assert_eq!(
+                parse_login_button(action.action_id(), &value),
+                Some((action, id))
+            );
+            // Never taken for a ticket request's button, and the other way round
+            assert_eq!(parse_button(APPROVE_ACTION, &value), None);
+            assert_eq!(parse_button(DENY_ACTION, &value), None);
+        }
+        assert_eq!(
+            login_button_value(LoginAction::Approve, id),
+            format!("wg:login:approve:{ID}")
+        );
+        for (action_id, value) in [
+            (LOGIN_REJECT_ACTION, format!("wg:login:approve:{ID}")),
+            (LOGIN_APPROVE_ACTION, format!("wg:login:reject:{ID}")),
+            (APPROVE_ACTION, format!("wg:login:approve:{ID}")),
+            (LOGIN_APPROVE_ACTION, format!("wg:approve:{ID}")),
+            (
+                LOGIN_APPROVE_ACTION,
+                format!("wg:login:approve:{}", ID.to_uppercase()),
+            ),
+            (LOGIN_APPROVE_ACTION, format!("wg:login:approve:{ID}:7")),
+            (LOGIN_APPROVE_ACTION, format!("wg:login:allow:{ID}")),
+            (LOGIN_APPROVE_ACTION, "wg:login:approve:".to_string()),
+        ] {
+            assert_eq!(
+                parse_login_button(action_id, &value),
+                None,
+                "{action_id} {value}"
+            );
+        }
+    }
+
+    fn login_payload() -> Value {
+        let mut p = payload();
+        p["container"]["channel_id"] = json!("C0LOGIN");
+        p["channel"]["id"] = json!("C0LOGIN");
+        p["actions"][0]["action_id"] = json!(LOGIN_APPROVE_ACTION);
+        p["actions"][0]["value"] = json!(format!("wg:login:approve:{ID}"));
+        p
+    }
+
+    #[test]
+    fn login_origin_checks() {
+        let id = Uuid::parse_str(ID).unwrap();
+        let press = parse_press(&login_payload());
+        assert_eq!(press.button, None);
+        assert_eq!(
+            check_login_origin(&press, Some("A0APP"), Some(&settings())),
+            Ok((LoginAction::Approve, id))
+        );
+        // A login button is not a ticket button, and the other way round
+        assert_eq!(
+            check_origin(&press, Some("A0APP"), Some(&settings())),
+            Err(Refusal::NotOurs)
+        );
+        assert_eq!(
+            check_login_origin(&parse_press(&payload()), Some("A0APP"), Some(&settings())),
+            Err(Refusal::NotOurs)
+        );
+        // Only in the login approvals channel
+        let mut elsewhere = login_payload();
+        elsewhere["container"]["channel_id"] = json!("C0APPROVE");
+        elsewhere["channel"]["id"] = json!("C0APPROVE");
+        assert_eq!(
+            check_login_origin(&parse_press(&elsewhere), Some("A0APP"), Some(&settings())),
+            Err(Refusal::WrongChannel)
+        );
+        // The same channel as ticket requests works when configured so
+        let mut shared = settings();
+        shared.login_approvals_channel = Some("C0APPROVE".into());
+        assert_eq!(
+            check_login_origin(&parse_press(&elsewhere), Some("A0APP"), Some(&shared)),
+            Ok((LoginAction::Approve, id))
+        );
+        let mut other_app = login_payload();
+        other_app["api_app_id"] = json!("A0OTHER");
+        assert_eq!(
+            check_login_origin(&parse_press(&other_app), Some("A0APP"), Some(&settings())),
+            Err(Refusal::WrongApp)
+        );
+        let mut other_team = login_payload();
+        other_team["team"]["id"] = json!("T0OTHER");
+        assert_eq!(
+            check_login_origin(&parse_press(&other_team), Some("A0APP"), Some(&settings())),
+            Err(Refusal::WrongWorkspace)
+        );
+        // Switched off, or the integration off
+        let mut off = settings();
+        off.login_approvals_channel = None;
+        assert_eq!(
+            check_login_origin(&press, Some("A0APP"), Some(&off)),
+            Err(Refusal::Login(LoginRefusal::Disabled))
+        );
+        assert_eq!(
+            check_login_origin(&press, Some("A0APP"), None),
+            Err(Refusal::Login(LoginRefusal::Disabled))
+        );
     }
 
     fn payload() -> Value {

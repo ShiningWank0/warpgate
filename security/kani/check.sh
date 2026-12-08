@@ -51,6 +51,10 @@ commands_files=(registered_commands)
 # the file runs on its own. They and their mutants run only with
 # KANI_SUITE=recording, in a job of their own.
 recording_files=(recording_gate)
+# Who may approve or reject a login from Slack: each harness in the file runs
+# on its own. They and their mutants run only with KANI_SUITE=login, in a job
+# of their own.
+login_files=(chat_login_approval)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
@@ -73,7 +77,7 @@ sources=(
 mkdir "$work_dir/src"
 (
     cd "$repo_dir"
-    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${mask_files[@]}" "${commands_files[@]}" "${recording_files[@]}"; do
+    for harness in "${harnesses[@]}" "${redact_files[@]}" "${sftp_files[@]}" "${terminal_files[@]}" "${entry_files[@]}" "${mask_files[@]}" "${commands_files[@]}" "${recording_files[@]}" "${login_files[@]}"; do
         cp --parents -- "security/kani/$harness.rs" "$work_dir/src"
     done
     cp --parents -- "${sources[@]}" security/kani/mutations.tsv warpgate-redact/src/core/*.rs "$work_dir/src"
@@ -105,6 +109,8 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # 7 registered command harnesses + 15 of their mutants at 5 min = 110 min.
 # Worst case with KANI_SUITE=recording (its job's limit must stay above it):
 # 2 recording gate harnesses + 5 recording gate mutants at 5 min = 35 min.
+# Worst case with KANI_SUITE=login (its job's limit must stay above it):
+# 4 login approval harnesses + 6 login approval mutants at 5 min = 50 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;
@@ -165,6 +171,7 @@ entry_run=()
 mask_run=()
 commands_run=()
 recording_run=()
+login_run=()
 case "${KANI_SUITE:-}" in
     sftp)
         harnesses=()
@@ -196,6 +203,11 @@ case "${KANI_SUITE:-}" in
         redact_files=()
         recording_run=("${recording_files[@]}")
         ;;
+    login)
+        harnesses=()
+        redact_files=()
+        login_run=("${login_files[@]}")
+        ;;
     "") ;;
     *)
         printf 'Unknown KANI_SUITE: %s\n' "$KANI_SUITE" >&2
@@ -219,7 +231,7 @@ for harness in "${harnesses[@]}"; do
     judge "$harness" "$rc" "$log"
 done
 
-for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${mask_run[@]}" "${commands_run[@]}" "${recording_run[@]}"; do
+for file in "${redact_files[@]}" "${sftp_run[@]}" "${terminal_run[@]}" "${entry_run[@]}" "${mask_run[@]}" "${commands_run[@]}" "${recording_run[@]}" "${login_run[@]}"; do
     for harness in ${KANI_HARNESS:-$(harnesses_of "$file")}; do
         printf '\nVerifying %s::%s\n' "$file" "$harness"
         log="$work_dir/$file.$harness.log"
@@ -245,8 +257,9 @@ while IFS=$'\t' read -r harness file from to; do
     # KANI_SUITE=terminal, the entry point gate's rows only with
     # KANI_SUITE=entry, the secret masker's rows only with KANI_SUITE=mask,
     # the registered commands' rows only with KANI_SUITE=commands, the
-    # recording gate's rows only with KANI_SUITE=recording, and only a
-    # suite's rows run with it.
+    # recording gate's rows only with KANI_SUITE=recording, the login
+    # approval's rows only with KANI_SUITE=login, and only a suite's rows run
+    # with it.
     proof_file=${harness%%::*}
     row_suite=
     if [[ " ${sftp_files[*]} " == *" $proof_file "* ]]; then
@@ -261,6 +274,8 @@ while IFS=$'\t' read -r harness file from to; do
         row_suite=commands
     elif [[ " ${recording_files[*]} " == *" $proof_file "* ]]; then
         row_suite=recording
+    elif [[ " ${login_files[*]} " == *" $proof_file "* ]]; then
+        row_suite=login
     fi
     [[ "$row_suite" == "${KANI_SUITE:-}" ]] || continue
     args=()

@@ -70,6 +70,7 @@ async fn advertise_row_on(
             started: OffsetDateTime::now_utc(),
             about: SessionApprovalRequest::RequestAsk::User {
                 identification_string: "TEST".to_owned(),
+                only_approval_left: false,
             },
         },
     )
@@ -1697,6 +1698,167 @@ mod delivery {
             .await
             .unwrap()
             .is_none()
+        );
+    }
+
+    /// Asks for a password and the web approval, both
+    struct PasswordAndWebApproval;
+
+    impl CredentialPolicy for PasswordAndWebApproval {
+        fn is_sufficient(
+            &self,
+            _protocol: Protocol,
+            valid_credentials: &HashSet<CredentialKind>,
+        ) -> CredentialPolicyResponse {
+            let needed: HashSet<CredentialKind> =
+                [CredentialKind::Password, CredentialKind::WebUserApproval]
+                    .into_iter()
+                    .filter(|kind| !valid_credentials.contains(kind))
+                    .collect();
+            if needed.is_empty() {
+                CredentialPolicyResponse::Ok
+            } else {
+                CredentialPolicyResponse::Need(needed)
+            }
+        }
+    }
+
+    /// The request is put up while the password is still missing, but says
+    /// that the approval is all that is left only once the password is in.
+    #[tokio::test]
+    async fn the_request_says_when_only_the_approval_is_left() {
+        let db = migrated_db().await;
+        let services = test_services(&db).await;
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+        let node = services.cluster.node_id;
+
+        let state_arc = services.auth_state_store.lock().await.create(
+            &session_id,
+            &user,
+            Protocol::Ssh,
+            "a-target",
+            Box::new(PasswordAndWebApproval),
+            remembered_ip(),
+        );
+        assert!(advertise_user_request(&db, node, &state_arc).await.unwrap());
+        let row = user_row(&db, session_id, "a-target").await;
+        assert_eq!(
+            row.status,
+            SessionApprovalRequest::ApprovalRequestStatus::Pending
+        );
+        assert!(!row.only_approval_left);
+
+        let outcome = state_arc
+            .lock()
+            .await
+            .submit_credential(
+                warpgate_common::auth::AuthCredential::Password(warpgate_common::Secret::new(
+                    "pw".into(),
+                )),
+                |_, _| async {
+                    Ok(Some(StoredCredential::new(
+                        StoredCredentialKind::Password,
+                        Uuid::new_v4(),
+                        StoredCredentialFingerprint::of_stored_verifier([1u8; 32].as_slice()),
+                    )))
+                },
+            )
+            .await
+            .unwrap();
+        assert!(outcome.is_valid());
+        assert!(advertise_user_request(&db, node, &state_arc).await.unwrap());
+        let row = user_row(&db, session_id, "a-target").await;
+        assert!(row.only_approval_left);
+        // The same request, refreshed: still pending, asked at the same time
+        assert_eq!(
+            row.status,
+            SessionApprovalRequest::ApprovalRequestStatus::Pending
+        );
+
+        // A policy that asks for the approval alone is ready at once
+        let other = UserSessionId(Uuid::new_v4());
+        let alone = services.auth_state_store.lock().await.create(
+            &other,
+            &user,
+            Protocol::Ssh,
+            "a-target",
+            Box::new(RequireWebApproval),
+            remembered_ip(),
+        );
+        assert!(advertise_user_request(&db, node, &alone).await.unwrap());
+        assert!(user_row(&db, other, "a-target").await.only_approval_left);
+    }
+
+    /// A decision on a row as read settles that request only: once the
+    /// request was asked again (reopened), the old read decides nothing.
+    #[tokio::test]
+    async fn a_decision_on_a_row_does_not_reach_the_request_asked_again() {
+        let db = migrated_db().await;
+        let services = test_services(&db).await;
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+        let subject = user_subject(session_id, &user, "a-target");
+        advertise_row_on(&db, services.cluster.node_id, session_id, &subject).await;
+        let first = user_row(&db, session_id, "a-target").await;
+
+        // The first ask ends, and the same session asks again later
+        assert!(
+            close_request(
+                &db,
+                session_id,
+                ApprovalKind::User,
+                "a-target",
+                SessionApprovalRequest::UndecidedApprovalRequestStatus::Abandoned,
+            )
+            .await
+            .unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        advertise_row_on(&db, services.cluster.node_id, session_id, &subject).await;
+        let second = user_row(&db, session_id, "a-target").await;
+        assert_ne!(first.started, second.started);
+
+        let actor = ApprovalActor {
+            username: Some("admin".into()),
+            user_id: UserId(Uuid::new_v4()),
+        };
+        assert!(
+            !record_decision_on_row(
+                &db,
+                &first,
+                ApprovalDecision::Approved(ApprovalScope::Once),
+                actor.clone(),
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            user_row(&db, session_id, "a-target").await.status,
+            SessionApprovalRequest::ApprovalRequestStatus::Pending
+        );
+        assert!(
+            record_decision_on_row(
+                &db,
+                &second,
+                ApprovalDecision::Approved(ApprovalScope::Once),
+                actor.clone(),
+            )
+            .await
+            .unwrap()
+        );
+        let decided = user_row(&db, session_id, "a-target").await;
+        assert_eq!(
+            decided.status,
+            SessionApprovalRequest::ApprovalRequestStatus::Approved
+        );
+        assert_eq!(decided.scope, Some(ApprovalScope::Once));
+        assert_eq!(decided.resolved_by_user_id, Some(actor.user_id));
+        // Decided once: a second decision changes nothing
+        assert!(
+            !record_decision_on_row(&db, &second, ApprovalDecision::Rejected, actor)
+                .await
+                .unwrap()
         );
     }
 }

@@ -162,6 +162,7 @@
         "channels": {
           "alerts": null,
           "approvals": null,
+          "login_approvals": null,
           "periodic_checks": null,
           "vulnerabilities": null,
           "work_logs": null
@@ -174,6 +175,7 @@
         "language": "en",
         "posts": {
           "alerts": null,
+          "login_approvals": null,
           "periodic_checks": null,
           "vulnerabilities": null,
           "work_logs": null
@@ -267,7 +269,7 @@
       }
     },
     "ChatApprovalConfig": {
-      "description": "No longer used: every pending ticket request can be approved or denied\nwith the chat buttons, by a linked person who may decide requests and did\nnot file it. Kept so that existing configuration files still load; both\nsettings are ignored.",
+      "description": "No longer used: every pending ticket request can be approved or denied\nwith the chat buttons, by a linked person who may decide requests.\nKept so that existing configuration files still load; both settings are\nignored.",
       "type": "object",
       "properties": {
         "max_duration": {
@@ -802,6 +804,14 @@
           ],
           "default": null
         },
+        "login_approvals": {
+          "description": "Logins waiting for their browser approval (see\n`SlackPosts::login_approvals`). May be the approvals channel.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "periodic_checks": {
           "description": "Agent reports of kind `periodic_check`.",
           "type": [
@@ -830,7 +840,7 @@
       "additionalProperties": false
     },
     "SlackConfig": {
-      "description": "The Slack integration: a Slack app inside Warpgate that connects out to\nSlack over Socket Mode to post ticket requests to one channel and receive\nApprove/Deny button presses there. It can also post security alerts and\nagent report notices to channels of their own; those posts are output\nonly. Warpgate opens no inbound endpoint for Slack. Off by default.\n\nThe tokens never go in this file: they come from the\n`WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`\n(`xapp-`) environment variables, or from `secret://` references to a\nconfigured secret backend in `bot_token` and `app_token`.",
+      "description": "The Slack integration: a Slack app inside Warpgate that connects out to\nSlack over Socket Mode to post ticket requests to one channel and receive\nApprove/Deny button presses there. It can also post security alerts and\nagent report notices to channels of their own; those posts are output\nonly. With `posts.login_approvals` it also posts logins waiting for their\nbrowser approval, which linked administrators approve or reject with\nbuttons. Warpgate opens no inbound endpoint for Slack. Off by default.\n\nThe tokens never go in this file: they come from the\n`WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`\n(`xapp-`) environment variables, or from `secret://` references to a\nconfigured secret backend in `bot_token` and `app_token`.",
       "type": "object",
       "properties": {
         "admin_url": {
@@ -876,6 +886,7 @@
           "default": {
             "alerts": null,
             "approvals": null,
+            "login_approvals": null,
             "periodic_checks": null,
             "vulnerabilities": null,
             "work_logs": null
@@ -898,10 +909,11 @@
           "default": "en"
         },
         "posts": {
-          "description": "Which kinds besides approvals are posted (see [`ChatPosts`]).",
-          "$ref": "#/$defs/ChatPosts",
+          "description": "Which kinds besides approvals are posted (see [`SlackPosts`]).",
+          "$ref": "#/$defs/SlackPosts",
           "default": {
             "alerts": null,
+            "login_approvals": null,
             "periodic_checks": null,
             "vulnerabilities": null,
             "work_logs": null
@@ -919,6 +931,53 @@
           "description": "The Slack workspace (team) ID, such as `T0123ABCD`. Button presses\nfrom any other workspace are refused.",
           "type": [
             "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "SlackPosts": {
+      "description": "Which kinds of Slack post are sent besides ticket requests: the kinds of\n[`ChatPosts`], with the same rules, and login approvals.",
+      "type": "object",
+      "properties": {
+        "alerts": {
+          "description": "Security alerts: the audit events listed in `alert_events`. Each\nreports an attempt Warpgate refused, never access it allowed.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "login_approvals": {
+          "description": "Logins waiting for their browser approval (SSH and other protocols),\nposted with the security key and Approve/Reject buttons once nothing\nelse is left to give. Unlike the other kinds, it is on only when set\nto `true` (a channel alone does not switch it on), and it then needs\n`channels.login_approvals`.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "periodic_checks": {
+          "description": "Agent reports of kind `periodic_check` (title and link, never the body).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "vulnerabilities": {
+          "description": "Agent reports of kind `vulnerability` (title and link, never the body).",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "work_logs": {
+          "description": "Agent reports of kind `work_log` (title and link, never the body).",
+          "type": [
+            "boolean",
             "null"
           ],
           "default": null

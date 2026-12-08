@@ -30,6 +30,27 @@ from .util import NODE_CONFIGS, _wait_timeout, alloc_port, port_owners, wait_por
 from .test_http_common import echo_server_port  # noqa
 
 
+# Container images the tests pull from Docker Hub, pinned by version and by the
+# digest of the multi-arch index (manifest list), so a re-pushed tag can't change
+# what runs. Digests checked on 2026-12-08 against Docker Hub's tag API and the
+# registry's manifest; each version was pushed before 2026-12-05.
+VAULT_IMAGE = (  # Vault 2.2.2, pushed 2026-11-12
+    "hashicorp/vault:2.2.2"
+    "@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6"
+)
+OPENBAO_IMAGE = (  # OpenBao 2.7.3, pushed 2026-11-19
+    "openbao/openbao:2.7.3"
+    "@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
+)
+K3S_IMAGE = (  # k3s v1.35.2+k3s1, pushed 2026-03-04 (version unchanged, digest added)
+    "rancher/k3s:v1.35.2-k3s1"
+    "@sha256:c3184157c3048112bab0c3e17405991da486cb3413511eba23f7650efd70776b"
+)
+OIDC_MOCK_IMAGE = (  # oidc-server-mock 1.2.6, pushed 2026-04-23 (version unchanged, digest added)
+    "xdevsoftware/oidc-server-mock:1.2.6"
+    "@sha256:9f0fc0de9f1a643229371c2a6018fc5902c9f1180a6003cf03a57e3c82bf0ac1"
+)
+
 cargo_root = Path(os.getcwd()).parent
 enable_coverage = os.getenv("ENABLE_COVERAGE", "0") == "1"
 binary_path = (
@@ -538,7 +559,7 @@ class ProcessManager:
             return self._k3s
         port = alloc_port()
         container_name = f"warpgate-e2e-k3s-{uuid.uuid4()}"
-        image = os.getenv("K3S_IMAGE", "rancher/k3s:v1.35.2-k3s1")
+        image = os.getenv("K3S_IMAGE", K3S_IMAGE)
 
         subprocess.Popen(
             [
@@ -894,7 +915,7 @@ class ProcessManager:
                 "CLIENTS_CONFIGURATION_PATH=/tmp/config/clients-config.json",
                 "-v",
                 f"{oidc_data_dir}:/tmp/config:ro",
-                "xdevsoftware/oidc-server-mock:1.2.6",
+                OIDC_MOCK_IMAGE,
             ]
         )
 
@@ -940,7 +961,7 @@ class ProcessManager:
         inherited from the fork, alongside its own `BAO_*` ones.
         """
         assert engine in ("vault", "openbao"), f"unknown secret backend engine: {engine}"
-        image = "hashicorp/vault" if engine == "vault" else "openbao/openbao"
+        image = VAULT_IMAGE if engine == "vault" else OPENBAO_IMAGE
 
         port = alloc_port()
         container_name = f"warpgate-e2e-{engine}-{uuid.uuid4()}"

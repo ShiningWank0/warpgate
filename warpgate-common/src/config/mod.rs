@@ -1248,9 +1248,9 @@ impl ChatPosts {
 }
 
 /// No longer used: every pending ticket request can be approved or denied
-/// with the chat buttons, by a linked person who may decide requests and did
-/// not file it. Kept so that existing configuration files still load; both
-/// settings are ignored.
+/// with the chat buttons, by a linked person who may decide requests.
+/// Kept so that existing configuration files still load; both settings are
+/// ignored.
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChatApprovalConfig {
@@ -1279,7 +1279,9 @@ impl Default for ChatApprovalConfig {
 /// Slack over Socket Mode to post ticket requests to one channel and receive
 /// Approve/Deny button presses there. It can also post security alerts and
 /// agent report notices to channels of their own; those posts are output
-/// only. Warpgate opens no inbound endpoint for Slack. Off by default.
+/// only. With `posts.login_approvals` it also posts logins waiting for their
+/// browser approval, which linked administrators approve or reject with
+/// buttons. Warpgate opens no inbound endpoint for Slack. Off by default.
 ///
 /// The tokens never go in this file: they come from the
 /// `WARPGATE_SLACK_BOT_TOKEN` (`xoxb-`) and `WARPGATE_SLACK_APP_TOKEN`
@@ -1323,9 +1325,9 @@ pub struct SlackConfig {
     #[serde(default)]
     pub channels: SlackChannels,
 
-    /// Which kinds besides approvals are posted (see [`ChatPosts`]).
+    /// Which kinds besides approvals are posted (see [`SlackPosts`]).
     #[serde(default)]
-    pub posts: ChatPosts,
+    pub posts: SlackPosts,
 
     #[serde(default)]
     pub chat_approval: ChatApprovalConfig,
@@ -1371,6 +1373,37 @@ pub struct SlackChannels {
     /// Agent reports of kind `work_log`.
     #[serde(default)]
     pub work_logs: Option<String>,
+    /// Logins waiting for their browser approval (see
+    /// `SlackPosts::login_approvals`). May be the approvals channel.
+    #[serde(default)]
+    pub login_approvals: Option<String>,
+}
+
+/// Which kinds of Slack post are sent besides ticket requests: the kinds of
+/// [`ChatPosts`], with the same rules, and login approvals.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlackPosts {
+    /// Security alerts: the audit events listed in `alert_events`. Each
+    /// reports an attempt Warpgate refused, never access it allowed.
+    #[serde(default)]
+    pub alerts: Option<bool>,
+    /// Agent reports of kind `periodic_check` (title and link, never the body).
+    #[serde(default)]
+    pub periodic_checks: Option<bool>,
+    /// Agent reports of kind `vulnerability` (title and link, never the body).
+    #[serde(default)]
+    pub vulnerabilities: Option<bool>,
+    /// Agent reports of kind `work_log` (title and link, never the body).
+    #[serde(default)]
+    pub work_logs: Option<bool>,
+    /// Logins waiting for their browser approval (SSH and other protocols),
+    /// posted with the security key and Approve/Reject buttons once nothing
+    /// else is left to give. Unlike the other kinds, it is on only when set
+    /// to `true` (a channel alone does not switch it on), and it then needs
+    /// `channels.login_approvals`.
+    #[serde(default)]
+    pub login_approvals: Option<bool>,
 }
 
 impl Default for SlackConfig {
