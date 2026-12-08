@@ -3,6 +3,7 @@ approving one's own login in the browser needs
 (`web_approval_login_max_age_seconds`)."""
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -71,6 +72,16 @@ def test_logging_in_again_replaces_the_login(shared_wg: WarpgateProcess):
         assert _username(old, url) is None
 
 
+# Answers ssh's "Press Enter when done" prompt only once the test creates
+# the file in $WARPGATE_TEST_RELEASE. Without a terminal, ssh would answer at
+# once, and the login gives up after a few unapproved answers, long before
+# the web login gets old.
+HOLD_PROMPT = """#!/bin/sh
+while [ ! -e "$WARPGATE_TEST_RELEASE" ]; do sleep 0.2; done
+echo
+"""
+
+
 class TestApprovalNeedsRecentLogin:
     @pytest.mark.asyncio
     async def test(
@@ -79,6 +90,7 @@ class TestApprovalNeedsRecentLogin:
         wg_c_ed25519_pubkey: Path,
         timeout,
         shared_wg: WarpgateProcess,
+        tmp_path: Path,
     ):
         ssh_port = processes.start_ssh_server(
             trusted_keys=[wg_c_ed25519_pubkey.read_text()]
@@ -126,7 +138,11 @@ class TestApprovalNeedsRecentLogin:
                 _default_params(web_approval_login_max_age_seconds=MIN_LOGIN_AGE)
             )
 
-        def start_ssh_client():
+        hold_prompt = tmp_path / "hold-prompt.sh"
+        hold_prompt.write_text(HOLD_PROMPT)
+        hold_prompt.chmod(0o700)
+
+        def start_ssh_client(release: Path):
             return processes.start_ssh_client(
                 f"{user.username}:{ssh_target.name}@localhost",
                 "-p",
@@ -135,7 +151,16 @@ class TestApprovalNeedsRecentLogin:
                 "IdentityFile=ssh-keys/id_ed25519",
                 "ls",
                 "/bin/sh",
+                env={
+                    **os.environ,
+                    "SSH_ASKPASS": str(hold_prompt),
+                    "SSH_ASKPASS_REQUIRE": "force",
+                    "WARPGATE_TEST_RELEASE": str(release),
+                },
             )
+
+        release_approved = tmp_path / "release-approved"
+        release_rejected = tmp_path / "release-rejected"
 
         try:
             async with aiohttp.ClientSession() as session:
@@ -156,14 +181,17 @@ class TestApprovalNeedsRecentLogin:
                     )
                     return r.status
 
+                async def waiting():
+                    r = await session.get(
+                        f"{url}/@warpgate/api/auth/web-auth-requests", ssl=False
+                    )
+                    assert r.status == 200
+                    return [x["id"] for x in await r.json()]
+
                 async def pending(count):
                     deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
-                        r = await session.get(
-                            f"{url}/@warpgate/api/auth/web-auth-requests", ssl=False
-                        )
-                        assert r.status == 200
-                        ids = [x["id"] for x in await r.json()]
+                        ids = await waiting()
                         if len(ids) >= count:
                             return ids
                         await asyncio.sleep(0.5)
@@ -172,9 +200,9 @@ class TestApprovalNeedsRecentLogin:
                 await login()
                 logged_in = time.monotonic()
 
-                to_approve = start_ssh_client()
+                to_approve = start_ssh_client(release_approved)
                 [to_approve_id] = await pending(1)
-                to_reject = start_ssh_client()
+                to_reject = start_ssh_client(release_rejected)
                 [to_reject_id] = [
                     x for x in await pending(2) if x != to_approve_id
                 ]
@@ -183,6 +211,9 @@ class TestApprovalNeedsRecentLogin:
                 await asyncio.sleep(
                     max(0, logged_in + MIN_LOGIN_AGE + 2 - time.monotonic())
                 )
+
+                # Both logins are still waiting for a decision
+                assert {to_approve_id, to_reject_id} <= set(await waiting())
 
                 once = {"json": {"scope": "Once"}}
                 assert await decide(to_approve_id, "approve", **once) == 401
@@ -193,14 +224,17 @@ class TestApprovalNeedsRecentLogin:
                 await login()
                 assert await decide(to_approve_id, "approve", **once) == 200
 
-            to_approve.stdin.write(b"\r\n")
+            release_approved.touch()
             assert to_approve.communicate(timeout=timeout)[0] == b"/bin/sh\n"
             assert to_approve.returncode == 0
 
-            to_reject.stdin.write(b"\r\n")
+            release_rejected.touch()
             to_reject.communicate(timeout=timeout)
             assert to_reject.returncode != 0
         finally:
+            # Never leave a client waiting at the prompt
+            release_approved.touch()
+            release_rejected.touch()
             with admin_client(url) as api:
                 api.update_parameters(
                     _default_params(
