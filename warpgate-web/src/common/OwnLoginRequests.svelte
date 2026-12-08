@@ -50,7 +50,8 @@
                     >
                         <div>
                             <strong class="d-block">
-                                {request.protocol} authentication request
+                                {request.protocol}
+                                authentication request
                             </strong>
                             <small class="text-muted">
                                 <RelativeDate date={request.started} />
