@@ -773,13 +773,19 @@ const ja: Record<string, string> = {
     // admin/config/masked-secrets/MaskedSecrets.svelte
     'masked secrets': 'マスクするシークレット',
     'Add a masked secret': 'マスクするシークレットを追加',
-    'Every occurrence of these values in SSH shell and exec output, recordings and logs is replaced with [MASKED]. Values are never shown again.':
-        'これらの値は、SSH のシェルと exec の出力、録画、ログに現れるたびに [MASKED] に置き換えられます。保存した値は二度と表示されません。',
+    'Every occurrence of these values in SSH shell and exec output, recordings and logs is replaced with its replacement text, or [NAME] when it has none. Names and replacement texts are visible to anyone who sees the output. Values are never shown again.':
+        'これらの値は、SSH のシェルと exec の出力、録画、ログに現れるたびに、置き換える文字（未設定なら [名前]）に置き換えられます。名前と置き換える文字は、出力を見る人全員に見えます。保存した値は二度と表示されません。',
+    'Replacement (empty: [NAME])': '置き換える文字（空なら [名前]）',
     'You have no permission to manage masked secrets.':
         'マスクするシークレットを管理する権限がありません。',
+    'Values (up to 5)': '値（5 個まで）',
+    'Saved value {0}': '保存済みの値 {0}',
     'Value (at least 8 bytes)': '値（8 バイト以上）',
-    'New value (leave empty to keep the current one)':
-        '新しい値（空欄なら今の値のまま）',
+    'Move up': '上へ',
+    'Move down': '下へ',
+    'Add a value': '値を追加',
+    'Keep or add at least one value.':
+        '値を 1 つ以上残すか、追加してください。',
     'Register a password or token to keep it out of session output':
         'パスワードやトークンを登録すると、セッションの出力に表示されなくなります',
     'Delete this masked secret?': 'このマスクするシークレットを削除しますか？',

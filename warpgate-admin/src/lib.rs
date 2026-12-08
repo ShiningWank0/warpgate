@@ -58,3 +58,35 @@ pub fn admin_api_app() -> impl IntoEndpoint {
             crate::api::cluster_notifications::api_post_cluster_close_sessions,
         )
 }
+
+/// The encryption key of this crate's tests
+#[cfg(test)]
+pub(crate) mod test_keyring {
+    /// A key made for these tests only
+    const KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+    /// Puts the test key in force. `env_keyring` reads the environment once
+    /// per process and keeps what it found, so a test that encrypts or
+    /// decrypts before the key is set would leave every later test of the
+    /// binary without encryption, depending on the order the tests run in.
+    /// Every test that reads the keyring calls this first.
+    pub fn use_test_key() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: done once, before the first read of the keyring; a
+            // caller arriving meanwhile waits on the `Once`. `std::env`
+            // serialises its own reads and writes; what remains is a read
+            // of the environment by C code (SQLite) in another test at the
+            // same moment, which these tests accept.
+            unsafe {
+                std::env::set_var("WARPGATE_ENCRYPTION_KEY", KEY);
+            }
+            assert!(
+                warpgate_common::encryption::env_keyring()
+                    .primary()
+                    .is_some(),
+                "the keyring was read before the test key was set"
+            );
+        });
+    }
+}

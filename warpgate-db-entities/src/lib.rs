@@ -27,6 +27,7 @@ macro_rules! with_every_entity {
             LdapServer,
             LogEntry,
             MaskedSecret,
+            MaskedSecretValue,
             Node,
             OtpCredential,
             Parameters,

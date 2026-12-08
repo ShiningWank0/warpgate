@@ -1409,7 +1409,9 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="create_masked_secret",
         permission="config_edit",
         call=lambda api, r: api.create_masked_secret_with_http_info(
-            sdk.CreateMaskedSecretRequest(name=f"s-{uuid4().hex[:12]}", value="short")
+            sdk.CreateMaskedSecretRequest(
+                name=f"s-{uuid4().hex[:12]}", values=["short"]
+            )
         ),
         expected_statuses={400},
     ),
