@@ -34,6 +34,7 @@
     import EmptyState from 'common/EmptyState.svelte'
     import { errorStatus, stringifyError } from 'common/errors'
     import OnboardingHint from 'common/OnboardingHint.svelte'
+    import OwnLoginRequests from 'common/OwnLoginRequests.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import Fa from 'svelte-fa'
 
@@ -250,6 +251,8 @@
     When your user requests a ticket or a just-in-time session approval, the
     request will appear here.
 </OnboardingHint>
+
+<OwnLoginRequests hideWhenEmpty />
 
 {#if !canSeeSessions && !canManageTickets}
     <Alert color="warning">You have no permission to view requests.</Alert>

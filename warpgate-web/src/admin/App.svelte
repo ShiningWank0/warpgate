@@ -17,21 +17,17 @@
     import Fa from 'svelte-fa'
     import Router, {
         link,
+        replace,
         router,
         type WrappedComponent,
     } from 'svelte-spa-router'
     import active from 'svelte-spa-router/active'
-    import { wrap } from 'svelte-spa-router/wrap'
-    import { ADMIN_PERMISSIONS } from './lib/store'
+    import { type WrapOptions, wrap } from 'svelte-spa-router/wrap'
+    import { hasAdminAccess } from './lib/store'
 
     async function init() {
         await reloadServerInfo()
-        const adminPermissions = get(serverInfo)?.adminPermissions
-        if (
-            !get(serverInfo)?.username ||
-            !adminPermissions ||
-            !ADMIN_PERMISSIONS.some(p => adminPermissions[p.key])
-        ) {
+        if (!get(serverInfo)?.username) {
             // Not logged in: redirect to the (gateway) login page, preserving this admin
             // URL — hash route included — as `next` so we return exactly here afterwards.
             // (The admin shell is no longer server-gated, so this runs client-side where
@@ -46,58 +42,85 @@
             location.assign('/@warpgate#/mfa-setup')
             await new Promise(() => undefined)
         }
+        if (get(serverInfo)?.authorizedViaTicket) {
+            // A ticket is for one target, not for the account
+            location.assign('/@warpgate')
+            await new Promise(() => undefined)
+        }
+    }
+
+    // Every signed-in user gets this shell for their own account; the rest
+    // needs an admin permission. The admin API checks each request itself,
+    // this only keeps the menus out of the way.
+    function requireAdmin() {
+        if (get(hasAdminAccess)) {
+            return true
+        }
+        replace('/account')
+        return false
+    }
+
+    function adminRoute(options: WrapOptions): WrappedComponent {
+        return wrap({ ...options, conditions: [requireAdmin] })
     }
 
     const initPromise = init()
 
     const routes: Record<string, WrappedComponent> = {
-        '/': wrap({
+        '/account': wrap({
+            component: Redirect,
+            props: { to: '/account/approvals' },
+        }),
+        '/account/*': wrap({
+            asyncComponent: () => import('./account/Account.svelte'),
+        }),
+        '/': adminRoute({
             component: Redirect,
             props: { to: '/status/sessions' },
         }),
-        '/status/recordings/:id': wrap({
+        '/status/recordings/:id': adminRoute({
             asyncComponent: () => import('./status/Recording.svelte'),
         }),
-        '/log': wrap({
+        '/log': adminRoute({
             asyncComponent: () => import('./Log.svelte'),
         }),
-        '/log/user/:id': wrap({
+        '/log/user/:id': adminRoute({
             asyncComponent: () => import('./Log.svelte'),
             props: {
                 filterKind: 'user',
             },
         }),
-        '/log/access-role/:id': wrap({
+        '/log/access-role/:id': adminRoute({
             asyncComponent: () => import('./Log.svelte'),
             props: {
                 filterKind: 'access-role',
             },
         }),
-        '/log/admin-role/:id': wrap({
+        '/log/admin-role/:id': adminRoute({
             asyncComponent: () => import('./Log.svelte'),
             props: {
                 filterKind: 'admin-role',
             },
         }),
-        '/manage': wrap({
+        '/manage': adminRoute({
             component: Redirect,
             props: { to: '/manage/targets' },
         }),
-        '/manage/*': wrap({
+        '/manage/*': adminRoute({
             asyncComponent: () => import('./config/Manage.svelte'),
         }),
-        '/config': wrap({
+        '/config': adminRoute({
             component: Redirect,
             props: { to: '/config/parameters/auth' },
         }),
-        '/config/*': wrap({
+        '/config/*': adminRoute({
             asyncComponent: () => import('./config/Config.svelte'),
         }),
-        '/status': wrap({
+        '/status': adminRoute({
             component: Redirect,
             props: { to: '/status/sessions' },
         }),
-        '/status/*': wrap({
+        '/status/*': adminRoute({
             asyncComponent: () => import('./status/Status.svelte'),
         }),
     }
@@ -125,7 +148,7 @@
             <a href="/@warpgate" class="d-flex logo-link me-4">
                 <Brand />
             </a>
-            {#if $serverInfo?.username}
+            {#if $serverInfo?.username && $hasAdminAccess}
                 <a
                     class="navlink"
                     use:link
@@ -151,6 +174,16 @@
                     Config
                 </a>
                 <a class="navlink" use:link use:active href="/log">Log</a>
+            {/if}
+            {#if $serverInfo?.username}
+                <a
+                    class="navlink"
+                    use:link
+                    use:active={{ path: /^\/account\// }}
+                    href="/account"
+                >
+                    My account
+                </a>
             {/if}
             <span class="ms-3"></span>
             <div class="ms-auto d-flex align-items-center">

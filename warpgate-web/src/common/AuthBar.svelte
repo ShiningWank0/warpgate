@@ -28,11 +28,14 @@
 
 {#if $serverInfo?.username}
     <div class="d-flex align-items-center">
-        <a href="/@warpgate/#/profile">
-            <GatewayName self name={$serverInfo.username} />
-        </a>
         {#if $serverInfo.authorizedViaTicket}
+            <!-- A ticket is for one target: no account pages -->
+            <GatewayName self name={$serverInfo.username} />
             <span class="ml-2">(ticket auth)</span>
+        {:else}
+            <a href="/@warpgate/admin#/account">
+                <GatewayName self name={$serverInfo.username} />
+            </a>
         {/if}
 
         {#if $serverInfo.localLogoutDisabled}

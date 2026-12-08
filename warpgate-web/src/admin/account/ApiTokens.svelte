@@ -4,8 +4,8 @@
         faFlaskVial,
     } from '@fortawesome/free-solid-svg-icons'
     import InfoBox from 'common/InfoBox.svelte'
+    import ApiTokenManager from 'gateway/ApiTokenManager.svelte'
     import Fa from 'svelte-fa'
-    import ApiTokenManager from './ApiTokenManager.svelte'
 </script>
 
 <ApiTokenManager />
