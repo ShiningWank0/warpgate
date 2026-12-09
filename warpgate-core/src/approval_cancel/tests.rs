@@ -399,6 +399,175 @@ async fn cancelling_the_shorter_approval_leaves_the_longer_one() {
     );
 }
 
+async fn grant_end(db: &DatabaseConnection, request: Uuid) -> OffsetDateTime {
+    RoleRequestGrant::Entity::find_by_id(request)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .ends_at
+}
+
+/// After a cancel moved the role's end onto a shorter approval's end,
+/// cancelling that approval too ends the role
+#[tokio::test]
+async fn cancelling_both_approvals_after_the_end_moved_ends_the_role() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, ops_target) = role(&db, "ops").await;
+    let first = approved(&db, alice, ops, 7200).await;
+    let second = approved(&db, alice, ops, 600).await;
+    assert!(cancelled(cancel(&db, first).await).role_kept);
+
+    let done = cancelled(cancel(&db, second).await);
+    assert!(!done.role_kept);
+    assert!(!assignment(&db, alice, ops).await.active());
+    assert!(!reaches(&db, alice, ops_target).await);
+}
+
+/// After a cancel moved the role's end onto a shorter approval's end, a
+/// longer approval does not take that end for one held outside requests
+#[tokio::test]
+async fn an_end_moved_by_a_cancel_is_not_taken_for_one_held_outside_requests() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, ops_target) = role(&db, "ops").await;
+    let first = approved(&db, alice, ops, 7200).await;
+    let second = approved(&db, alice, ops, 600).await;
+    assert!(cancelled(cancel(&db, first).await).role_kept);
+    let third = approved(&db, alice, ops, 10800).await;
+
+    let done = cancelled(cancel(&db, second).await);
+    assert!(done.role_kept);
+    assert_eq!(done.kept_until, Some(grant_end(&db, third).await));
+    let done = cancelled(cancel(&db, third).await);
+    assert!(!done.role_kept);
+    assert!(!assignment(&db, alice, ops).await.active());
+    assert!(!reaches(&db, alice, ops_target).await);
+}
+
+fn orders() -> Vec<[usize; 3]> {
+    vec![
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
+/// What an administrator assigned outside requests in [`every_order`]
+#[derive(Clone, Copy, Debug)]
+enum Outside {
+    Nothing,
+    Standing,
+    /// Ending this many minutes from now
+    Minutes(i64),
+}
+
+/// Three approvals of different lengths, approved in every order and then
+/// cancelled in every order. After each cancel the role ends at the latest
+/// of the outside part and the ends of the approvals still approved; after
+/// the last one it is exactly what the administrator assigned, or not in
+/// force when nothing was.
+async fn every_order(outside: Outside) {
+    let db = setup().await;
+    let (ops, _) = role(&db, "ops").await;
+    let lengths = [3600, 7200, 10800];
+    let outside_end = match outside {
+        Outside::Minutes(m) => Some(
+            (OffsetDateTime::now_utc() + Duration::minutes(m))
+                .replace_nanosecond(0)
+                .unwrap(),
+        ),
+        _ => None,
+    };
+    for approve_order in orders() {
+        for cancel_order in orders() {
+            let case =
+                format!("{outside:?}, approved {approve_order:?}, cancelled {cancel_order:?}");
+            let alice = user(&db, &format!("u-{}", Uuid::new_v4())).await;
+            match outside {
+                Outside::Nothing => {}
+                Outside::Standing => assign(&db, alice, ops, None).await,
+                Outside::Minutes(_) => assign(&db, alice, ops, outside_end).await,
+            }
+            let mut requests = [Uuid::nil(); 3];
+            for i in approve_order {
+                requests[i] = approved(&db, alice, ops, lengths[i]).await;
+            }
+            let mut ends = [OffsetDateTime::UNIX_EPOCH; 3];
+            for i in 0..3 {
+                ends[i] = grant_end(&db, requests[i]).await;
+            }
+            let mut running = vec![0, 1, 2];
+            for (step, i) in cancel_order.into_iter().enumerate() {
+                let done = cancelled(cancel(&db, requests[i]).await);
+                running.retain(|r| *r != i);
+                let approvals_end = running.iter().map(|r| ends[*r]).max();
+                let a = assignment(&db, alice, ops).await;
+                let expected = match outside {
+                    Outside::Standing => Some(None),
+                    _ => outside_end.max(approvals_end).map(Some),
+                };
+                match expected {
+                    None => {
+                        assert!(!a.active(), "{case}, step {step}: {a:?}");
+                        assert!(!done.role_kept, "{case}, step {step}");
+                    }
+                    Some(end) => {
+                        assert!(a.active(), "{case}, step {step}: {a:?}");
+                        assert_eq!(a.expires_at, end, "{case}, step {step}");
+                        assert!(done.role_kept, "{case}, step {step}");
+                        assert_eq!(done.kept_until, end, "{case}, step {step}");
+                    }
+                }
+            }
+            let a = assignment(&db, alice, ops).await;
+            match outside {
+                Outside::Nothing => assert!(!a.active(), "{case}: {a:?}"),
+                Outside::Standing => {
+                    assert!(
+                        a.revoked_at.is_none() && a.expires_at.is_none(),
+                        "{case}: {a:?}"
+                    )
+                }
+                Outside::Minutes(_) => assert!(
+                    a.revoked_at.is_none() && a.expires_at == outside_end,
+                    "{case}: {a:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_order_with_nothing_assigned_outside_requests() {
+    every_order(Outside::Nothing).await;
+}
+
+#[tokio::test]
+async fn every_order_with_an_administrator_assignment_without_end() {
+    every_order(Outside::Standing).await;
+}
+
+#[tokio::test]
+async fn every_order_with_an_administrator_assignment_ending_before() {
+    every_order(Outside::Minutes(30)).await;
+}
+
+#[tokio::test]
+async fn every_order_with_an_administrator_assignment_ending_between() {
+    every_order(Outside::Minutes(90)).await;
+    every_order(Outside::Minutes(150)).await;
+}
+
+#[tokio::test]
+async fn every_order_with_an_administrator_assignment_ending_after() {
+    every_order(Outside::Minutes(240)).await;
+}
+
 /// Other roles and the account are not touched
 #[tokio::test]
 async fn other_roles_are_not_touched() {

@@ -9,7 +9,10 @@
 //! * when its end is the one this approval set, it becomes what it would be
 //!   without the approval: the part held outside requests (if it has not
 //!   ended) or the latest end of the other approvals still running, whichever
-//!   lasts longer; with neither, the role ends now;
+//!   lasts longer; with neither, the role ends now. When that end is another
+//!   approval's, it is recorded as set by that approval, with what was held
+//!   outside requests, so that a later cancel or approval reads it the same
+//!   way;
 //! * otherwise the assignment was set by something else since (an
 //!   administrator, a longer approval) and is left as it is.
 //!
@@ -438,13 +441,11 @@ pub async fn cancel_role_approval_in_db(
         .into_tuple()
         .all(&txn)
         .await?;
-    let others_end = RoleRequestGrant::Entity::find()
+    let running = RoleRequestGrant::Entity::find()
         .filter(RoleRequestGrant::Column::RequestId.is_in(running_ids))
         .all(&txn)
-        .await?
-        .into_iter()
-        .map(|g| g.ends_at)
-        .max();
+        .await?;
+    let others_end = running.iter().map(|g| g.ends_at).max();
 
     let (role_kept, kept_until) = match assignment {
         Some(a) if a.active() => {
@@ -471,6 +472,30 @@ pub async fn cancel_role_approval_in_db(
                     Some(Held::Until(t)) => {
                         model.expires_at = Set(Some(t));
                         model.update(&txn).await?;
+                        if others_end == Some(t) {
+                            // The end now is another approval's: it set it,
+                            // over what was held outside requests
+                            RoleRequestGrant::Entity::update_many()
+                                .col_expr(RoleRequestGrant::Column::Changed, Expr::value(true))
+                                .col_expr(
+                                    RoleRequestGrant::Column::AssignedStanding,
+                                    Expr::value(grant.assigned_standing),
+                                )
+                                .col_expr(
+                                    RoleRequestGrant::Column::AssignedUntil,
+                                    Expr::value(grant.assigned_until),
+                                )
+                                .filter(
+                                    RoleRequestGrant::Column::RequestId.is_in(
+                                        running
+                                            .iter()
+                                            .filter(|g| g.ends_at == t)
+                                            .map(|g| g.request_id),
+                                    ),
+                                )
+                                .exec(&txn)
+                                .await?;
+                        }
                         (true, Some(t))
                     }
                 }

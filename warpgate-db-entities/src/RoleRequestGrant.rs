@@ -18,7 +18,9 @@ pub struct Model {
     /// When its grant ends
     pub ends_at: OffsetDateTime,
     /// The approval set the assignment's end to `ends_at` (it was not held,
-    /// or held for a shorter time)
+    /// or held for a shorter time), or a cancel of another approval moved the
+    /// end back to `ends_at`. The `assigned_*` fields then hold what was held
+    /// outside requests.
     pub changed: bool,
     /// When it was approved, the requester held the role outside requests
     /// with no end
