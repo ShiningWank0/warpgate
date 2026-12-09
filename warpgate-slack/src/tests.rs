@@ -3586,3 +3586,202 @@ async fn an_approved_login_can_be_cancelled_from_its_thread() {
         Sar::ApprovalRequestStatus::Approved
     );
 }
+
+/// A disabled account presses Cancel like an unlinked one: refused with the
+/// same answer, and the role request stays approved. Enabled again, the
+/// same press cancels.
+#[tokio::test]
+async fn a_disabled_account_cannot_cancel_a_role_approval() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let bob = user(&db, "bob", false).await;
+    let ops = target(&db, "ops").await;
+
+    notify::run_once(&bot).await.unwrap();
+    let request_id = request(&db, bob, ops).await;
+    notify::run_once(&bot).await.unwrap();
+    let ts = message_ts(&db, request_id).await;
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "a-1",
+            team: TEAM,
+            user: APPROVER,
+            channel: CHANNEL,
+            ts: &ts,
+            action: APPROVE_ACTION,
+            request_id,
+        },
+    )
+    .await;
+    assert_eq!(answer, format!("Approved request {request_id}."));
+    notify::run_once(&bot).await.unwrap();
+    let reply = cancel_reply(&db, "ticket", request_id).await.unwrap();
+    let approval = Approval::Ticket(request_id);
+
+    set_account_disabled(&db, approver, true).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-disabled",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    assert_eq!(status(&db, request_id).await, TicketRequestStatus::Approved);
+    assert_eq!(
+        cancel_reply(&db, "ticket", request_id).await.unwrap().shown,
+        "open"
+    );
+
+    set_account_disabled(&db, approver, false).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-enabled",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        format!("Cancelled the approval of request {request_id}.")
+    );
+    assert_eq!(
+        status(&db, request_id).await,
+        TicketRequestStatus::Cancelled
+    );
+}
+
+/// The same for a login approval: a disabled account's Cancel is refused
+/// as unlinked and the login stays approved; enabled again, it cancels.
+#[tokio::test]
+async fn a_disabled_account_cannot_cancel_a_login_approval() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.login_approvals = Some(LOGINS.into());
+    let bot = bot_with(&db, &net, config);
+    save_tokens(&db, json!({"posts": {"login_approvals": true}}), None, None).await;
+    let approver = user(&db, "alice", false).await;
+    grant_session_approval(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let bob = user(&db, "bob", false).await;
+
+    let login = login_question(&db, bob, "bob", "db-1", "AB12", true).await;
+    UserSession::ActiveModel {
+        id: Set(login),
+        username: Set(Some("bob".into())),
+        user_id: Set(Some(bob)),
+        remote_address: Set("203.0.113.7:50022".into()),
+        started: Set(OffsetDateTime::now_utc()),
+        ended: Set(None),
+        protocol: Set("SSH".into()),
+        node_id: Set(None),
+        auth_state_node_id: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let post = login_post(&db, login).await.unwrap();
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    let answer = press_value_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "l-1",
+            team: TEAM,
+            user: APPROVER,
+            channel: LOGINS,
+            ts: post.message_ts.as_ref().unwrap(),
+            action: LoginAction::Approve.action_id(),
+            request_id: post.id,
+        },
+        Some(&login_button_value(LoginAction::Approve, post.id)),
+    )
+    .await;
+    assert_eq!(answer, "Login approved.");
+    notify::run_once(&bot).await.unwrap();
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    let approval = Approval::Login(post.id);
+
+    set_account_disabled(&db, approver, true).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-disabled",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
+    assert_eq!(
+        cancel_reply(&db, "login", post.id).await.unwrap().shown,
+        "open"
+    );
+
+    set_account_disabled(&db, approver, false).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-enabled",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Cancelled the login approval.");
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Cancelled
+    );
+}
