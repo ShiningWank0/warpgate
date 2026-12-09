@@ -139,16 +139,17 @@ impl Approval {
 /// A Cancel button's `action_id` and `value`, if they are ours and agree
 /// with each other. Only the canonical form is accepted.
 pub fn parse_cancel_button(action_id: &str, value: &str) -> Option<Approval> {
-    let (approval, id) = if let Some(id) = value.strip_prefix("wg:login:cancel:") {
-        (Approval::Login as fn(Uuid) -> Approval, id)
-    } else {
-        (
-            Approval::Ticket as fn(Uuid) -> Approval,
-            value.strip_prefix("wg:cancel:")?,
-        )
+    let login = value.strip_prefix("wg:login:cancel:");
+    let id = match login {
+        Some(id) => id,
+        None => value.strip_prefix("wg:cancel:")?,
     };
     let parsed = Uuid::parse_str(id).ok()?;
-    let approval = approval(parsed);
+    let approval = if login.is_some() {
+        Approval::Login(parsed)
+    } else {
+        Approval::Ticket(parsed)
+    };
     (parsed.hyphenated().to_string() == id && approval.action_id() == action_id).then_some(approval)
 }
 

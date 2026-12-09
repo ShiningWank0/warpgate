@@ -517,7 +517,9 @@
             <h5 class="mt-4 mb-3">Approved</h5>
             <div class="list-group list-group-flush">
                 {#each cancelledHere as { entry, result } (entry.key)}
-                    <div class="list-group-item d-flex align-items-center gap-4">
+                    <div
+                        class="list-group-item d-flex align-items-center gap-4"
+                    >
                         {@render approvedItem(entry)}
                         <div class="ms-auto text-end">
                             <div class="text-secondary">Cancelled</div>
@@ -530,7 +532,9 @@
                     </div>
                 {/each}
                 {#each approved as entry (entry.key)}
-                    <div class="list-group-item d-flex align-items-center gap-4">
+                    <div
+                        class="list-group-item d-flex align-items-center gap-4"
+                    >
                         {@render approvedItem(entry)}
                         <Button
                             class="ms-auto"
@@ -603,8 +607,7 @@
                     The role this approval granted ends now, and the sessions
                     that need it close.
                 {:else}
-                    This connection closes now, and the approval is not
-                    reused.
+                    This connection closes now, and the approval is not reused.
                 {/if}
             </p>
         {/if}
