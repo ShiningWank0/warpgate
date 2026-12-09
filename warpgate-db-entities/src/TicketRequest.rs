@@ -15,6 +15,10 @@ pub enum TicketRequestStatus {
     Approved,
     #[sea_orm(string_value = "denied")]
     Denied,
+    /// Approved, then the approval was cancelled: what it granted was taken
+    /// back
+    #[sea_orm(string_value = "cancelled")]
+    Cancelled,
 }
 
 /// Where a request was denied

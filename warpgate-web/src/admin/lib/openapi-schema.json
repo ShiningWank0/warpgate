@@ -1024,6 +1024,87 @@
         "operationId": "get_ticket_requests"
       }
     },
+    "/ticket-requests/in-force": {
+      "get": {
+        "summary": "The approved role requests whose approval is in force now, so can be\ncancelled; oldest approval first",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TicketRequest"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_ticket_requests_in_force"
+      }
+    },
+    "/ticket-requests/{id}/cancel": {
+      "post": {
+        "summary": "Cancels the approval of a role request: what it granted is taken\nback, and the requester's sessions that need it are closed",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled; `role_kept` says whether the role stayed in force another\nway",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketRequest"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Nothing changed: already cancelled, or nothing left to cancel (the\ngranted time is over, or it was never approved)",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "cancel_ticket_request"
+      }
+    },
     "/ticket-requests/{id}/approve": {
       "post": {
         "parameters": [
@@ -5382,6 +5463,89 @@
         "operationId": "reject_session"
       }
     },
+    "/login-approvals": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LoginApprovalItem"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_login_approvals"
+      }
+    },
+    "/login-approvals/{id}/cancel": {
+      "post": {
+        "summary": "Cancels a login's approval: its connection is closed if still open,\nand it is not reused any more",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelLoginApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Nothing changed: already cancelled, or nothing left to cancel (its\nconnection ended and it cannot be reused)",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "cancel_login_approval"
+      }
+    },
     "/users/{user_id}/credentials/certificates": {
       "get": {
         "parameters": [
@@ -8546,7 +8710,8 @@
           "Approved",
           "Rejected",
           "TimedOut",
-          "Abandoned"
+          "Abandoned",
+          "Cancelled"
         ]
       },
       "ApprovalScope": {
@@ -8790,6 +8955,23 @@
           "Light",
           "Dark"
         ]
+      },
+      "CancelLoginApprovalRequest": {
+        "type": "object",
+        "title": "CancelLoginApprovalRequest",
+        "required": [
+          "target",
+          "question"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string",
+            "description": "The `question` of the listed approval"
+          }
+        }
       },
       "ChatIntegrationState": {
         "type": "string",
@@ -10095,6 +10277,60 @@
           },
           "related_admin_roles": {
             "type": "string"
+          }
+        }
+      },
+      "LoginApprovalItem": {
+        "type": "object",
+        "title": "LoginApprovalItem",
+        "required": [
+          "id",
+          "target",
+          "started",
+          "question",
+          "username",
+          "protocol"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The login's session"
+          },
+          "target": {
+            "type": "string"
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "question": {
+            "type": "string",
+            "description": "Which question this is (with `id` and `target`): pass it back to\ncancel, so that a question asked again since is not cancelled"
+          },
+          "username": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ApprovalScope"
+          },
+          "resolved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolved_by_username": {
+            "type": "string"
+          },
+          "reusable_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Until when an approval for a target or all targets may be reused"
           }
         }
       },
@@ -13631,7 +13867,8 @@
           "permanent",
           "description",
           "status",
-          "created"
+          "created",
+          "cancellable"
         ],
         "properties": {
           "id": {
@@ -13715,6 +13952,23 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "cancellable": {
+            "type": "boolean",
+            "description": "The approval is in force and can be cancelled now"
+          },
+          "cancelled_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the approval was cancelled"
+          },
+          "cancelled_by_username": {
+            "type": "string",
+            "description": "Who cancelled it; empty for the admin token or a deleted user"
+          },
+          "role_kept": {
+            "type": "boolean",
+            "description": "After a cancel: the role stayed in force another way (assigned by\nan administrator, or through another approved request)"
           }
         }
       },
@@ -13723,7 +13977,8 @@
         "enum": [
           "Pending",
           "Approved",
-          "Denied"
+          "Denied",
+          "Cancelled"
         ]
       },
       "Tls": {

@@ -116,7 +116,10 @@ pub(super) fn row_state(row: &SessionApprovalRequest::Model) -> RowState {
         ApprovalRequestStatus::TimedOut | ApprovalRequestStatus::Abandoned => {
             return RowState::Ended;
         }
-        ApprovalRequestStatus::Rejected => ApprovalDecision::Rejected,
+        // An approval cancelled before its login took it admits nothing
+        ApprovalRequestStatus::Rejected | ApprovalRequestStatus::Cancelled => {
+            ApprovalDecision::Rejected
+        }
         ApprovalRequestStatus::Approved => {
             ApprovalDecision::Approved(row.scope.unwrap_or(ApprovalScope::Once))
         }

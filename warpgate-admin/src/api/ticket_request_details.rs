@@ -6,6 +6,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use warpgate_common::{RoleId, TargetId, UserId, WarpgateError};
+use warpgate_core::approval_cancel::{grants_of, role_grant_in_force};
 use warpgate_core::ticket_requests::{grant_ends_at, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{Target, TicketRequest, User};
@@ -46,6 +47,15 @@ pub struct TicketRequestDetails {
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
     pub deny_reason: Option<String>,
+    /// The approval is in force and can be cancelled now
+    pub cancellable: bool,
+    /// When the approval was cancelled
+    pub cancelled_at: Option<OffsetDateTime>,
+    /// Who cancelled it; empty for the admin token or a deleted user
+    pub cancelled_by_username: Option<String>,
+    /// After a cancel: the role stayed in force another way (assigned by
+    /// an administrator, or through another approved request)
+    pub role_kept: Option<bool>,
 }
 
 pub async fn batch_resolve_ticket_request_names(
@@ -56,9 +66,16 @@ pub async fn batch_resolve_ticket_request_names(
         return Ok(vec![]);
     }
 
+    let grants = grants_of(db, requests.iter().map(|r| r.id)).await?;
     let user_ids: HashSet<UserId> = requests
         .iter()
-        .flat_map(|r| [Some(r.user_id), r.resolved_by_user_id])
+        .flat_map(|r| {
+            [
+                Some(r.user_id),
+                r.resolved_by_user_id,
+                grants.get(&r.id).and_then(|g| g.cancelled_by_user_id),
+            ]
+        })
         .flatten()
         .collect();
     let target_ids: HashSet<TargetId> = requests.iter().filter_map(|r| r.target_id).collect();
@@ -78,8 +95,12 @@ pub async fn batch_resolve_ticket_request_names(
         .map(|t| (t.id, t.name))
         .collect();
 
+    let now = OffsetDateTime::now_utc();
     let mut out = Vec::with_capacity(requests.len());
     for r in requests {
+        let grant = grants.get(&r.id);
+        let cancelled = grant.filter(|_| r.status == TicketRequestStatus::Cancelled);
+        let cancellable = role_grant_in_force(&r, grant, now);
         let subject = request_subject(db, &r).await?;
         let weight = request_weight(&subject);
         let role_name = match (&subject, r.role_id) {
@@ -110,6 +131,12 @@ pub async fn batch_resolve_ticket_request_names(
             ticket_id: r.ticket_id,
             created: r.created,
             resolved_at: r.resolved_at,
+            cancellable,
+            cancelled_at: cancelled.and_then(|g| g.cancelled_at),
+            cancelled_by_username: cancelled
+                .and_then(|g| g.cancelled_by_user_id)
+                .and_then(|id| usernames.get(&id).cloned()),
+            role_kept: cancelled.and_then(|g| g.role_kept),
             deny_reason: r.deny_reason,
             description: r.description,
         });

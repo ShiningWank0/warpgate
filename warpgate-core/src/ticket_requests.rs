@@ -587,6 +587,15 @@ pub async fn approve_ticket_request(
         _ => Assignment::Inactive,
     };
     let assignment_changed = granted_expiry(assignment, ends.unix_timestamp()).is_some();
+    // What the requester holds outside requests, so that cancelling this
+    // approval can take back only what it granted
+    let assigned = crate::approval_cancel::assigned_outside_requests(
+        &txn,
+        request.user_id,
+        role_id,
+        existing.as_ref(),
+    )
+    .await?;
     if assignment_changed {
         match existing {
             Some(existing) => {
@@ -634,6 +643,19 @@ pub async fn approve_ticket_request(
     if update.rows_affected != 1 {
         return Ok(None);
     }
+    crate::approval_cancel::record_grant(
+        &txn,
+        crate::approval_cancel::NewGrant {
+            request_id: request.id,
+            user_id: request.user_id,
+            role_id,
+            granted_at: now,
+            ends_at: ends,
+            changed: assignment_changed,
+            assigned,
+        },
+    )
+    .await?;
     txn.commit().await?;
 
     request.status = TicketRequestStatus::Approved;

@@ -27,6 +27,10 @@ pub enum ApprovalRequestStatus {
     /// approval satisfied it
     #[sea_orm(string_value = "abandoned")]
     Abandoned,
+    /// approved, then the approval was cancelled: its connection was
+    /// closed and it is not reused (final)
+    #[sea_orm(string_value = "cancelled")]
+    Cancelled,
 }
 
 impl ApprovalRequestStatus {
@@ -86,6 +90,11 @@ pub struct Model {
     pub resolved_at: Option<OffsetDateTime>,
     /// when the session has acknowledged the decision
     pub consumed_at: Option<OffsetDateTime>,
+    /// when an approval was cancelled
+    pub cancelled_at: Option<OffsetDateTime>,
+    /// None for the admin API token
+    pub cancelled_by_user_id: Option<UserId>,
+    pub cancelled_by_username: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -211,6 +220,9 @@ impl From<NewRequest> for ActiveModel {
             resolved_by_user_id: Set(None),
             resolved_at: Set(None),
             consumed_at: Set(None),
+            cancelled_at: Set(None),
+            cancelled_by_user_id: Set(None),
+            cancelled_by_username: Set(None),
         }
     }
 }
@@ -269,6 +281,9 @@ async fn try_refresh_pending(db: &DatabaseConnection, row: &ActiveModel) -> Resu
         resolved_by_user_id: NotSet,
         resolved_at: NotSet,
         consumed_at: NotSet,
+        cancelled_at: NotSet,
+        cancelled_by_user_id: NotSet,
+        cancelled_by_username: NotSet,
         ..row.clone()
     };
     match Entity::update(refresh)

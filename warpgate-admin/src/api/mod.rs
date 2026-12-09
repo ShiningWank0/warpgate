@@ -30,6 +30,7 @@ mod known_hosts_detail;
 mod known_hosts_list;
 mod ldap_servers;
 mod limited_json;
+mod login_approvals;
 mod login_protection;
 mod logs;
 mod network_status;
@@ -104,7 +105,7 @@ pub fn get() -> impl OpenApi {
                 login_protection::Api,
                 network_status::Api,
             ),
-            session_approvals::Api,
+            (session_approvals::Api, login_approvals::Api),
         ),
         (
             certificate_credentials::ListApi,

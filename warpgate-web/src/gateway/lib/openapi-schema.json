@@ -2133,7 +2133,8 @@
           "pending",
           "approved",
           "activated",
-          "denied"
+          "denied",
+          "cancelled"
         ]
       },
       "AgentRequestableRole": {
@@ -3639,7 +3640,8 @@
         "enum": [
           "Pending",
           "Approved",
-          "Denied"
+          "Denied",
+          "Cancelled"
         ]
       },
       "TokenAndSecret": {

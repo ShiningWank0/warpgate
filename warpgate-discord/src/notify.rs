@@ -854,7 +854,12 @@ pub(crate) async fn compose(
                 }
                 KIND_DECISION => {
                     let title = match request.status {
-                        TicketRequestStatus::Approved => Msg::ApprovedTitle,
+                        // The decision was an approval; cancelling from
+                        // Discord is not offered, and the post records the
+                        // decision
+                        TicketRequestStatus::Approved | TicketRequestStatus::Cancelled => {
+                            Msg::ApprovedTitle
+                        }
                         TicketRequestStatus::Denied => Msg::DeniedTitle,
                         TicketRequestStatus::Pending => return Ok(None),
                     };

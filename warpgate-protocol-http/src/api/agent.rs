@@ -121,6 +121,9 @@ enum AgentRequestStatus {
     /// for a role.
     Activated,
     Denied,
+    /// Approved, then the approval was cancelled: the role it granted was
+    /// taken back.
+    Cancelled,
 }
 
 /// Where a human denied a request.
@@ -321,6 +324,7 @@ const fn status_of(request: &TicketRequest::Model) -> AgentRequestStatus {
             AgentRequestStatus::Activated
         }
         TicketRequestStatus::Approved => AgentRequestStatus::Approved,
+        TicketRequestStatus::Cancelled => AgentRequestStatus::Cancelled,
     }
 }
 

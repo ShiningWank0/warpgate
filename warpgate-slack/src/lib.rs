@@ -27,6 +27,7 @@
 //! integration logs it and stays out of the way; nothing else depends on it.
 
 mod api;
+mod cancels;
 mod lang;
 mod logins;
 mod net;

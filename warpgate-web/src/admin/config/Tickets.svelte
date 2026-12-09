@@ -200,6 +200,9 @@
                         <option value={TicketRequestStatus.Denied}>
                             Denied
                         </option>
+                        <option value={TicketRequestStatus.Cancelled}>
+                            Cancelled
+                        </option>
                     </select>
                 </FormGroup>
             </h5>
@@ -235,9 +238,9 @@
                                 {#if request.resolvedByUserId}
                                     <small class="d-block text-muted">
                                         {request.status ===
-                                        TicketRequestStatus.Approved
-                                            ? 'Approved'
-                                            : 'Denied'}
+                                        TicketRequestStatus.Denied
+                                            ? 'Denied'
+                                            : 'Approved'}
                                         by
                                         {request.resolvedByUsername ??
                                             request.resolvedByUserId}
@@ -255,6 +258,18 @@
                                 {#if request.denyReason}
                                     <small class="d-block text-danger">
                                         Reason: {request.denyReason}
+                                    </small>
+                                {/if}
+                                {#if request.status ===
+                                    TicketRequestStatus.Cancelled}
+                                    <small class="d-block text-muted">
+                                        Approval cancelled by
+                                        {request.cancelledByUsername ??
+                                            'an administrator'}
+                                        {#if request.roleKept}
+                                            · The role stays in force another
+                                            way.
+                                        {/if}
                                     </small>
                                 {/if}
                             </div>

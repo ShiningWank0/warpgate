@@ -150,7 +150,7 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
 }
 
 /// A time as the message shows it, in UTC to the second
-fn shown_time(time: OffsetDateTime) -> String {
+pub(crate) fn shown_time(time: OffsetDateTime) -> String {
     let t = time.to_offset(UtcOffset::UTC);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
@@ -175,6 +175,8 @@ enum Outcome {
     Pending,
     Approved,
     Rejected,
+    /// Approved, then the approval was cancelled
+    Cancelled,
     /// Cancelled or expired, or gone or asked again since
     Ended,
 }
@@ -184,6 +186,7 @@ fn outcome(row: Option<&Sar::Model>) -> Outcome {
         Some(ApprovalRequestStatus::Pending) => Outcome::Pending,
         Some(ApprovalRequestStatus::Approved) => Outcome::Approved,
         Some(ApprovalRequestStatus::Rejected) => Outcome::Rejected,
+        Some(ApprovalRequestStatus::Cancelled) => Outcome::Cancelled,
         Some(ApprovalRequestStatus::TimedOut | ApprovalRequestStatus::Abandoned) | None => {
             Outcome::Ended
         }
@@ -207,6 +210,7 @@ pub async fn compose(
         Outcome::Approved => (Msg::LoginApprovedTitle, Msg::LoginApprovedNotice),
         Outcome::Rejected => (Msg::LoginRejectedTitle, Msg::LoginRejectedNotice),
         Outcome::Ended => (Msg::LoginEndedTitle, Msg::LoginEndedNotice),
+        Outcome::Cancelled => (Msg::LoginCancelledTitle, Msg::LoginCancelledNotice),
     };
     let mut lines = vec![];
     if let Some(row) = row {
@@ -240,7 +244,7 @@ pub async fn compose(
         &[("time", &shown_time(post.started))],
     ));
     match (&outcome, row) {
-        (Outcome::Approved | Outcome::Rejected, Some(row)) => {
+        (Outcome::Approved | Outcome::Rejected | Outcome::Cancelled, Some(row)) => {
             let by = match row.resolved_by_user_id {
                 Some(uid) => User::Entity::find_by_id(uid)
                     .one(&bot.db)
@@ -255,6 +259,12 @@ pub async fn compose(
             })
             .unwrap_or_else(|| Msg::UnknownDecider.text(l).into());
             lines.push(fill(Msg::DecidedByLine.text(l), &[("by", &by)]));
+            if matches!(outcome, Outcome::Cancelled) {
+                lines.extend(crate::cancels::cancelled_lines(
+                    l,
+                    &warpgate_core::approval_cancel::login_approval_state(&bot.db, row).await?,
+                ));
+            }
         }
         (Outcome::Ended, _) => lines.push(Msg::LoginEndedLine.text(l).into()),
         _ => {}
@@ -396,7 +406,15 @@ pub async fn show_results(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr>
         insert(&mut body, "channel", json!(post.channel_id));
         insert(&mut body, "ts", json!(ts));
         match bot.api.update_message(&body).await {
-            Ok(()) => finish(bot, post.id).await?,
+            Ok(()) => {
+                finish(bot, post.id).await?;
+                // Posted only if it was approved and can be cancelled
+                if let Err(e) =
+                    crate::cancels::queue(&bot.db, crate::cancels::Approval::Login(post.id)).await
+                {
+                    warn!(error = %e, "Could not queue the Cancel reply under a Slack login message");
+                }
+            }
             Err(e) if e.is_permanent() => {
                 warn!(error = %e, "Could not show the result on a Slack login message; giving up");
                 finish(bot, post.id).await?;

@@ -20,12 +20,14 @@
     import {
         ApprovalScope,
         api,
+        type LoginApprovalItem,
         type SessionApprovalItem,
         type TicketRequest,
     } from 'admin/lib/api'
     import { adminPermissions } from 'admin/lib/store'
     import AsyncButton from 'common/AsyncButton.svelte'
     import {
+        loadApprovedRequests,
         loadPendingRequests,
         watchPendingRequests,
     } from 'common/approvalRequests'
@@ -70,6 +72,19 @@
 
     let sessions: SessionApprovalItem[] = $state([])
     let tickets: TicketRequest[] = $state([])
+
+    // Approvals still in force, which can be cancelled. One cancelled here
+    // stays in the list, shown as cancelled, until the page is left.
+    type Approved = { key: string; at: Date } & (
+        | { kind: 'login'; login: LoginApprovalItem }
+        | { kind: 'ticket'; ticket: TicketRequest }
+    )
+    type Cancelled = { roleKept: boolean }
+    let approvedLogins: LoginApprovalItem[] = $state([])
+    let approvedTickets: TicketRequest[] = $state([])
+    let cancelledHere: { entry: Approved; result: Cancelled }[] = $state([])
+    let cancelTarget: Approved | undefined = $state()
+    let cancelError: string | undefined = $state()
     // Separate slots: a background refresh must not eat the message telling
     // the admin their action failed, and an action must not hide a list that
     // has stopped loading.
@@ -109,16 +124,42 @@
         ].sort((a, b) => a.at.getTime() - b.at.getTime()),
     )
 
+    let approved: Approved[] = $derived(
+        [
+            ...approvedLogins.map(
+                (login): Approved => ({
+                    kind: 'login',
+                    key: `login:${login.id}:${login.target}:${login.question}`,
+                    at: login.resolvedAt ?? login.started,
+                    login,
+                }),
+            ),
+            ...approvedTickets.map(
+                (ticket): Approved => ({
+                    kind: 'ticket',
+                    key: `ticket:${ticket.id}`,
+                    at: ticket.resolvedAt ?? ticket.created,
+                    ticket,
+                }),
+            ),
+        ]
+            .filter(a => !cancelledHere.some(c => c.entry.key === a.key))
+            .sort((a, b) => a.at.getTime() - b.at.getTime()),
+    )
+
     // Swallows the error so a failed background refresh leaves the last known
     // list on screen instead of blanking the inbox.
     async function refresh() {
         try {
-            const result = await loadPendingRequests({
-                canSeeSessions,
-                canManageTickets,
-            })
+            const permissions = { canSeeSessions, canManageTickets }
+            const [result, inForce] = await Promise.all([
+                loadPendingRequests(permissions),
+                loadApprovedRequests(permissions),
+            ])
             sessions = result.sessions
             tickets = result.tickets
+            approvedLogins = inForce.logins
+            approvedTickets = inForce.tickets
             loadError = undefined
         } catch (err) {
             loadError = await stringifyError(err)
@@ -207,6 +248,45 @@
         } finally {
             approvalRequest = undefined
         }
+    }
+
+    // Asked once, in the modal; reports into it. A 409 means there was
+    // nothing left to cancel (already cancelled, or ended meanwhile).
+    async function cancelApproval() {
+        const entry = cancelTarget
+        if (!entry) {
+            return
+        }
+        cancelError = undefined
+        let result: Cancelled
+        try {
+            if (entry.kind === 'ticket') {
+                const cancelled = await api.cancelTicketRequest({
+                    id: entry.ticket.id,
+                })
+                result = { roleKept: cancelled.roleKept ?? false }
+            } else {
+                await api.cancelLoginApproval({
+                    id: entry.login.id,
+                    cancelLoginApprovalRequest: {
+                        target: entry.login.target,
+                        question: entry.login.question,
+                    },
+                })
+                result = { roleKept: false }
+            }
+        } catch (err) {
+            const status = errorStatus(err)
+            cancelError =
+                status === 404 || status === 409
+                    ? 'This approval has already ended or was cancelled.'
+                    : await stringifyError(err)
+            await refresh()
+            throw err
+        }
+        cancelledHere = [...cancelledHere, { entry, result }]
+        cancelTarget = undefined
+        await refresh()
     }
 
     // Reports into the modal it is run from, not the page behind it.
@@ -432,8 +512,116 @@
                 </div>
             {/each}
         </div>
+
+        {#if approved.length || cancelledHere.length}
+            <h5 class="mt-4 mb-3">Approved</h5>
+            <div class="list-group list-group-flush">
+                {#each cancelledHere as { entry, result } (entry.key)}
+                    <div class="list-group-item d-flex align-items-center gap-4">
+                        {@render approvedItem(entry)}
+                        <div class="ms-auto text-end">
+                            <div class="text-secondary">Cancelled</div>
+                            {#if result.roleKept}
+                                <div class="small text-muted">
+                                    The role stays in force another way.
+                                </div>
+                            {/if}
+                        </div>
+                    </div>
+                {/each}
+                {#each approved as entry (entry.key)}
+                    <div class="list-group-item d-flex align-items-center gap-4">
+                        {@render approvedItem(entry)}
+                        <Button
+                            class="ms-auto"
+                            color="danger"
+                            outline
+                            onclick={() => {
+                                cancelTarget = entry
+                                cancelError = undefined
+                            }}
+                        >
+                            Cancel approval
+                        </Button>
+                    </div>
+                {/each}
+            </div>
+        {/if}
     {/if}
 {/if}
+
+{#snippet approvedItem(entry: Approved)}
+    {#if entry.kind === 'login'}
+        <Fa icon={faComputer} fw />
+        <div>
+            <div>
+                <strong>{entry.login.username}</strong>
+                <span class="text-muted">was approved to connect to</span>
+                <strong>{entry.login.target}</strong>
+            </div>
+            <div class="small text-muted">
+                {#if entry.login.address}
+                    {entry.login.address}
+                    ·
+                {/if}
+                <RelativeDate date={entry.at} />
+                {#if entry.login.reusableUntil}
+                    · Reused until
+                    <RelativeDate date={entry.login.reusableUntil} />
+                {/if}
+            </div>
+        </div>
+    {:else}
+        <Fa icon={faTicket} fw />
+        <div>
+            <div>
+                <strong>
+                    {entry.ticket.username ?? entry.ticket.userId}
+                </strong>
+                <span class="text-muted">was granted the role</span>
+                <strong>{subject(entry.ticket)}</strong>
+            </div>
+            {#if entry.ticket.grantExpiresAt}
+                <div class="small text-muted">
+                    Ends
+                    <RelativeDate date={entry.ticket.grantExpiresAt} />
+                </div>
+            {/if}
+        </div>
+    {/if}
+{/snippet}
+
+<Modal isOpen={!!cancelTarget} toggle={() => (cancelTarget = undefined)}>
+    <ModalBody>
+        {#if cancelError}
+            <Alert color="danger">{cancelError}</Alert>
+        {/if}
+        {#if cancelTarget}
+            <p>Cancel this approval?</p>
+            <p class="mb-0 text-muted">
+                {#if cancelTarget.kind === 'ticket'}
+                    The role this approval granted ends now, and the sessions
+                    that need it close.
+                {:else}
+                    This connection closes now, and the approval is not
+                    reused.
+                {/if}
+            </p>
+        {/if}
+    </ModalBody>
+    <ModalFooter>
+        <AsyncButton class="modal-button" color="danger" click={cancelApproval}>
+            Cancel approval
+        </AsyncButton>
+        <Button
+            class="modal-button"
+            color="secondary"
+            onclick={() => (cancelTarget = undefined)}
+        >
+            Keep
+        </Button>
+    </ModalFooter>
+</Modal>
 
 <Modal isOpen={!!approvalRequest} toggle={() => (approvalRequest = undefined)}>
     <ModalBody>

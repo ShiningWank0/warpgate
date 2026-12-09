@@ -180,6 +180,40 @@ SSH などのログインでブラウザー承認(端末に表示されるセキ
 - `SlackLoginDecision1`: 決めたログインのセッション、ログインしたユーザー、承認か拒否か、押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
 - `SlackLoginDecisionRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`no_such_login`、`disabled`、`not_pending`、`not_ready`、`agent`、`unlinked`、`no_permission` など)
 
+## 承認の取り消し
+
+ロールの申請やログインが承認されると(Slack のボタンでも、管理画面やブラウザーでも)、Slack に投稿してあったものに限り、その投稿のスレッドに返信を 1 つ付け、「承認を取り消す」ボタンを置きます。Slack に投稿していない申請やログインには付けません。押すと、Slack の確認ダイアログが出ます。[^confirm]
+
+### 誰が押せるか
+
+承認のボタンと同じです。上の「ボタンの押下を受け付ける条件」の 1〜5 と同じ確認(ただしメッセージは、Warpgate がその承認のために付けた返信そのもの)をし、さらに紐づけ先のユーザーが次の権限を持っていることを求めます。
+
+- ロールの申請: 申請を決定する権限(「Ticket requests manage」)
+- ログイン: セッションの承認の権限(「Sessions」の「Approve」)
+
+この判定は I/O のない関数 `check_chat_cancel` と `check_login_cancel`(`warpgate_common::chat_approval_policy`)にまとめてあり、Kani がすべての入力について性質を確認しています(`security/kani/chat_cancel.rs`)。
+
+管理画面の「Requests」でも、まだ効いている承認の一覧から同じ取り消しができます(同じ権限が要ります。確認は 1 回です)。
+
+### 何が起きるか
+
+- ロールの申請: その承認で付与した分だけを取り消します。管理者が申請とは別に付けていた分や、ほかの承認済みの申請でまだ続いている分は、終わる時刻も含めてそのまま残ります(返信と管理画面に「別の付与で引き続き有効」と出ます)。残らなければ、ロールはすぐに終わります。そのロールがなくなって行き先に届かなくなったセッションは、すぐに閉じます。ほかのロール、認証情報、アカウントには触れません。
+- ログイン: その 1 つの接続がまだ開いていれば閉じます。ほかの接続には触れません。「Web approval cache period」でターゲット単位や全ターゲットの承認を使い回せる場合は、その使い回しも止めます。
+- 取り消しは 1 回の書き込みトランザクションで行い、承認済みのものだけを変えます。2 人が同時に押しても 1 回しか効きません。
+
+取り消すと、返信を「<取り消した人> が <時刻> に取り消しました」に書き換えてボタンを外し、元の投稿も取り消したと分かる表示にします。管理画面の申請履歴では、状態が「取り消し済み」(`cancelled`)になります。
+
+取り消すものがもうないとき(付与した期間が終わった、接続が終わって使い回しもない)は、ボタンを外して「終了しました」と書き換えます。それでも押下が届いたら「すでに終了しています」と返し、何も変えません。
+
+この機能より前に承認されたロールの申請は、付与の記録がないため取り消せません(ボタンも付きません)。
+
+### 監査ログ
+
+- `TicketApprovalCancelled1`: 取り消した人、申請、ロール、場所(`via` は `slack` または `admin`)、ロールが終わったか(`role_ended`)、残った場合はいつまでか(`kept_until`)
+- `LoginApprovalCancelled1`: 取り消した人、ログインのセッションとユーザー、ターゲット、場所、接続を閉じたか(`connection_closed`)、使い回しを止めたか(`reuse_ended`)
+- `SlackApprovalCancel1`: 押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
+- `SlackApprovalCancelRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`disabled`、`already_cancelled`、`ended`、`unlinked`、`no_permission` など)
+
 ## 1. Slack アプリを作る
 
 1. <https://api.slack.com/apps> で「Create New App」を押し、名前と、使うワークスペースを選んで作成します。[^app-settings]
@@ -360,3 +394,4 @@ WebSocket の URL は固定ではなく、接続のたびに `apps.connections.o
 [^formatting]: `&` `<` `>` のエスケープ、メンションの書き方、メンバー ID のコピー、チャンネル URL の形。<https://docs.slack.dev/messaging/formatting-message-text>
 [^app-settings]: アプリの作成、Bot Token Scopes への追加、Install to Workspace、トークンの表示場所、`/invite` でアプリをチャンネルに招待する、アプリは既定では公開チャンネルに投稿できない。<https://docs.slack.dev/app-management/quickstart-app-settings>
 [^rate-limits]: 速度制限、HTTP 429 と `Retry-After`、`chat.postMessage` はおおむねチャンネルごとに毎秒 1 件。<https://docs.slack.dev/apis/web-api/rate-limits>
+[^confirm]: 確認ダイアログ(`confirm`): ボタンなどに付けて押す前に確認する。`title` は 100 文字、`text` は 300 文字、`confirm` と `deny` は 30 文字まで、`style` は `danger` か `primary`。2026-12-09 に確認。<https://docs.slack.dev/reference/block-kit/composition-objects/confirmation-dialog-object>

@@ -3,7 +3,7 @@
 //! request's deny reason) and button action IDs and values are not here:
 //! they stay in English.
 
-use warpgate_common::chat_approval_policy::{ChatRefusal, LoginRefusal};
+use warpgate_common::chat_approval_policy::{CancelRefusal, ChatRefusal, LoginRefusal};
 use warpgate_common::chat_messages;
 
 use crate::press::Refusal;
@@ -27,9 +27,12 @@ chat_messages! {
     PendingTitle => "Access request", "アクセス申請";
     ApprovedTitle => "Request approved", "申請が承認されました";
     DeniedTitle => "Request denied", "申請が却下されました";
+    CancelledTitle => "Approval cancelled", "承認を取り消しました";
     PendingNotice => "Warpgate: access request {id}", "Warpgate：アクセス申請 {id}";
     ApprovedNotice => "Warpgate: request approved {id}", "Warpgate：申請 {id} が承認されました";
     DeniedNotice => "Warpgate: request denied {id}", "Warpgate：申請 {id} が却下されました";
+    CancelledNotice => "Warpgate: approval of request {id} cancelled",
+        "Warpgate：申請 {id} の承認を取り消しました";
     RequesterLine => "Requester: {who}", "申請者：{who}";
     TargetLine => "Target: {target}", "ターゲット：{target}";
     RoleLine => "Role: {role}", "ロール：{role}";
@@ -72,10 +75,12 @@ chat_messages! {
     LoginApprovedTitle => "Login approved", "ログインを承認しました";
     LoginRejectedTitle => "Login rejected", "ログインを拒否しました";
     LoginEndedTitle => "Login approval closed", "ログインの承認依頼は終了しました";
+    LoginCancelledTitle => "Login approval cancelled", "ログインの承認を取り消しました";
     LoginPendingNotice => "Warpgate: login approval requested", "Warpgate：ログインの承認依頼";
     LoginApprovedNotice => "Warpgate: login approved", "Warpgate：ログインを承認しました";
     LoginRejectedNotice => "Warpgate: login rejected", "Warpgate：ログインを拒否しました";
     LoginEndedNotice => "Warpgate: login approval closed", "Warpgate：ログインの承認依頼は終了しました";
+    LoginCancelledNotice => "Warpgate: login approval cancelled", "Warpgate：ログインの承認を取り消しました";
     ProtocolLine => "Protocol: {protocol}", "プロトコル：{protocol}";
     AddressLine => "From: {address}", "接続元：{address}";
     UnknownAddress => "unknown", "不明";
@@ -86,6 +91,26 @@ chat_messages! {
     LoginHint => "Approve only if the user gave you this key. It admits this one connection only.",
         "利用者から伝えられたキーと一致するときだけ承認してください。承認はこの 1 回の接続だけに効きます。";
     RejectButton => "Reject", "拒否";
+
+    // The reply with the Cancel button under an approved request or login
+    CancelReplyNotice => "Warpgate: approval of request {id}", "Warpgate：申請 {id} の承認";
+    LoginCancelReplyNotice => "Warpgate: login approval", "Warpgate：ログインの承認";
+    CancelOpen => "Approved. Cancelling ends the role this approval granted now and closes the sessions that need it.",
+        "承認済みです。取り消すと、この承認で付与したロールをすぐに終了し、それが必要なセッションを閉じます。";
+    LoginCancelOpen => "Approved. Cancelling closes this connection and ends any reuse of this approval.",
+        "承認済みです。取り消すと、この接続を閉じ、この承認の再利用も止めます。";
+    CancelButton => "Cancel approval", "承認を取り消す";
+    CancelConfirmTitle => "Cancel this approval?", "この承認を取り消しますか？";
+    CancelConfirmText => "The role this approval granted ends now, and the sessions that need it close.",
+        "この承認で付与したロールはすぐに終了し、それが必要なセッションは閉じます。";
+    LoginCancelConfirmText => "This connection closes now, and the approval is not reused.",
+        "この接続はすぐに閉じ、承認は再利用されなくなります。";
+    CancelConfirmYes => "Cancel approval", "取り消す";
+    CancelConfirmNo => "Keep", "取り消さない";
+    CancelledLine => "Cancelled by {by} at {time}", "{by} が {time} に取り消しました";
+    CancelledByAdmin => "an administrator", "管理者";
+    RoleKeptLine => "The role stays in force another way.", "ロールは別の付与によって引き続き有効です。";
+    CancelEnded => "Ended: nothing is left to cancel.", "終了しました。取り消すものはありません。";
 
     // Security alerts and agent report notices (output only)
     UnknownEvent => "unknown", "不明";
@@ -110,6 +135,10 @@ chat_messages! {
     Denied => "Denied request {id}.", "申請 {id} を却下しました。";
     LoginApproved => "Login approved.", "ログインを承認しました。";
     LoginRejected => "Login rejected.", "ログインを拒否しました。";
+    CancelDone => "Cancelled the approval of request {id}.", "申請 {id} の承認を取り消しました。";
+    CancelDoneKept => "Cancelled the approval of request {id}; the role stays in force another way.",
+        "申請 {id} の承認を取り消しました。ロールは別の付与によって引き続き有効です。";
+    LoginCancelDone => "Cancelled the login approval.", "ログインの承認を取り消しました。";
 
     // Why a press is refused
     RefusedNotOurs => "this button is not one Warpgate handles",
@@ -148,6 +177,9 @@ chat_messages! {
         "エージェントのログインは Slack では承認できません";
     RefusedNoSessionPermission => "your Warpgate user may not approve sessions",
         "Warpgate ユーザーにセッションを承認する権限がありません";
+    RefusedAlreadyCancelled => "the approval was already cancelled", "承認はすでに取り消されています";
+    RefusedApprovalEnded => "the approval has already ended", "承認はすでに終了しています";
+    RefusedNoSuchApproval => "the approval no longer exists", "承認はもう存在しません";
 }
 
 pub const fn policy_refusal(refusal: ChatRefusal) -> Msg {
@@ -172,6 +204,19 @@ pub const fn login_refusal(refusal: LoginRefusal) -> Msg {
     }
 }
 
+/// A Cancel press refused; `login` for a login's approval
+pub const fn cancel_refusal(refusal: CancelRefusal, login: bool) -> Msg {
+    match refusal {
+        CancelRefusal::Disabled if login => Msg::RefusedLoginDisabled,
+        CancelRefusal::Disabled => Msg::RefusedDisabled,
+        CancelRefusal::NotApproved => Msg::RefusedAlreadyCancelled,
+        CancelRefusal::Ended => Msg::RefusedApprovalEnded,
+        CancelRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
+        CancelRefusal::NoPermission if login => Msg::RefusedNoSessionPermission,
+        CancelRefusal::NoPermission => Msg::RefusedNoPermission,
+    }
+}
+
 pub const fn refusal(refusal: Refusal) -> Msg {
     match refusal {
         Refusal::NotOurs => Msg::RefusedNotOurs,
@@ -186,6 +231,9 @@ pub const fn refusal(refusal: Refusal) -> Msg {
         Refusal::Policy(r) => policy_refusal(r),
         Refusal::NoSuchLogin => Msg::RefusedNoSuchLogin,
         Refusal::Login(r) => login_refusal(r),
+        Refusal::NoSuchApproval => Msg::RefusedNoSuchApproval,
+        Refusal::Cancel(r) => cancel_refusal(r, false),
+        Refusal::LoginCancel(r) => cancel_refusal(r, true),
     }
 }
 
