@@ -805,6 +805,15 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="set_agent_disabled",
+        permission="users_edit",
+        call=lambda api, r: api.set_agent_disabled_with_http_info(
+            r["agent_id"],
+            sdk.AccountDisabledRequest(disabled=False),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_agent_credentials",
         permission=None,
         call=lambda api, r: api.get_agent_credentials_with_http_info(r["agent_id"]),
@@ -834,6 +843,15 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_user_with_http_info(
             r["user_id"],
             sdk.UserDataRequest(username=f"user-{uuid4()}"),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="set_user_disabled",
+        permission="users_edit",
+        call=lambda api, r: api.set_user_disabled_with_http_info(
+            r["user_id"],
+            sdk.AccountDisabledRequest(disabled=False),
         ),
         expected_statuses={200},
     ),

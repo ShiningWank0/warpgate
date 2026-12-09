@@ -2602,6 +2602,68 @@
         "operationId": "delete_user"
       }
     },
+    "/users/{id}/disabled": {
+      "put": {
+        "summary": "Disables or enables the whole account. Disabling ends its sessions.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDisabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_user_disabled"
+      }
+    },
     "/users/{id}/ldap-link/unlink": {
       "post": {
         "parameters": [
@@ -3349,6 +3411,78 @@
           }
         ],
         "operationId": "delete_agent"
+      }
+    },
+    "/agents/{id}/disabled": {
+      "put": {
+        "summary": "Disables or enables the agent account. Disabling ends its sessions.",
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDisabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "set_agent_disabled"
       }
     },
     "/agents/{id}/credentials": {
@@ -7819,6 +7953,19 @@
   },
   "components": {
     "schemas": {
+      "AccountDisabledRequest": {
+        "type": "object",
+        "title": "AccountDisabledRequest",
+        "required": [
+          "disabled"
+        ],
+        "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "`true` disables the account, `false` enables it again"
+          }
+        }
+      },
       "AddSshKnownHostRequest": {
         "type": "object",
         "title": "AddSshKnownHostRequest",
@@ -8146,7 +8293,8 @@
           "id",
           "username",
           "description",
-          "live_credentials"
+          "live_credentials",
+          "disabled"
         ],
         "properties": {
           "id": {
@@ -8174,6 +8322,10 @@
           "last_used_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "An administrator disabled the account: nothing lets it in"
           }
         }
       },
@@ -13781,7 +13933,8 @@
           "id",
           "username",
           "description",
-          "is_agent"
+          "is_agent",
+          "disabled"
         ],
         "properties": {
           "id": {
@@ -13814,6 +13967,10 @@
           "is_agent": {
             "type": "boolean",
             "description": "A non-human identity: authenticates only with an agent credential to the\nagent API and with activated tickets to targets."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "An administrator disabled the whole account: it is refused at every\nentry point, by every method. Nothing else about it changes."
           }
         }
       },

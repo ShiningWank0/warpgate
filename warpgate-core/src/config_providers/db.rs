@@ -663,15 +663,19 @@ impl ConfigProvider for DatabaseConfigProvider {
 
         let user_is_agent = user_model.is_agent;
         let user = user_model.load_details(db).await?;
-        let disabled_entry_points = user.credential_policy.as_ref().map_or_else(
-            Default::default,
-            UserRequireCredentialsPolicy::disabled_entry_points,
+        // A disabled account is closed at every entry point
+        let disabled_entry_points = DisabledEntryPoints::for_account(
+            user.disabled,
+            user.credential_policy.as_ref().map_or_else(
+                Default::default,
+                UserRequireCredentialsPolicy::disabled_entry_points,
+            ),
         );
 
         // An agent cannot answer a second factor, so none is asked of it: its
         // registered key alone logs it in on SSH, and nothing else ever does.
         // People's per-protocol requirements and enforced MFA do not apply to
-        // it; disabled entry points do, as for a person.
+        // it; disabled entry points and a disabled account do, as for a person.
         if user_is_agent {
             return Ok(Some(gate_entry_points(
                 disabled_entry_points,

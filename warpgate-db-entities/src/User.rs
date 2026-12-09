@@ -36,6 +36,11 @@ pub struct Model {
     /// Set only at creation through the agent admin API, never changed.
     #[sea_orm(default_value = false)]
     pub is_agent: bool,
+    /// An administrator disabled the whole account (a person or an agent).
+    /// Separate from the per-entry-point `disabled` list of the credential
+    /// policy, which it leaves as it is.
+    #[sea_orm(default_value = false)]
+    pub disabled: bool,
 }
 
 impl Related<super::Role::Entity> for Entity {
@@ -162,6 +167,16 @@ impl RelationTrait for Relation {
 impl ActiveModelBehavior for ActiveModel {}
 
 impl Entity {
+    /// The ids of the accounts that are not disabled, as a subquery: a
+    /// chat account linked to a disabled account is treated as unlinked.
+    pub fn enabled_ids() -> sea_orm::sea_query::SelectStatement {
+        sea_orm::sea_query::Query::select()
+            .column(Column::Id)
+            .from(Self)
+            .and_where(Column::Disabled.eq(false))
+            .to_owned()
+    }
+
     pub fn username_eq_ci(username: &str) -> impl IntoCondition {
         // Imported here because `ExprTrait::is_null` shadows `serde_json::Value::is_null`.
         use sea_orm::sea_query::ExprTrait;
@@ -209,6 +224,7 @@ impl TryFrom<Model> for User {
             allowed_ip_ranges: allowed_ip_ranges
                 .map(|ranges| ranges.into_iter().map(Into::into).collect()),
             is_agent: model.is_agent,
+            disabled: model.disabled,
         })
     }
 }

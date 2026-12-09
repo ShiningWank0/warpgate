@@ -578,6 +578,39 @@ mod tests {
         }
     }
 
+    /// A disabled account is refused at every entry point with every set of
+    /// credentials and every policy behind the gate, whatever its per-entry
+    /// settings; enabled again, it is gated by those settings exactly.
+    #[test]
+    fn security_invariant_a_disabled_account_refuses_every_credential_set_everywhere() {
+        let per_entry_settings = std::iter::once(DisabledEntryPoints::NONE).chain(
+            Protocol::all().map(|protocol| DisabledEntryPoints::NONE.with(entry_point(protocol))),
+        );
+        for per_entry in per_entry_settings {
+            assert_eq!(
+                DisabledEntryPoints::for_account(false, per_entry),
+                per_entry
+            );
+            for inner in inner_policies() {
+                let policy = EntryPointPolicy {
+                    disabled: DisabledEntryPoints::for_account(true, per_entry),
+                    inner,
+                };
+                for credentials in every_credential_set() {
+                    for protocol in Protocol::all() {
+                        assert!(
+                            matches!(
+                                policy.is_sufficient(protocol, &credentials),
+                                CredentialPolicyResponse::Refused
+                            ),
+                            "{protocol:?} with {credentials:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_protocol_is_its_own_entry_point() {
         for a in Protocol::all() {

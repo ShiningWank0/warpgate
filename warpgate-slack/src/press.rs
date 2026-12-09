@@ -531,6 +531,11 @@ async fn decide(
     let link = SlackUserLink::Entity::find()
         .filter(SlackUserLink::Column::TeamId.eq(team_id.clone()))
         .filter(SlackUserLink::Column::SlackUserId.eq(slack_user_id.clone()))
+        // A disabled account presses like an unlinked one
+        .filter(
+            SlackUserLink::Column::UserId
+                .in_subquery(warpgate_db_entities::User::Entity::enabled_ids()),
+        )
         .one(&bot.db)
         .await?;
     let decider = match &link {

@@ -143,6 +143,16 @@ Model the tiers with targets and roles:
    credentials, so it can rotate: issue a second, switch, revoke the old one.
 6. **Revoke** a key or credential, or delete the agent, at any time. Deleting
    the agent also closes its sessions.
+7. **Disable** the agent to stop it without deleting anything: *Disable* on
+   its page, or `PUT /@warpgate/admin/api/agents/<agent id>/disabled` with
+   `{"disabled": true}` (the *users edit* permission). Its sessions close at
+   once; its key logs it in nowhere, its API credentials reach no part of the
+   agent API, and its pending requests cannot be approved (they can be
+   denied). Its keys, credentials, roles and reports stay; time-limited roles
+   keep running out. *Enable* (`{"disabled": false}`) restores it as it was.
+   People's accounts are disabled the same way on their page
+   (`PUT /@warpgate/admin/api/users/<user id>/disabled`); nobody can disable
+   their own account or the last enabled full administrator.
 
 The gateway's SSH host public key, which the agent pins, is listed under
 *Manage → SSH keys* in the admin interface.
@@ -186,6 +196,8 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
+| `AccountDisabled1`, `AccountEnabled1` | An administrator disabled or enabled the account (also for people, with `is_agent = false`) |
+| `EntryPointRefused1` with `account_disabled = true` | A disabled account was refused (`via` says how it came, for example `agent credential`) |
 
 SSH logins and commands produce the existing session events under the
 agent's username: one session per SSH connection, an `SshExecRequested1` event

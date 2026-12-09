@@ -393,6 +393,18 @@ async fn db() -> DatabaseConnection {
     db
 }
 
+async fn set_account_disabled(db: &DatabaseConnection, user: UserId, disabled: bool) {
+    User::Entity::update_many()
+        .col_expr(
+            User::Column::Disabled,
+            sea_orm::sea_query::Expr::value(disabled),
+        )
+        .filter(User::Column::Id.eq(user))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
 async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
     let id = UserId(Uuid::new_v4());
     User::ActiveModel {
@@ -406,6 +418,7 @@ async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
         allowed_ip_ranges: Set(Value::Null),
         provider: Set(None),
         is_agent: Set(is_agent),
+        disabled: Set(false),
     }
     .insert(db)
     .await
@@ -908,6 +921,20 @@ async fn requests_and_buttons_through_the_proxy() {
     )
     .await;
     assert!(answer.contains("decided in Warpgate only"), "{answer}");
+    // A disabled account presses like an unlinked one
+    set_account_disabled(&db, approver, true).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "e-disabled",
+            ..ok
+        },
+    )
+    .await;
+    assert!(answer.contains("not linked"), "{answer}");
+    assert_eq!(status(&db, eligible).await, TicketRequestStatus::Pending);
+    set_account_disabled(&db, approver, false).await;
     // Wrong workspace: refused, and not answered (the bot token is for the
     // configured workspace only)
     conn.send
@@ -2779,6 +2806,22 @@ async fn login_approvals_are_posted_and_decided_once() {
         answer,
         "Not done: your Slack account is not linked to a Warpgate user."
     );
+    // Linked, but the account is disabled: as if not linked
+    set_account_disabled(&db, approver, true).await;
+    let answer = login_press(
+        "l-1d",
+        APPROVER,
+        LOGINS,
+        ts.clone(),
+        LoginAction::Approve,
+        post.id,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    set_account_disabled(&db, approver, false).await;
     // Linked, without the permission to approve sessions
     let answer = login_press(
         "l-2",

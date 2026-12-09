@@ -100,6 +100,9 @@
                             name={user.username}
                         />
                     </strong>
+                    {#if user.disabled}
+                        <span class="badge bg-secondary ms-2">Disabled</span>
+                    {/if}
                     {#if user.description}
                         <small class="d-block text-muted"
                             >{user.description}</small

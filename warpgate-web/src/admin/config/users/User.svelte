@@ -163,6 +163,32 @@
         }
     }
 
+    async function toggleDisabled() {
+        if (!user) {
+            return
+        }
+        const disabled = !user.disabled
+        if (
+            disabled &&
+            !confirm(
+                `Disable ${user.username}? Their open sessions are closed.`,
+            )
+        ) {
+            return
+        }
+        try {
+            const updated = await api.setUserDisabled({
+                id: params.id,
+                accountDisabledRequest: { disabled },
+            })
+            // Unsaved edits on the page stay
+            user.disabled = updated.disabled
+            error = null
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
+
     async function remove() {
         if (!user) {
             return
@@ -644,6 +670,18 @@
                     disabled={!$adminPermissions.usersEdit}
                 >
                     Update
+                </AsyncButton>
+
+                <AsyncButton
+                    color="warning"
+                    click={toggleDisabled}
+                    disabled={!$adminPermissions.usersEdit || isSelf}
+                >
+                    {#if user.disabled}
+                        Enable
+                    {:else}
+                        Disable
+                    {/if}
                 </AsyncButton>
 
                 <AsyncButton

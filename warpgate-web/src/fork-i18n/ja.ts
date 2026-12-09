@@ -1112,6 +1112,11 @@ const ja: Record<string, string> = {
     Never: 'なし',
     'Custom...': 'カスタム…',
     'Delete user {0}?': 'ユーザー {0} を削除しますか？',
+    // Disabling a whole account (also admin/config/agents/Agent.svelte)
+    Disable: '無効にする',
+    Enable: '有効にする',
+    'Disable {0}? Their open sessions are closed.':
+        '{0} を無効にしますか？開いているセッションはすべて閉じられます。',
     'You cannot delete your own user or remove your own admin roles. Another administrator can.':
         '自分自身のユーザーを削除することや、自分の管理権限ロールを外すことはできません。ほかの管理者なら行えます。',
     Permanent: '無期限',

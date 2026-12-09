@@ -1166,3 +1166,90 @@ async fn refusals_at_filing_are_audited_with_their_reason() {
     assert_eq!(field(&events[0], "is_agent"), Some("true"));
     assert_eq!(field(&events[0], "username"), Some("agent-ci"));
 }
+
+async fn set_account_disabled(db: &DatabaseConnection, user: UserId, disabled: bool) {
+    let mut model = User::Entity::find_by_id(user)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    model.disabled = Set(disabled);
+    model.update(db).await.unwrap();
+}
+
+/// A request filed by an account that is then disabled stays pending and is
+/// not approved while the account is disabled, whatever surface approves it
+/// (they all come here). It can still be denied, and approved once the account
+/// is enabled again.
+#[tokio::test]
+async fn security_invariant_a_disabled_accounts_request_is_not_approved() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let approver = requester(&db, "approver").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    let (dbs, _) = role_with_target(&db, "dbs").await;
+    requestable(&db, ops.id, None, None).await;
+    requestable(&db, dbs.id, None, None).await;
+    let first = create_ticket_request(&db, params(alice, "ops", Some(600)))
+        .await
+        .unwrap()
+        .request;
+    let second = create_ticket_request(&db, params(alice, "dbs", Some(600)))
+        .await
+        .unwrap()
+        .request;
+
+    set_account_disabled(&db, alice, true).await;
+    for via in [
+        TicketRequestDeniedVia::Admin,
+        TicketRequestDeniedVia::Slack,
+        TicketRequestDeniedVia::Discord,
+    ] {
+        assert!(matches!(
+            approve_ticket_request(&db, first.id, Some(approver), RequestWeight::ALL, None, via)
+                .await,
+            Err(WarpgateError::InvalidRequest(_))
+        ));
+    }
+    let stored = TicketRequest::Entity::find_by_id(first.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, TicketRequestStatus::Pending);
+    assert!(
+        UserRoleAssignment::Entity::find()
+            .filter(UserRoleAssignment::Column::UserId.eq(alice))
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let denied = deny_ticket_request(
+        &db,
+        second.id,
+        Some(approver),
+        None,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(denied.status, TicketRequestStatus::Denied);
+
+    set_account_disabled(&db, alice, false).await;
+    let approved = approve_ticket_request(
+        &db,
+        first.id,
+        Some(approver),
+        RequestWeight::ALL,
+        None,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(approved.status, TicketRequestStatus::Approved);
+}

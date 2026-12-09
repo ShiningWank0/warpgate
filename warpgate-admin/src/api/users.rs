@@ -18,6 +18,7 @@ use warpgate_core::logging::{AuditEvent, format_related_ids};
 use warpgate_core::resources::audit;
 use warpgate_db_entities::{AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment};
 
+use super::account_disable::{self, AccountDisabledRequest};
 use super::admin_self_guard::{
     AdminRemovalTxn, acting_user, deleting_user_removes_last_full_admin, refuse_own_user,
 };
@@ -384,6 +385,40 @@ impl DetailApi {
         )
         .await?;
 
+        Ok(UpdateUserResponse::Ok(Json(updated.try_into()?)))
+    }
+
+    /// Disables or enables the whole account. Disabling ends its sessions.
+    #[oai(
+        path = "/users/:id/disabled",
+        method = "put",
+        operation_id = "set_user_disabled",
+        transform = "guard_user_mutation"
+    )]
+    async fn api_set_user_disabled(
+        &self,
+        admin: AdminContext,
+        id: Path<UserId>,
+        body: Json<AccountDisabledRequest>,
+    ) -> Result<UpdateUserResponse, WarpgateError> {
+        admin.require(AdminPermission::UsersEdit)?;
+
+        let db = &admin.services().db;
+
+        let Some(user) = User::Entity::find_by_id(id.0).one(db).await? else {
+            return Ok(UpdateUserResponse::NotFound);
+        };
+        if user.is_agent {
+            return Ok(UpdateUserResponse::BadRequest(bad_request(
+                "this is an agent account; disable it through /agents",
+            )));
+        }
+
+        account_disable::apply(&admin, &user, body.disabled).await?;
+
+        let Some(updated) = User::Entity::find_by_id(user.id).one(db).await? else {
+            return Ok(UpdateUserResponse::NotFound);
+        };
         Ok(UpdateUserResponse::Ok(Json(updated.try_into()?)))
     }
 

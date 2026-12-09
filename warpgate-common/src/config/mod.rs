@@ -233,6 +233,9 @@ pub struct User {
     /// A non-human identity: authenticates only with an agent credential to the
     /// agent API and with activated tickets to targets.
     pub is_agent: bool,
+    /// An administrator disabled the whole account: it is refused at every
+    /// entry point, by every method. Nothing else about it changes.
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, Object)]

@@ -221,6 +221,20 @@ async fn db() -> DatabaseConnection {
     db
 }
 
+async fn set_account_disabled(db: &DatabaseConnection, user: UserId, disabled: bool) {
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    User::Entity::update_many()
+        .col_expr(
+            User::Column::Disabled,
+            sea_orm::sea_query::Expr::value(disabled),
+        )
+        .filter(User::Column::Id.eq(user))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
 async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
     let id = UserId(Uuid::new_v4());
     User::ActiveModel {
@@ -234,6 +248,7 @@ async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
         allowed_ip_ranges: Set(Value::Null),
         provider: Set(None),
         is_agent: Set(is_agent),
+        disabled: Set(false),
     }
     .insert(db)
     .await
@@ -631,6 +646,23 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
             .await
             .contains("decided in Warpgate only")
     );
+    // A disabled account presses like an unlinked one: refused, nothing changes
+    set_account_disabled(&db, approver, true).await;
+    events
+        .send(press(&db, "9003", APPROVER, "approve", eligible).await)
+        .await
+        .unwrap();
+    assert!(followup_text(&calls, "9003").await.contains("not linked"));
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(eligible)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
+    );
+    set_account_disabled(&db, approver, false).await;
 
     // Two presses at once decide the request once
     events
@@ -665,7 +697,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         .filter(|(_, p, _)| p.ends_with("/callback"))
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(callbacks.len(), 5);
+    assert_eq!(callbacks.len(), 6);
     assert!(callbacks.iter().all(|(_, _, b)| b["type"] == 6));
     for id in [long, elsewhere, own] {
         let r = TicketRequest::Entity::find_by_id(id)

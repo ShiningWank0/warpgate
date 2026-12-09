@@ -95,8 +95,9 @@ pub async fn vet_credential_bearer(
     Ok(check_ip_allowed(user.allowed_ip_ranges.as_ref(), remote_ip, &user.username).is_ok())
 }
 
-/// Whether `protocol` is disabled for `user` by their credential policy. A
-/// refusal is written to the audit log; `via` says how the user came
+/// Whether `protocol` is closed to `user`: by their credential policy, or
+/// because an administrator disabled the whole account. A refusal is written
+/// to the audit log, which tells the two apart; `via` says how the user came
 /// ("login", "ticket", ...).
 pub fn refused_at_entry_point(
     user: &User,
@@ -104,12 +105,40 @@ pub fn refused_at_entry_point(
     via: &'static str,
     remote_ip: Option<IpAddr>,
 ) -> bool {
-    let disabled = user.credential_policy.as_ref().map_or_else(
+    let per_entry = user.credential_policy.as_ref().map_or_else(
         Default::default,
         warpgate_common::UserRequireCredentialsPolicy::disabled_entry_points,
     );
+    refused_by(per_entry, user, protocol, via, remote_ip)
+}
+
+/// Whether `user`'s whole account is disabled, for a way in that the
+/// per-entry-point settings do not cover (the agent API). A refusal is
+/// written to the audit log as [`refused_at_entry_point`] writes it.
+pub fn refused_for_disabled_account(
+    user: &User,
+    protocol: Protocol,
+    via: &'static str,
+    remote_ip: Option<IpAddr>,
+) -> bool {
+    refused_by(
+        warpgate_common::auth::DisabledEntryPoints::NONE,
+        user,
+        protocol,
+        via,
+        remote_ip,
+    )
+}
+
+fn refused_by(
+    per_entry: warpgate_common::auth::DisabledEntryPoints,
+    user: &User,
+    protocol: Protocol,
+    via: &'static str,
+    remote_ip: Option<IpAddr>,
+) -> bool {
     let refused = warpgate_common::auth::entry_point_gate(
-        disabled,
+        warpgate_common::auth::DisabledEntryPoints::for_account(user.disabled, per_entry),
         warpgate_common::auth::entry_point(protocol),
         || false,
         true,
@@ -120,6 +149,7 @@ pub fn refused_at_entry_point(
             username: user.username.clone(),
             protocol,
             via,
+            account_disabled: user.disabled,
             client_ip: remote_ip,
         }
         .emit();
@@ -473,6 +503,7 @@ mod tests {
             ldap_server_id: None,
             allowed_ip_ranges: None,
             is_agent: false,
+            disabled: false,
         }
     }
 

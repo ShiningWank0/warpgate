@@ -96,6 +96,20 @@ pub enum AuditEvent {
         username: String,
         actor_user_id: UserId,
     },
+    /// An administrator disabled a whole account (a person or an agent)
+    AccountDisabled {
+        user_id: UserId,
+        username: String,
+        is_agent: bool,
+        actor_user_id: UserId,
+    },
+    /// An administrator enabled a disabled account again
+    AccountEnabled {
+        user_id: UserId,
+        username: String,
+        is_agent: bool,
+        actor_user_id: UserId,
+    },
     UserLdapLinkChanged {
         user_id: UserId,
         username: String,
@@ -479,13 +493,17 @@ pub enum AuditEvent {
         shown_digest: Option<String>,
         duration_seconds: Option<i64>,
     },
-    /// A way in through an entry point the user's credential policy disables
+    /// A way in through an entry point the user's credential policy disables,
+    /// or by an account an administrator disabled
     EntryPointRefused {
         user_id: UserId,
         username: String,
         protocol: Protocol,
-        /// "login", "ticket", "API token" or "Kubernetes credential"
+        /// "login", "ticket", "API token", "Kubernetes credential" or
+        /// "agent credential"
         via: &'static str,
+        /// The whole account is disabled, rather than this entry point only
+        account_disabled: bool,
         client_ip: Option<IpAddr>,
     },
     AgentRequestRefused {
@@ -710,6 +728,40 @@ impl AuditEvent {
                     username = %username,
                         related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Deleted user"
+                );
+            }
+            Self::AccountDisabled {
+                user_id,
+                username,
+                is_agent,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AccountDisabled1",
+                    user_id = %user_id,
+                    username = %username,
+                    is_agent = *is_agent,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Disabled account"
+                );
+            }
+            Self::AccountEnabled {
+                user_id,
+                username,
+                is_agent,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AccountEnabled1",
+                    user_id = %user_id,
+                    username = %username,
+                    is_agent = *is_agent,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Enabled account"
                 );
             }
             Self::UserLdapLinkChanged {
@@ -1628,8 +1680,14 @@ impl AuditEvent {
                 username,
                 protocol,
                 via,
+                account_disabled,
                 client_ip,
             } => {
+                let message = if *account_disabled {
+                    "Refused: the account is disabled"
+                } else {
+                    "Refused: this entry point is disabled for the user"
+                };
                 info!(
                     target: "audit",
                     _type = "EntryPointRefused1",
@@ -1637,9 +1695,10 @@ impl AuditEvent {
                     username = %username,
                     protocol = %protocol,
                     via = %via,
+                    account_disabled = *account_disabled,
                     client_ip = %ip_or_unknown(client_ip.as_ref()),
                     related_users = %format_related_ids(&[*user_id]),
-                    "Refused: this entry point is disabled for the user"
+                    "{message}"
                 );
             }
             Self::AgentRequestRefused {

@@ -1,18 +1,19 @@
 //! Keeps the system administrable.
 //!
-//! - Nobody removes their own admin standing: deleting their own user, taking an admin role
-//!   away from themself, deleting an admin role they hold, or editing such a role so that it
-//!   grants less. Another administrator may do all of it.
+//! - Nobody removes their own admin standing: deleting or disabling their own user, taking an
+//!   admin role away from themself, deleting an admin role they hold, or editing such a role so
+//!   that it grants less. Another administrator may do all of it.
 //! - Whoever does it, an operation that would take away the last *full administrator* is
-//!   refused. It runs in one write transaction that first locks every admin role row, so two
-//!   administrators removing each other at the same moment are serialised and the second one
-//!   sees the first one's change.
+//!   refused, disabling one included. It runs in one write transaction that first locks every
+//!   admin role row, so two administrators removing each other at the same moment are
+//!   serialised and the second one sees the first one's change.
 //!
-//! A full administrator is a user that is not an agent and whose admin roles together grant
-//! every admin permission. Whether the account can currently log in (credentials, lockout,
-//! the authentication policy) is not considered. The admin token is not a user and never
-//! counts. When there is no full administrator to begin with, nothing is refused for this
-//! reason: the rule only stops the count from dropping to zero.
+//! A full administrator is a user that is not an agent, is not disabled, and whose admin roles
+//! together grant every admin permission. Apart from a disabled account, whether the account
+//! can currently log in (credentials, lockout, the authentication policy, its disabled entry
+//! points) is not considered. The admin token is not a user and never counts. When there is no
+//! full administrator to begin with, nothing is refused for this reason: the rule only stops
+//! the count from dropping to zero.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -76,7 +77,7 @@ fn role_permissions(role: &AdminRole::Model) -> AdminPermissionSet {
 /// Who holds which admin permissions, as far as "is there a full administrator" needs it.
 #[derive(Debug, Clone, Default)]
 pub struct AdminSnapshot {
-    /// Users that may hold admin permissions (agents never do).
+    /// Users that may hold admin permissions (agents and disabled accounts never do).
     users: BTreeSet<UserId>,
     roles: HashMap<Uuid, AdminRoleConfig>,
     assignments: Vec<(UserId, Uuid)>,
@@ -86,6 +87,7 @@ impl AdminSnapshot {
     pub async fn load<C: ConnectionTrait>(db: &C) -> Result<Self, WarpgateError> {
         let users = User::Entity::find()
             .filter(User::Column::IsAgent.eq(false))
+            .filter(User::Column::Disabled.eq(false))
             .all(db)
             .await?
             .into_iter()
@@ -237,6 +239,7 @@ mod tests {
             allowed_ip_ranges: Set(serde_json::Value::Null),
             provider: Set(None),
             is_agent: Set(is_agent),
+            disabled: Set(false),
         }
         .insert(db)
         .await
@@ -498,5 +501,212 @@ mod tests {
                 1
             );
         }
+    }
+    // Disabling a whole account (`account_disable`).
+
+    async fn set_disabled(
+        db: &DatabaseConnection,
+        actor: Option<UserId>,
+        user: UserId,
+        disabled: bool,
+    ) -> Result<bool, WarpgateError> {
+        super::super::account_disable::set_account_disabled(db, actor, user, disabled).await
+    }
+
+    async fn is_disabled(db: &DatabaseConnection, user: UserId) -> bool {
+        User::Entity::find_by_id(user)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .disabled
+    }
+
+    #[tokio::test]
+    async fn a_disabled_account_is_no_full_admin() {
+        let t = test_db().await;
+        let db = &t.db;
+        let full = role(db, "full", &[]).await;
+        let a = user(db, "a", false).await;
+        let b = user(db, "b", false).await;
+        assign(db, a, full).await;
+        assign(db, b, full).await;
+
+        assert!(set_disabled(db, Some(a), b, true).await.unwrap());
+        let admins = AdminSnapshot::load(db).await.unwrap().full_admins();
+        assert_eq!(admins, [a].into_iter().collect());
+        // So a is the last one now: removing a's role is refused
+        assert!(matches!(
+            revoke(db, a, full).await,
+            Err(WarpgateError::LastFullAdministrator)
+        ));
+
+        assert!(set_disabled(db, Some(a), b, false).await.unwrap());
+        let admins = AdminSnapshot::load(db).await.unwrap().full_admins();
+        assert_eq!(admins, [a, b].into_iter().collect());
+    }
+
+    #[tokio::test]
+    async fn nobody_disables_their_own_account() {
+        let t = test_db().await;
+        let db = &t.db;
+        let full = role(db, "full", &[]).await;
+        let me = user(db, "me", false).await;
+        let other = user(db, "other", false).await;
+        assign(db, me, full).await;
+        assign(db, other, full).await;
+
+        assert!(matches!(
+            set_disabled(db, Some(me), me, true).await,
+            Err(WarpgateError::InvalidRequest(_))
+        ));
+        assert!(!is_disabled(db, me).await);
+        // Another administrator, or the admin token, may
+        assert!(set_disabled(db, Some(other), me, true).await.unwrap());
+        assert!(set_disabled(db, None, me, false).await.unwrap());
+        assert!(set_disabled(db, None, me, true).await.unwrap());
+        // Already so: nothing changes
+        assert!(!set_disabled(db, None, me, true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn disabling_the_last_enabled_full_admin_is_refused() {
+        let t = test_db().await;
+        let db = &t.db;
+        let full = role(db, "full", &[]).await;
+        let a = user(db, "a", false).await;
+        let b = user(db, "b", false).await;
+        let plain = user(db, "plain", false).await;
+        let agent = user(db, "agent", true).await;
+        assign(db, a, full).await;
+        assign(db, b, full).await;
+
+        assert!(set_disabled(db, None, b, true).await.unwrap());
+        assert!(matches!(
+            set_disabled(db, None, a, true).await,
+            Err(WarpgateError::LastFullAdministrator)
+        ));
+        assert!(!is_disabled(db, a).await, "rolled back");
+        // Accounts that are no full administrators can still be disabled
+        assert!(set_disabled(db, None, plain, true).await.unwrap());
+        assert!(set_disabled(db, None, agent, true).await.unwrap());
+    }
+
+    /// Nothing about the account changes but the flag: its roles (a
+    /// time-limited one keeps its end, so its expiry runs on), admin roles,
+    /// credentials, API tokens and per-entry settings stay as they were.
+    #[tokio::test]
+    async fn disabling_and_enabling_change_nothing_else() {
+        use time::{Duration, OffsetDateTime};
+        use warpgate_common::RoleId;
+        use warpgate_db_entities::{ApiToken, PasswordCredential, Role, UserRoleAssignment};
+
+        let t = test_db().await;
+        let db = &t.db;
+        let full = role(db, "full", &[]).await;
+        let other = user(db, "other", false).await;
+        assign(db, other, full).await;
+        let alice = user(db, "alice", false).await;
+        assign(db, alice, full).await;
+        let mut model: User::ActiveModel = User::Entity::find_by_id(alice)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        model.credential_policy = Set(serde_json::json!({"disabled": ["ssh"]}));
+        model.update(db).await.unwrap();
+        let role_id = RoleId(Uuid::new_v4());
+        Role::ActiveModel {
+            id: Set(role_id),
+            name: Set("ops".into()),
+            description: Set(String::new()),
+            is_default: Set(false),
+            provider: Set(None),
+            any_command: Set(false),
+            secrets_unmasked: Set(false),
+            marked_heavy: Set(false),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+        UserRoleAssignment::ActiveModel {
+            user_id: Set(alice),
+            role_id: Set(role_id),
+            granted_at: Set(Some(now)),
+            expires_at: Set(Some(now + Duration::hours(1))),
+            revoked_at: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(alice),
+            argon_hash: Set("hash".into()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        ApiToken::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(alice),
+            label: Set("ci".into()),
+            secret_hash: Set("secret-hash".into()),
+            created: Set(now),
+            expiry: Set(now + Duration::days(1)),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+
+        let snapshot = || async {
+            let mut user = User::Entity::find_by_id(alice)
+                .one(db)
+                .await
+                .unwrap()
+                .unwrap();
+            let disabled = user.disabled;
+            user.disabled = false;
+            (
+                disabled,
+                user,
+                UserRoleAssignment::Entity::find()
+                    .filter(UserRoleAssignment::Column::UserId.eq(alice))
+                    .all(db)
+                    .await
+                    .unwrap(),
+                UserAdminRoleAssignment::Entity::find()
+                    .filter(UserAdminRoleAssignment::Column::UserId.eq(alice))
+                    .all(db)
+                    .await
+                    .unwrap(),
+                PasswordCredential::Entity::find()
+                    .filter(PasswordCredential::Column::UserId.eq(alice))
+                    .all(db)
+                    .await
+                    .unwrap(),
+                ApiToken::Entity::find()
+                    .filter(ApiToken::Column::UserId.eq(alice))
+                    .all(db)
+                    .await
+                    .unwrap(),
+            )
+        };
+        let before = snapshot().await;
+        assert!(!before.0);
+
+        assert!(set_disabled(db, Some(other), alice, true).await.unwrap());
+        let disabled = snapshot().await;
+        assert!(disabled.0);
+        assert_eq!(disabled.1, before.1);
+        assert_eq!(disabled.2, before.2);
+        assert_eq!(disabled.3, before.3);
+        assert_eq!(disabled.4, before.4);
+        assert_eq!(disabled.5, before.5);
+
+        assert!(set_disabled(db, Some(other), alice, false).await.unwrap());
+        assert_eq!(snapshot().await, before);
     }
 }

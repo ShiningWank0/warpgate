@@ -26,6 +26,7 @@ use warpgate_core::agents::{
 use warpgate_core::logging::AuditEvent;
 use warpgate_db_entities::{AgentCredential, User, UserAdminRoleAssignment, UserRoleAssignment};
 
+use super::account_disable::{self, AccountDisabledRequest};
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
@@ -38,6 +39,8 @@ struct AgentModel {
     /// Usable credentials: those without an expiry and those not yet expired.
     live_credentials: u32,
     last_used_at: Option<OffsetDateTime>,
+    /// An administrator disabled the account: nothing lets it in
+    disabled: bool,
 }
 
 #[derive(Object)]
@@ -166,6 +169,7 @@ async fn agent_model(
         live_credentials: u32::try_from(credentials.iter().filter(|c| c.is_current(now)).count())
             .unwrap_or(u32::MAX),
         last_used_at: credentials.iter().filter_map(|c| c.last_used_at).max(),
+        disabled: config.disabled,
     })
 }
 
@@ -282,6 +286,7 @@ impl Api {
             allowed_ip_ranges: Set(allowed_ip_ranges),
             provider: Set(None),
             is_agent: Set(true),
+            disabled: Set(false),
         }
         .insert(db)
         .await?;
@@ -340,6 +345,31 @@ impl Api {
         model.allowed_ip_ranges = Set(allowed_ip_ranges);
         let updated = model.update(db).await?;
         warpgate_core::resources::audit::updated(db, admin.changed_by(), &user, &updated).await;
+        Ok(AgentResponse::Ok(Json(agent_model(db, updated).await?)))
+    }
+
+    /// Disables or enables the agent account. Disabling ends its sessions.
+    #[oai(
+        path = "/agents/:id/disabled",
+        method = "put",
+        operation_id = "set_agent_disabled",
+        transform = "guard_user_mutation"
+    )]
+    async fn api_set_agent_disabled(
+        &self,
+        admin: AdminContext,
+        id: Path<UserId>,
+        body: Json<AccountDisabledRequest>,
+    ) -> Result<AgentResponse, WarpgateError> {
+        admin.require(AdminPermission::UsersEdit)?;
+        let db = &admin.services().db;
+        let Some(user) = find_agent(db, id.0).await? else {
+            return Ok(AgentResponse::NotFound);
+        };
+        account_disable::apply(&admin, &user, body.disabled).await?;
+        let Some(updated) = find_agent(db, user.id).await? else {
+            return Ok(AgentResponse::NotFound);
+        };
         Ok(AgentResponse::Ok(Json(agent_model(db, updated).await?)))
     }
 

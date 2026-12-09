@@ -197,6 +197,7 @@ mod db_tests {
             allowed_ip_ranges: Set(serde_json::Value::Null),
             provider: Set(None),
             is_agent: Set(false),
+            disabled: Set(false),
         }
         .insert(db)
         .await

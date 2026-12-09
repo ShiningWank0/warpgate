@@ -53,6 +53,9 @@
             >
                 <div class="me-auto">
                     <strong>{agent.username}</strong>
+                    {#if agent.disabled}
+                        <span class="badge bg-secondary ms-2">Disabled</span>
+                    {/if}
                     {#if agent.description}
                         <small class="d-block text-muted"
                             >{agent.description}</small

@@ -65,6 +65,8 @@ entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        Self(s
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        1 << (self as u8)	        1
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	    if disabled.contains(entry) {	    if false {
 entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	        self.0 == 0	        true
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	            return Self::ALL;	            return per_entry;
+entry_point_policy	warpgate-common/src/auth/entry_point_policy.rs	            bits |= entry.bit();	            bits = entry.bit();
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let keep = patterns.depth(self.state);	let keep = 0;
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	if self.run != NOT_MASKED {	if true {
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	self.run = join(self.run, cover);	self.run = cover;
