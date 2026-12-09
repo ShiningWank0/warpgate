@@ -74,6 +74,7 @@ class TestPerson:
             by_token = {"X-Warpgate-Token": token}
             tokens_url = f"{url}/@warpgate/api/profile/api-tokens"
             secret = seed_ticket(api, target_name=target.name, username=user.username).secret
+            before = _admin(url, "GET", f"users/{user.id}").json()["credential_policy"]
 
             r = _set_disabled(url, user.id, True)
             assert r.status_code == 200, r.text
@@ -109,7 +110,7 @@ class TestPerson:
             assert r.status_code == 200, r.text
             assert r.json()["disabled"] is False
             # Nothing else changed: the per-entry settings are as they were
-            assert _admin(url, "GET", f"users/{user.id}").json()["credential_policy"] == policy
+            assert _admin(url, "GET", f"users/{user.id}").json()["credential_policy"] == before
             assert _login(url, user.username).status_code == 201
             assert requests.get(tokens_url, headers=by_token, verify=False).status_code == 200
             assert _ssh_with_key(processes, shared_wg, user, target, timeout) == (b"/bin/sh\n", 0)
