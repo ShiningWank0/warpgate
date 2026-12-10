@@ -5,6 +5,7 @@ use uuid::Uuid;
 use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::{AdminPermission, UserId, WarpgateError};
 use warpgate_common_http::AuthenticatedRequestContext;
+use warpgate_core::approval_cancel::{CancelActor, CancelOutcome};
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
 use warpgate_db_entities::TicketRequest::TicketRequestDeniedVia;
 
@@ -47,8 +48,73 @@ enum DenyTicketRequestResponse {
     NotFound,
 }
 
+#[derive(ApiResponse)]
+#[allow(clippy::large_enum_variant)]
+enum CancelTicketRequestResponse {
+    /// Cancelled; `role_kept` says whether the role stayed in force another
+    /// way
+    #[oai(status = 200)]
+    Ok(Json<TicketRequestDetails>),
+    #[oai(status = 404)]
+    NotFound,
+    /// Nothing changed: already cancelled, or nothing left to cancel (the
+    /// granted time is over, or it was never approved)
+    #[oai(status = 409)]
+    Conflict(Json<String>),
+}
+
+/// Who cancels from the admin interface or the admin API
+pub(crate) fn cancel_actor(ctx: &AuthenticatedRequestContext) -> CancelActor {
+    CancelActor {
+        user_id: admin_user_id(ctx),
+        username: ctx.auth.username().cloned(),
+    }
+}
+
+/// The answer to a cancel that changed nothing
+pub(crate) fn nothing_cancelled<T>(outcome: &CancelOutcome<T>) -> Option<String> {
+    match outcome {
+        CancelOutcome::AlreadyCancelled => Some("The approval was already cancelled".into()),
+        CancelOutcome::NothingLeft => Some("The approval has already ended".into()),
+        CancelOutcome::Cancelled(_) | CancelOutcome::NotFound => None,
+    }
+}
+
 #[OpenApi]
 impl Api {
+    /// Cancels the approval of a role request: what it granted is taken
+    /// back, and the requester's sessions that need it are closed
+    #[oai(
+        path = "/ticket-requests/:id/cancel",
+        method = "post",
+        operation_id = "cancel_ticket_request"
+    )]
+    async fn api_cancel_ticket_request(
+        &self,
+        admin: AdminContext,
+        id: Path<Uuid>,
+    ) -> Result<CancelTicketRequestResponse, WarpgateError> {
+        admin.require(AdminPermission::TicketRequestsManage)?;
+
+        let services = admin.services();
+        let outcome = services
+            .cancel_role_approval(id.0, &cancel_actor(&admin), TicketRequestDeniedVia::Admin)
+            .await?;
+        if let Some(message) = nothing_cancelled(&outcome) {
+            return Ok(CancelTicketRequestResponse::Conflict(Json(message)));
+        }
+        let CancelOutcome::Cancelled(cancelled) = outcome else {
+            return Ok(CancelTicketRequestResponse::NotFound);
+        };
+        match batch_resolve_ticket_request_names(&services.db, vec![cancelled.request])
+            .await?
+            .pop()
+        {
+            Some(details) => Ok(CancelTicketRequestResponse::Ok(Json(details))),
+            None => Ok(CancelTicketRequestResponse::NotFound),
+        }
+    }
+
     #[oai(
         path = "/ticket-requests/:id/approve",
         method = "post",

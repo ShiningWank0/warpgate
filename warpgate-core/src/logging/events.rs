@@ -493,6 +493,42 @@ pub enum AuditEvent {
         shown_digest: Option<String>,
         duration_seconds: Option<i64>,
     },
+    /// The approval of a ticket request for a role was cancelled: what it
+    /// granted was taken back
+    TicketApprovalCancelled {
+        request_id: Uuid,
+        user_id: UserId,
+        /// `None` when the user is gone
+        username: Option<String>,
+        role_id: Option<RoleId>,
+        role_name: Option<String>,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
+        actor_username: Option<String>,
+        via: TicketRequestDeniedVia,
+        /// The role ended now; false when it stayed in force another way
+        role_ended: bool,
+        /// When the role stayed in force another way: until when (`None`
+        /// with `role_ended` false: with no end)
+        kept_until: Option<OffsetDateTime>,
+    },
+    /// The browser approval of a login was cancelled
+    LoginApprovalCancelled {
+        session_id: UserSessionId,
+        /// The user who logged in
+        user_id: UserId,
+        username: String,
+        target: String,
+        scope: Option<warpgate_common::auth::ApprovalScope>,
+        /// `None` for the admin token
+        actor_user_id: Option<UserId>,
+        actor_username: Option<String>,
+        via: TicketRequestDeniedVia,
+        /// Its connection was open and was closed
+        connection_closed: bool,
+        /// It could still be reused for new connections, and is not any more
+        reuse_ended: bool,
+    },
     /// A way in through an entry point the user's credential policy disables,
     /// or by an account an administrator disabled
     EntryPointRefused {
@@ -598,6 +634,28 @@ pub enum AuditEvent {
         user_id: Option<UserId>,
         reason: String,
     },
+    /// An approval was cancelled with a Slack button. The regular
+    /// `TicketApprovalCancelled1` or `LoginApprovalCancelled1` names the
+    /// same Warpgate user.
+    SlackApprovalCancel {
+        /// "ticket" or "login"
+        kind: &'static str,
+        /// The request, or the login message's id
+        ref_id: Uuid,
+        slack_team_id: String,
+        slack_user_id: String,
+        user_id: UserId,
+    },
+    /// A press of a Slack Cancel button was refused; `reason` says why.
+    /// Fields that did not arrive in a valid form are empty.
+    SlackApprovalCancelRefused {
+        kind: &'static str,
+        ref_id: Option<Uuid>,
+        slack_team_id: Option<String>,
+        slack_user_id: Option<String>,
+        user_id: Option<UserId>,
+        reason: String,
+    },
     SlackUserLinked {
         slack_team_id: String,
         slack_user_id: String,
@@ -667,6 +725,14 @@ pub enum AuditEvent {
 
 fn ip_or_unknown(ip: Option<&IpAddr>) -> String {
     ip.map_or_else(|| "<unknown>".to_string(), ToString::to_string)
+}
+
+const fn via_name(via: TicketRequestDeniedVia) -> &'static str {
+    match via {
+        TicketRequestDeniedVia::Admin => "admin",
+        TicketRequestDeniedVia::Slack => "slack",
+        TicketRequestDeniedVia::Discord => "discord",
+    }
 }
 
 fn rfc3339(time: OffsetDateTime) -> String {
@@ -1831,6 +1897,113 @@ impl AuditEvent {
                     actor_user_id = actor_user_id.map(|id| id.to_string()),
                     related_users = %format_related_ids(&related),
                     "Unlinked a Discord account from a user"
+                );
+            }
+            Self::TicketApprovalCancelled {
+                request_id,
+                user_id,
+                username,
+                role_id,
+                role_name,
+                actor_user_id,
+                actor_username,
+                via,
+                role_ended,
+                kept_until,
+            } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
+                let roles: Vec<RoleId> = role_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "TicketApprovalCancelled1",
+                    request_id = %request_id,
+                    user_id = %user_id,
+                    username = username.as_deref(),
+                    role_id = role_id.map(|id| id.to_string()),
+                    role_name = role_name.as_deref(),
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    actor_username = actor_username.as_deref(),
+                    via = via_name(*via),
+                    role_ended = *role_ended,
+                    kept_until = kept_until.map(rfc3339),
+                    related_users = %format_related_ids(&related),
+                    related_access_roles = %format_related_ids(&roles),
+                    "Approval of a ticket request cancelled"
+                );
+            }
+            Self::LoginApprovalCancelled {
+                session_id,
+                user_id,
+                username,
+                target,
+                scope,
+                actor_user_id,
+                actor_username,
+                via,
+                connection_closed,
+                reuse_ended,
+            } => {
+                let mut related = vec![*user_id];
+                related.extend(*actor_user_id);
+                info!(
+                    target: "audit",
+                    _type = "LoginApprovalCancelled1",
+                    session = %session_id,
+                    user_id = %user_id,
+                    username = %username,
+                    target_name = %target,
+                    scope = scope.map(|s| format!("{s:?}")),
+                    actor_user_id = actor_user_id.map(|id| id.to_string()),
+                    actor_username = actor_username.as_deref(),
+                    via = via_name(*via),
+                    connection_closed = *connection_closed,
+                    reuse_ended = *reuse_ended,
+                    related_users = %format_related_ids(&related),
+                    "Approval of a login cancelled"
+                );
+            }
+            Self::SlackApprovalCancel {
+                kind,
+                ref_id,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "SlackApprovalCancel1",
+                    kind = *kind,
+                    ref_id = %ref_id,
+                    via = "slack",
+                    slack_team_id = %slack_team_id,
+                    slack_user_id = %slack_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Approval cancelled from Slack"
+                );
+            }
+            Self::SlackApprovalCancelRefused {
+                kind,
+                ref_id,
+                slack_team_id,
+                slack_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "SlackApprovalCancelRefused1",
+                    kind = *kind,
+                    ref_id = ref_id.map(|id| id.to_string()),
+                    via = "slack",
+                    slack_team_id = slack_team_id.as_deref(),
+                    slack_user_id = slack_user_id.as_deref(),
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Slack cancel button press refused"
                 );
             }
             Self::SlackTicketDecision {

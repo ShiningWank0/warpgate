@@ -38,8 +38,8 @@ use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migrati
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
     AdminRole, AgentReport, ChatIntegrationSettings, LogEntry, RequestableRole, Role,
-    SessionApprovalRequest as Sar, SlackLoginPost, SlackPost, SlackUserLink, TicketRequest, User,
-    UserAdminRoleAssignment,
+    RoleRequestGrant, SessionApprovalRequest as Sar, SlackApprovalReply, SlackLoginPost, SlackPost,
+    SlackUserLink, TicketRequest, User, UserAdminRoleAssignment, UserRoleAssignment, UserSession,
 };
 
 use crate::net::{Net, ProxyAddr, TestNet};
@@ -3002,5 +3002,786 @@ async fn login_approvals_are_posted_and_decided_once() {
     assert_eq!(
         login_row(&db, pending).await.status,
         Sar::ApprovalRequestStatus::Pending
+    );
+}
+
+// --- Cancelling an approval -------------------------------------------------
+
+/// The Cancel reply kept for an approval
+async fn cancel_reply(
+    db: &DatabaseConnection,
+    kind: &str,
+    ref_id: Uuid,
+) -> Option<SlackApprovalReply::Model> {
+    SlackApprovalReply::Entity::find()
+        .filter(SlackApprovalReply::Column::Kind.eq(kind))
+        .filter(SlackApprovalReply::Column::RefId.eq(ref_id))
+        .one(db)
+        .await
+        .unwrap()
+}
+
+/// The replies in the thread of `thread_ts` that carry a Cancel button
+async fn cancel_replies_posted(api: &FakeApi, thread_ts: &str) -> Vec<Value> {
+    api.replies("chat.postMessage")
+        .await
+        .into_iter()
+        .map(|c| c.body)
+        .filter(|b| b["thread_ts"] == thread_ts && b.to_string().contains("\"wg_"))
+        .collect()
+}
+
+/// The approval reply as Slack shows it last (posted, then updated)
+async fn shown_reply(api: &FakeApi, reply: &SlackApprovalReply::Model) -> Value {
+    let updated = api
+        .replies("chat.update")
+        .await
+        .into_iter()
+        .chain(api.calls("chat.update").await)
+        .map(|c| c.body)
+        .filter(|b| b["ts"] == reply.message_ts.as_str())
+        .next_back();
+    match updated {
+        Some(body) => body,
+        None => api
+            .replies("chat.postMessage")
+            .await
+            .into_iter()
+            .map(|c| c.body)
+            .find(|b| b["thread_ts"] == reply.thread_ts.as_str() && b["text"].is_string())
+            .unwrap(),
+    }
+}
+
+async fn connected(
+    bot: &Arc<Bot>,
+    net: &Net,
+    conns: &mut mpsc::Receiver<Conn>,
+) -> (Conn, Vec<tokio::task::JoinHandle<()>>) {
+    let socket = crate::start_socket(bot.clone(), net.clone());
+    let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("hello", || {
+        let bot = bot.clone();
+        async move { bot.app_id.read().await.as_deref() == Some(APP) }
+    })
+    .await;
+    (conn, socket)
+}
+
+async fn cancel_press(
+    api: &FakeApi,
+    conn: &Conn,
+    envelope: &str,
+    user: &str,
+    channel: &str,
+    ts: &str,
+    approval: crate::cancels::Approval,
+) -> String {
+    press_value_and_answer(
+        api,
+        conn,
+        &PressArgs {
+            envelope,
+            team: TEAM,
+            user,
+            channel,
+            ts,
+            action: approval.action_id(),
+            request_id: Uuid::nil(),
+        },
+        Some(&approval.button_value()),
+    )
+    .await
+}
+
+/// Once a request posted to Slack is approved, one reply in its thread
+/// offers a Cancel button with Slack's confirmation; a request never posted
+/// gets none. A press cancels only on that reply, in the approvals channel,
+/// for a linked account allowed to decide requests, and once: the role
+/// ends, the reply and the post say who cancelled it and when. When the
+/// granted time runs out, the button goes and a late press changes nothing.
+#[tokio::test]
+async fn an_approved_request_can_be_cancelled_from_its_thread() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.login_approvals = Some(LOGINS.into());
+    let bot = bot_with(&db, &net, config);
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    // May approve sessions, not decide requests
+    let bystander = user(&db, "carol", false).await;
+    grant_session_approval(&db, bystander).await;
+    link(&db, TEAM, BYSTANDER, bystander).await;
+    let bob = user(&db, "bob", false).await;
+    let ops = target(&db, "ops").await;
+    let dev = target(&db, "dev").await;
+
+    notify::run_once(&bot).await.unwrap();
+    let cancelled = request(&db, bob, ops).await;
+    let expiring = request(&db, bob, dev).await;
+    notify::run_once(&bot).await.unwrap();
+    let ts = message_ts(&db, cancelled).await;
+    let expiring_ts = message_ts(&db, expiring).await;
+
+    // Pending: no reply
+    assert!(cancel_replies_posted(&fake, &ts).await.is_empty());
+
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    for (envelope, id, ts) in [("a-1", cancelled, &ts), ("a-2", expiring, &expiring_ts)] {
+        let answer = press_and_answer(
+            &fake,
+            &conn,
+            &PressArgs {
+                envelope,
+                team: TEAM,
+                user: APPROVER,
+                channel: CHANNEL,
+                ts,
+                action: APPROVE_ACTION,
+                request_id: id,
+            },
+        )
+        .await;
+        assert_eq!(answer, format!("Approved request {id}."));
+    }
+    // Approved outside Slack, never posted: no reply
+    let misc = target(&db, "misc").await;
+    let unposted = request(&db, bob, misc).await;
+    TicketRequest::Entity::update_many()
+        .col_expr(
+            TicketRequest::Column::Created,
+            sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc() - time::Duration::days(1)),
+        )
+        .filter(TicketRequest::Column::Id.eq(unposted))
+        .exec(&db)
+        .await
+        .unwrap();
+    SlackPost::Entity::delete_many()
+        .filter(SlackPost::Column::RequestId.eq(unposted))
+        .exec(&db)
+        .await
+        .unwrap();
+    warpgate_core::ticket_requests::approve_ticket_request(
+        &db,
+        unposted,
+        Some(approver),
+        warpgate_common::request_weight::RequestWeight::ALL,
+        None,
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    // Again: still one reply each
+    notify::run_once(&bot).await.unwrap();
+
+    let posted = cancel_replies_posted(&fake, &ts).await;
+    assert_eq!(posted.len(), 1, "{posted:#?}");
+    assert_eq!(cancel_replies_posted(&fake, &expiring_ts).await.len(), 1);
+    assert!(cancel_reply(&db, "ticket", unposted).await.is_none());
+    let body = &posted[0];
+    assert_eq!(body["channel"], CHANNEL);
+    assert_eq!(
+        body["text"],
+        format!("Warpgate: approval of request {cancelled}")
+    );
+    let button = &body["blocks"][1]["elements"][0];
+    assert_eq!(button["action_id"], "wg_cancel");
+    assert_eq!(button["value"], format!("wg:cancel:{cancelled}"));
+    assert_eq!(button["confirm"]["title"]["text"], "Cancel this approval?");
+    let reply = cancel_reply(&db, "ticket", cancelled).await.unwrap();
+    assert_eq!(reply.shown, "open");
+    assert_eq!(reply.thread_ts, ts);
+    let approval = Approval::Ticket(cancelled);
+
+    // Not linked
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-1",
+        OUTSIDER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    // Linked, without the permission to decide requests
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-2",
+        BYSTANDER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Warpgate user may not decide requests."
+    );
+    // Another channel
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-3",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Not done: requests are decided in another channel.");
+    // Not on the reply: on the post itself
+    let answer = cancel_press(&fake, &conn, "c-4", APPROVER, CHANNEL, &ts, approval).await;
+    assert_eq!(
+        answer,
+        "Not done: this is not the message posted for the request."
+    );
+    // The reply of another approval
+    let other = cancel_reply(&db, "ticket", expiring).await.unwrap();
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-5",
+        APPROVER,
+        CHANNEL,
+        &other.message_ts,
+        approval,
+    )
+    .await;
+    assert!(answer.starts_with("Not done: "), "{answer}");
+    assert_eq!(status(&db, cancelled).await, TicketRequestStatus::Approved);
+
+    // Cancelled, once
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-6",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        format!("Cancelled the approval of request {cancelled}.")
+    );
+    assert_eq!(status(&db, cancelled).await, TicketRequestStatus::Cancelled);
+    let assignment = UserRoleAssignment::Entity::find()
+        .filter(UserRoleAssignment::Column::UserId.eq(bob))
+        .filter(UserRoleAssignment::Column::RoleId.eq(ops))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!assignment.active());
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-7",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Not done: the approval was already cancelled.");
+
+    let reply = cancel_reply(&db, "ticket", cancelled).await.unwrap();
+    assert_eq!(reply.shown, "cancelled");
+    let shown = shown_reply(&fake, &reply).await;
+    assert!(!has_buttons(&shown), "{shown:#}");
+    assert!(
+        shown["blocks"]
+            .to_string()
+            .contains("Cancelled by alice at "),
+        "{shown:#}"
+    );
+    let post = last_update(&fake, &ts).await.unwrap();
+    assert_eq!(
+        post["text"],
+        format!("Warpgate: approval of request {cancelled} cancelled")
+    );
+    assert!(post["blocks"].to_string().contains("Approval cancelled"));
+    assert!(
+        post["blocks"]
+            .to_string()
+            .contains("Cancelled by alice at ")
+    );
+    assert!(!has_buttons(&post));
+    assert_eq!(cancel_replies_posted(&fake, &ts).await.len(), 1);
+
+    // The granted time ran out: the button goes, a late press changes nothing
+    let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    RoleRequestGrant::Entity::update_many()
+        .col_expr(
+            RoleRequestGrant::Column::EndsAt,
+            sea_orm::sea_query::Expr::value(past),
+        )
+        .filter(RoleRequestGrant::Column::RequestId.eq(expiring))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let ended = cancel_reply(&db, "ticket", expiring).await.unwrap();
+    assert_eq!(ended.shown, "ended");
+    let shown = shown_reply(&fake, &ended).await;
+    assert!(!has_buttons(&shown));
+    assert!(
+        shown["blocks"]
+            .to_string()
+            .contains("Ended: nothing is left to cancel.")
+    );
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-8",
+        APPROVER,
+        CHANNEL,
+        &ended.message_ts,
+        Approval::Ticket(expiring),
+    )
+    .await;
+    assert_eq!(answer, "Not done: the approval has already ended.");
+    assert_eq!(status(&db, expiring).await, TicketRequestStatus::Approved);
+
+    // Rewritten once: later scans change nothing
+    let updates = fake.replies("chat.update").await.len() + fake.calls("chat.update").await.len();
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(
+        fake.replies("chat.update").await.len() + fake.calls("chat.update").await.len(),
+        updates
+    );
+}
+
+/// The same for a login approved from its post: the reply offers Cancel
+/// while its connection is open, to who may approve sessions; cancelling
+/// says so on the reply and the post. Once the connection ends, the button
+/// goes.
+#[tokio::test]
+async fn an_approved_login_can_be_cancelled_from_its_thread() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.login_approvals = Some(LOGINS.into());
+    let bot = bot_with(&db, &net, config);
+    save_tokens(&db, json!({"posts": {"login_approvals": true}}), None, None).await;
+
+    let approver = user(&db, "alice", false).await;
+    grant_session_approval(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    // May decide requests, not approve sessions
+    let bystander = user(&db, "carol", false).await;
+    grant_request_management(&db, bystander).await;
+    link(&db, TEAM, BYSTANDER, bystander).await;
+    let bob = user(&db, "bob", false).await;
+
+    let open_session = |session_id: UserSessionId| {
+        let db = db.clone();
+        async move {
+            UserSession::ActiveModel {
+                id: Set(session_id),
+                username: Set(Some("bob".into())),
+                user_id: Set(Some(bob)),
+                remote_address: Set("203.0.113.7:50022".into()),
+                started: Set(OffsetDateTime::now_utc()),
+                ended: Set(None),
+                protocol: Set("SSH".into()),
+                node_id: Set(None),
+                auth_state_node_id: Set(None),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+    };
+    let login = login_question(&db, bob, "bob", "db-1", "AB12", true).await;
+    open_session(login).await;
+    let ending = login_question(&db, bob, "bob", "db-2", "CD34", true).await;
+    open_session(ending).await;
+    notify::run_once(&bot).await.unwrap();
+    let post = login_post(&db, login).await.unwrap();
+    let ending_post = login_post(&db, ending).await.unwrap();
+
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    for (envelope, p) in [("l-1", &post), ("l-2", &ending_post)] {
+        let answer = press_value_and_answer(
+            &fake,
+            &conn,
+            &PressArgs {
+                envelope,
+                team: TEAM,
+                user: APPROVER,
+                channel: LOGINS,
+                ts: p.message_ts.as_ref().unwrap(),
+                action: LoginAction::Approve.action_id(),
+                request_id: p.id,
+            },
+            Some(&login_button_value(LoginAction::Approve, p.id)),
+        )
+        .await;
+        assert_eq!(answer, "Login approved.");
+    }
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+
+    let ts = post.message_ts.clone().unwrap();
+    let posted = cancel_replies_posted(&fake, &ts).await;
+    assert_eq!(posted.len(), 1, "{posted:#?}");
+    assert_eq!(posted[0]["channel"], LOGINS);
+    assert_eq!(posted[0]["text"], "Warpgate: login approval");
+    let button = &posted[0]["blocks"][1]["elements"][0];
+    assert_eq!(button["value"], format!("wg:login:cancel:{}", post.id));
+    assert!(button["confirm"].is_object());
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    let approval = Approval::Login(post.id);
+
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-1",
+        BYSTANDER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Warpgate user may not approve sessions."
+    );
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-2",
+        OUTSIDER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-3",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Not done: requests are decided in another channel.");
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
+
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-4",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Cancelled the login approval.");
+    let row = login_row(&db, login).await;
+    assert_eq!(row.status, Sar::ApprovalRequestStatus::Cancelled);
+    assert_eq!(row.cancelled_by_user_id, Some(approver));
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-5",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Not done: the approval was already cancelled.");
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    assert_eq!(reply.shown, "cancelled");
+    let shown = shown_reply(&fake, &reply).await;
+    assert!(!has_buttons(&shown));
+    assert!(
+        shown["blocks"]
+            .to_string()
+            .contains("Cancelled by alice at ")
+    );
+    let update = last_update(&fake, &ts).await.unwrap();
+    assert_eq!(update["text"], "Warpgate: login approval cancelled");
+    assert!(update["blocks"].to_string().contains("Decided by: alice"));
+
+    // The other connection ended: nothing is left to cancel
+    UserSession::Entity::update_many()
+        .col_expr(
+            UserSession::Column::Ended,
+            sea_orm::sea_query::Expr::value(Some(OffsetDateTime::now_utc())),
+        )
+        .filter(UserSession::Column::Id.eq(ending))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let ended = cancel_reply(&db, "login", ending_post.id).await.unwrap();
+    assert_eq!(ended.shown, "ended");
+    assert!(!has_buttons(&shown_reply(&fake, &ended).await));
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-6",
+        APPROVER,
+        LOGINS,
+        &ended.message_ts,
+        Approval::Login(ending_post.id),
+    )
+    .await;
+    assert_eq!(answer, "Not done: the approval has already ended.");
+    assert_eq!(
+        login_row(&db, ending).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
+}
+
+/// A disabled account presses Cancel like an unlinked one: refused with the
+/// same answer, and the role request stays approved. Enabled again, the
+/// same press cancels.
+#[tokio::test]
+async fn a_disabled_account_cannot_cancel_a_role_approval() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let bob = user(&db, "bob", false).await;
+    let ops = target(&db, "ops").await;
+
+    notify::run_once(&bot).await.unwrap();
+    let request_id = request(&db, bob, ops).await;
+    notify::run_once(&bot).await.unwrap();
+    let ts = message_ts(&db, request_id).await;
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    let answer = press_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "a-1",
+            team: TEAM,
+            user: APPROVER,
+            channel: CHANNEL,
+            ts: &ts,
+            action: APPROVE_ACTION,
+            request_id,
+        },
+    )
+    .await;
+    assert_eq!(answer, format!("Approved request {request_id}."));
+    notify::run_once(&bot).await.unwrap();
+    let reply = cancel_reply(&db, "ticket", request_id).await.unwrap();
+    let approval = Approval::Ticket(request_id);
+
+    set_account_disabled(&db, approver, true).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-disabled",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    assert_eq!(status(&db, request_id).await, TicketRequestStatus::Approved);
+    assert_eq!(
+        cancel_reply(&db, "ticket", request_id).await.unwrap().shown,
+        "open"
+    );
+
+    set_account_disabled(&db, approver, false).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-enabled",
+        APPROVER,
+        CHANNEL,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        format!("Cancelled the approval of request {request_id}.")
+    );
+    assert_eq!(
+        status(&db, request_id).await,
+        TicketRequestStatus::Cancelled
+    );
+}
+
+/// The same for a login approval: a disabled account's Cancel is refused
+/// as unlinked and the login stays approved; enabled again, it cancels.
+#[tokio::test]
+async fn a_disabled_account_cannot_cancel_a_login_approval() {
+    use crate::cancels::Approval;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.login_approvals = Some(LOGINS.into());
+    let bot = bot_with(&db, &net, config);
+    save_tokens(&db, json!({"posts": {"login_approvals": true}}), None, None).await;
+    let approver = user(&db, "alice", false).await;
+    grant_session_approval(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let bob = user(&db, "bob", false).await;
+
+    let login = login_question(&db, bob, "bob", "db-1", "AB12", true).await;
+    UserSession::ActiveModel {
+        id: Set(login),
+        username: Set(Some("bob".into())),
+        user_id: Set(Some(bob)),
+        remote_address: Set("203.0.113.7:50022".into()),
+        started: Set(OffsetDateTime::now_utc()),
+        ended: Set(None),
+        protocol: Set("SSH".into()),
+        node_id: Set(None),
+        auth_state_node_id: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let post = login_post(&db, login).await.unwrap();
+    let (conn, _socket) = connected(&bot, &net, &mut conns).await;
+    let answer = press_value_and_answer(
+        &fake,
+        &conn,
+        &PressArgs {
+            envelope: "l-1",
+            team: TEAM,
+            user: APPROVER,
+            channel: LOGINS,
+            ts: post.message_ts.as_ref().unwrap(),
+            action: LoginAction::Approve.action_id(),
+            request_id: post.id,
+        },
+        Some(&login_button_value(LoginAction::Approve, post.id)),
+    )
+    .await;
+    assert_eq!(answer, "Login approved.");
+    notify::run_once(&bot).await.unwrap();
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    let approval = Approval::Login(post.id);
+
+    set_account_disabled(&db, approver, true).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-disabled",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        "Not done: your Slack account is not linked to a Warpgate user."
+    );
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
+    assert_eq!(
+        cancel_reply(&db, "login", post.id).await.unwrap().shown,
+        "open"
+    );
+
+    set_account_disabled(&db, approver, false).await;
+    let answer = cancel_press(
+        &fake,
+        &conn,
+        "c-enabled",
+        APPROVER,
+        LOGINS,
+        &reply.message_ts,
+        approval,
+    )
+    .await;
+    assert_eq!(answer, "Cancelled the login approval.");
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Cancelled
     );
 }

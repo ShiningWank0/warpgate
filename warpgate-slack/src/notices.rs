@@ -384,6 +384,21 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
         if claim.rows_affected != 1 {
             continue;
         }
+        if let Some(approval) = crate::cancels::Approval::from_outbox(&item.kind, &item.ref_id) {
+            match crate::cancels::sync(bot, s, approval).await {
+                Ok(()) => delivered(bot, item.id).await?,
+                Err(e) => {
+                    warn!(error = %e, "Slack Cancel reply will be retried");
+                    if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
+                        // The reply stays as it is; a press on it is
+                        // checked again and changes nothing that ended
+                        crate::cancels::give_up(&bot.db, approval).await?;
+                        delivered(bot, item.id).await?;
+                    }
+                }
+            }
+            continue;
+        }
         if item.kind == crate::notify::KIND_REPLY {
             let Ok(request_id) = Uuid::parse_str(&item.ref_id) else {
                 delivered(bot, item.id).await?;

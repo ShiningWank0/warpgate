@@ -51,10 +51,10 @@ commands_files=(registered_commands)
 # the file runs on its own. They and their mutants run only with
 # KANI_SUITE=recording, in a job of their own.
 recording_files=(recording_gate)
-# Who may approve or reject a login from Slack: each harness in the file runs
-# on its own. They and their mutants run only with KANI_SUITE=login, in a job
-# of their own.
-login_files=(chat_login_approval)
+# Who may approve or reject a login from Slack, and who may cancel an
+# approval from Slack: each harness in the files runs on its own. They and
+# their mutants run only with KANI_SUITE=login, in a job of their own.
+login_files=(chat_login_approval chat_cancel)
 sources=(
     warpgate-common/src/ticket_policy.rs
     warpgate-common/src/ssh_channel_policy.rs
@@ -110,7 +110,8 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case with KANI_SUITE=recording (its job's limit must stay above it):
 # 2 recording gate harnesses + 5 recording gate mutants at 5 min = 35 min.
 # Worst case with KANI_SUITE=login (its job's limit must stay above it):
-# 4 login approval harnesses + 6 login approval mutants at 5 min = 50 min.
+# 4 login approval harnesses + 6 login approval mutants + 3 cancel harnesses
+# + 7 cancel mutants at 5 min = 100 min.
 limit_for() {
     case "$1" in
         version_alphabet_and_length) echo 10m ;;

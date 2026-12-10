@@ -19,6 +19,9 @@
 //! two presses at once decide it once. Every refusal is logged as an audit
 //! event and answered to the presser only.
 //!
+//! The Cancel button under an approved request or login goes through the
+//! same checks, on the reply it is in (see [`crate::cancels`]).
+//!
 //! Payload: <https://docs.slack.dev/reference/interaction-payloads/block_actions-payload>
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -26,7 +29,8 @@ use serde_json::{Value, json};
 use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::chat_approval_policy::{
-    ChatDecider, ChatRefusal, ChatRequest, LoginRefusal, check_chat_decision, duration_for_policy,
+    CancelRefusal, ChatDecider, ChatRefusal, ChatRequest, LoginRefusal, check_chat_decision,
+    duration_for_policy,
 };
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
@@ -199,6 +203,12 @@ pub enum Refusal {
     /// message was posted
     NoSuchLogin,
     Login(LoginRefusal),
+    /// The approval a Cancel button is for is gone
+    NoSuchApproval,
+    /// A Cancel press on a request's approval
+    Cancel(CancelRefusal),
+    /// A Cancel press on a login's approval
+    LoginCancel(CancelRefusal),
 }
 
 impl Refusal {
@@ -229,6 +239,14 @@ impl Refusal {
                 LoginRefusal::Agent => "agent",
                 LoginRefusal::UnlinkedDecider => "unlinked",
                 LoginRefusal::NoPermission => "no_permission",
+            },
+            Self::NoSuchApproval => "no_such_approval",
+            Self::Cancel(r) | Self::LoginCancel(r) => match r {
+                CancelRefusal::Disabled => "disabled",
+                CancelRefusal::NotApproved => "already_cancelled",
+                CancelRefusal::Ended => "ended",
+                CancelRefusal::UnlinkedDecider => "unlinked",
+                CancelRefusal::NoPermission => "no_permission",
             },
         }
     }
@@ -269,6 +287,8 @@ pub struct Press {
     pub button: Option<(Action, Uuid)>,
     /// A login's button (then `button` is `None`)
     pub login_button: Option<(LoginAction, Uuid)>,
+    /// A Cancel button (then the other two are `None`)
+    pub cancel_button: Option<crate::cancels::Approval>,
     /// The weight the pressed message showed (approve buttons)
     pub shown: RequestWeight,
     /// The digest of what the pressed message showed of the role (approve
@@ -299,6 +319,8 @@ pub fn parse_press(payload: &Value) -> Press {
     };
     let button = pressed.and_then(|(action_id, value)| parse_button(action_id, value));
     let login_button = pressed.and_then(|(action_id, value)| parse_login_button(action_id, value));
+    let cancel_button = pressed
+        .and_then(|(action_id, value)| crate::cancels::parse_cancel_button(action_id, value));
     let (shown, shown_digest) = button
         .as_ref()
         .map_or_else(|| (RequestWeight::default(), None), |b| b.2.clone());
@@ -316,6 +338,7 @@ pub fn parse_press(payload: &Value) -> Press {
             && crate::at(payload, "/container/is_ephemeral").as_bool() != Some(true),
         button,
         login_button,
+        cancel_button,
         shown,
         shown_digest,
     }
@@ -358,7 +381,7 @@ pub fn check_login_origin(
 }
 
 /// App, workspace and channel
-fn check_place(
+pub(crate) fn check_place(
     press: &Press,
     our_app: Option<&str>,
     settings: &Settings,
@@ -412,7 +435,7 @@ pub fn check_login_message(
     )
 }
 
-fn on_message(
+pub(crate) fn on_message(
     press: &Press,
     team_id: &String,
     channel_id: &String,
@@ -439,7 +462,9 @@ fn on_message(
 pub async fn handle(bot: &Bot, payload: &Value) {
     let press = parse_press(payload);
     let settings = bot.settings().await;
-    let decided = if press.login_button.is_some() {
+    let decided = if press.cancel_button.is_some() {
+        crate::cancels::press(bot, &press, settings.as_ref()).await
+    } else if press.login_button.is_some() {
         crate::logins::decide(bot, &press, settings.as_ref()).await
     } else {
         decide(bot, &press, settings.as_ref()).await

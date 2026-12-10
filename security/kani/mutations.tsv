@@ -95,3 +95,10 @@ recording_gate	warpgate-common/src/recording_gate.rs	    if keys.is_empty() {	  
 recording_gate	warpgate-common/src/recording_gate.rs	    if keys.len() > MAX_RECORDING_KEYS {	    if keys.len() > MAX_RECORDING_KEYS + 1 {
 recording_gate	warpgate-common/src/recording_gate.rs	        if !valid(key) {	        if false {
 recording_gate::one_invalid_key_refuses_wherever_it_is	warpgate-common/src/recording_gate.rs	    for key in keys {	    for key in keys.iter().take(1) {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.chat_enabled {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.approved {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.in_force {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !decider.linked {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !decider.may_manage_requests {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !person.linked {	    if false {
+chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !person.may_approve_sessions {	    if false {

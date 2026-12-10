@@ -1,10 +1,11 @@
 //! Whether a ticket request, or a login waiting for its browser approval,
 //! may be decided (approved or denied) from chat (the Slack and Discord
-//! buttons; logins in Slack only) rather than in Warpgate. Kept free of I/O
-//! and of dependencies outside `std`, with booleans and small integers only,
-//! so that the Kani harnesses in `security/kani/chat_approval.rs` and
-//! `security/kani/chat_login_approval.rs` can load it as-is and check every
-//! input.
+//! buttons; logins in Slack only) rather than in Warpgate, and whether an
+//! approval may be cancelled from chat (Slack only). Kept free of I/O and of
+//! dependencies outside `std`, with booleans and small integers only, so
+//! that the Kani harnesses in `security/kani/chat_approval.rs`,
+//! `security/kani/chat_login_approval.rs` and `security/kani/chat_cancel.rs`
+//! can load it as-is and check every input.
 //!
 //! Every pending request for a limited time can be decided from chat once
 //! the integration is set up, by a linked person who holds the permission to
@@ -15,6 +16,12 @@
 //! switched on, while its browser approval is pending and is the only thing
 //! its credential policy still asks for, by a linked person who holds the
 //! permission to approve sessions.
+//!
+//! An approval (of a role request or a login) can be cancelled from chat
+//! while it is still approved and what it granted is still in force, by the
+//! same people who could have approved it there: a linked person with the
+//! permission to decide requests (a role request) or to approve sessions (a
+//! login).
 
 /// The request side: what is being asked for and whether chat decisions are
 /// set up. Buttons are offered only when this passes.
@@ -162,6 +169,81 @@ pub const fn check_login_decision(
     }
     if !approver.may_approve_sessions {
         return Err(LoginRefusal::NoPermission);
+    }
+    Ok(())
+}
+
+/// An approval posted to chat, as it stands now. The Cancel button is
+/// offered only while this passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatCancel {
+    /// Chat decisions are set up with valid settings (for a login: login
+    /// approvals are switched on).
+    pub chat_enabled: bool,
+    /// Still approved: not cancelled (and, for a request, not something
+    /// else).
+    pub approved: bool,
+    /// What the approval granted is still in force: the granted time has
+    /// not run out; for a login, its connection is open or its approval may
+    /// still be reused.
+    pub in_force: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelRefusal {
+    Disabled,
+    /// Already cancelled, or never approved.
+    NotApproved,
+    /// Nothing left to cancel.
+    Ended,
+    UnlinkedDecider,
+    NoPermission,
+}
+
+/// Whether the approval may be cancelled from chat by someone. The first
+/// reason it may not is returned.
+pub const fn check_cancel_request(c: ChatCancel) -> Result<(), CancelRefusal> {
+    if !c.chat_enabled {
+        return Err(CancelRefusal::Disabled);
+    }
+    if !c.approved {
+        return Err(CancelRefusal::NotApproved);
+    }
+    if !c.in_force {
+        return Err(CancelRefusal::Ended);
+    }
+    Ok(())
+}
+
+/// Whether this person may cancel the approval of a role request from
+/// chat: the same people who may approve one.
+pub const fn check_chat_cancel(c: ChatCancel, decider: ChatDecider) -> Result<(), CancelRefusal> {
+    if let Err(refusal) = check_cancel_request(c) {
+        return Err(refusal);
+    }
+    if !decider.linked {
+        return Err(CancelRefusal::UnlinkedDecider);
+    }
+    if !decider.may_manage_requests {
+        return Err(CancelRefusal::NoPermission);
+    }
+    Ok(())
+}
+
+/// Whether this person may cancel the approval of a login from chat: the
+/// same people who may approve one.
+pub const fn check_login_cancel(
+    c: ChatCancel,
+    person: ChatLoginDecider,
+) -> Result<(), CancelRefusal> {
+    if let Err(refusal) = check_cancel_request(c) {
+        return Err(refusal);
+    }
+    if !person.linked {
+        return Err(CancelRefusal::UnlinkedDecider);
+    }
+    if !person.may_approve_sessions {
+        return Err(CancelRefusal::NoPermission);
     }
     Ok(())
 }
@@ -341,6 +423,86 @@ mod tests {
             ),
         ] {
             assert_eq!(check_login_decision(OK_LOGIN, approver), Err(refusal));
+        }
+    }
+
+    const OK_CANCEL: ChatCancel = ChatCancel {
+        chat_enabled: true,
+        approved: true,
+        in_force: true,
+    };
+
+    #[test]
+    fn an_approval_in_force_may_be_cancelled_by_who_may_approve() {
+        assert_eq!(check_cancel_request(OK_CANCEL), Ok(()));
+        assert_eq!(check_chat_cancel(OK_CANCEL, OK_DECIDER), Ok(()));
+        assert_eq!(check_login_cancel(OK_CANCEL, OK_APPROVER), Ok(()));
+    }
+
+    #[test]
+    fn every_other_cancel_is_refused() {
+        for (cancel, refusal) in [
+            (
+                ChatCancel {
+                    chat_enabled: false,
+                    ..OK_CANCEL
+                },
+                CancelRefusal::Disabled,
+            ),
+            (
+                ChatCancel {
+                    approved: false,
+                    ..OK_CANCEL
+                },
+                CancelRefusal::NotApproved,
+            ),
+            (
+                ChatCancel {
+                    in_force: false,
+                    ..OK_CANCEL
+                },
+                CancelRefusal::Ended,
+            ),
+        ] {
+            assert_eq!(check_cancel_request(cancel), Err(refusal), "{cancel:?}");
+            assert_eq!(check_chat_cancel(cancel, OK_DECIDER), Err(refusal));
+            assert_eq!(check_login_cancel(cancel, OK_APPROVER), Err(refusal));
+        }
+        for (decider, refusal) in [
+            (
+                ChatDecider {
+                    linked: false,
+                    ..OK_DECIDER
+                },
+                CancelRefusal::UnlinkedDecider,
+            ),
+            (
+                ChatDecider {
+                    may_manage_requests: false,
+                    ..OK_DECIDER
+                },
+                CancelRefusal::NoPermission,
+            ),
+        ] {
+            assert_eq!(check_chat_cancel(OK_CANCEL, decider), Err(refusal));
+        }
+        for (approver, refusal) in [
+            (
+                ChatLoginDecider {
+                    linked: false,
+                    ..OK_APPROVER
+                },
+                CancelRefusal::UnlinkedDecider,
+            ),
+            (
+                ChatLoginDecider {
+                    may_approve_sessions: false,
+                    ..OK_APPROVER
+                },
+                CancelRefusal::NoPermission,
+            ),
+        ] {
+            assert_eq!(check_login_cancel(OK_CANCEL, approver), Err(refusal));
         }
     }
 }

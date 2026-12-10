@@ -101,6 +101,7 @@ pub async fn run_once(bot: &Bot) -> Result<(), NotifyError> {
     deliver_due(bot, &s).await?;
     show_decisions(bot, &s).await?;
     crate::logins::run_once(bot, &s).await?;
+    crate::cancels::watch(bot).await?;
     crate::notices::scan(bot, &s).await?;
     crate::notices::deliver_due(bot, &s).await?;
     Ok(())
@@ -389,6 +390,7 @@ pub async fn compose(
         TicketRequestStatus::Pending => (Msg::PendingTitle, Msg::PendingNotice),
         TicketRequestStatus::Approved => (Msg::ApprovedTitle, Msg::ApprovedNotice),
         TicketRequestStatus::Denied => (Msg::DeniedTitle, Msg::DeniedNotice),
+        TicketRequestStatus::Cancelled => (Msg::CancelledTitle, Msg::CancelledNotice),
     };
     let mut lines = vec![
         fill(Msg::RequesterLine.text(l), &[("who", &who)]),
@@ -419,6 +421,12 @@ pub async fn compose(
             lines.push(fill(
                 Msg::DenyReasonLine.text(l),
                 &[("reason", &shown_text(reason, 300))],
+            ));
+        }
+        if request.status == TicketRequestStatus::Cancelled {
+            lines.extend(crate::cancels::cancelled_lines(
+                l,
+                &warpgate_core::approval_cancel::role_approval_state(&bot.db, &request).await?,
             ));
         }
     }
@@ -543,6 +551,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
                 }
                 if decided {
                     finish(bot, item.id).await?;
+                    queue_cancel_reply(bot, item.request_id).await;
                 }
             }
             Err(e) => {
@@ -711,6 +720,16 @@ pub async fn sync_replies(bot: &Bot, s: &Settings, request_id: Uuid) -> Result<(
     Ok(())
 }
 
+/// Queues the reply with the Cancel button under a decided request's
+/// message: it is posted only if the request was approved and its approval
+/// can be cancelled
+async fn queue_cancel_reply(bot: &Bot, request_id: Uuid) {
+    let approval = crate::cancels::Approval::Ticket(request_id);
+    if let Err(e) = crate::cancels::queue(&bot.db, approval).await {
+        warn!(error = %e, "Could not queue the Cancel reply under a Slack request message");
+    }
+}
+
 /// Updates posted messages whose request was decided since.
 pub async fn show_decisions(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     let open = SlackPost::Entity::find()
@@ -733,7 +752,10 @@ pub async fn show_decisions(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbEr
         insert(&mut body, "channel", json!(post.channel_id));
         insert(&mut body, "ts", json!(ts));
         match bot.api.update_message(&body).await {
-            Ok(()) => finish(bot, post.id).await?,
+            Ok(()) => {
+                finish(bot, post.id).await?;
+                queue_cancel_reply(bot, post.request_id).await;
+            }
             Err(e) if e.is_permanent() => {
                 warn!(error = %e, "Could not show a decision on its Slack message; giving up");
                 finish(bot, post.id).await?;

@@ -254,6 +254,21 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200, 404},
     ),
     AdminApiTestCase(
+        id="get_login_approvals",
+        permission="approve_sessions",
+        call=lambda api, r: api.get_login_approvals_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="cancel_login_approval",
+        permission="approve_sessions",
+        call=lambda api, r: api.cancel_login_approval_with_http_info(
+            r["session_id"],
+            sdk.CancelLoginApprovalRequest(target="no-such-target", question="0"),
+        ),
+        expected_statuses={200, 404, 409},
+    ),
+    AdminApiTestCase(
         id="get_recording",
         permission="recordings_view",
         call=lambda api, r: api.get_recording_with_http_info(r["recording_id"]),
@@ -1216,6 +1231,20 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
             sdk.DenyTicketRequestBody(reason="test"),
         ),
         expected_statuses={200, 404},
+    ),
+    AdminApiTestCase(
+        id="get_ticket_requests_in_force",
+        permission="ticket_requests_manage",
+        call=lambda api, r: api.get_ticket_requests_in_force_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="cancel_ticket_request",
+        permission="ticket_requests_manage",
+        call=lambda api, r: api.cancel_ticket_request_with_http_info(
+            r["ticket_request_id"]
+        ),
+        expected_statuses={200, 404, 409},
     ),
     AdminApiTestCase(
         id="check_ssh_host_key",

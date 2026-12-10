@@ -361,6 +361,11 @@ const ja: Record<string, string> = {
     'No request history': '申請履歴はありません',
     'Resolved ticket requests will appear here':
         '処理済みのチケット申請がここに表示されます',
+    Cancelled: '取り消し済み',
+    'Approval cancelled by {0}': '{0} が承認を取り消しました',
+    'an administrator': '管理者',
+    '· The role stays in force another way.':
+        '· ロールは別の付与によって引き続き有効です。',
     // admin/config/agents/Agent.svelte
     Agent: 'エージェント',
     'SSH key alone, no second factor, no web sign-in, no admin roles':
@@ -1440,6 +1445,20 @@ const ja: Record<string, string> = {
     'Reason (optional)': '理由（任意）',
     'Why is this being denied?': '却下の理由を入力してください',
     Deny: '却下',
+    'The role stays in force another way.':
+        'ロールは別の付与によって引き続き有効です。',
+    'Cancel approval': '承認を取り消す',
+    'was approved to connect to': 'の接続を承認済み：',
+    '· Reused until': '· 再利用の期限：',
+    'was granted the role': 'にロールを付与済み：',
+    'Cancel this approval?': 'この承認を取り消しますか？',
+    'The role this approval granted ends now, and the sessions that need it close.':
+        'この承認で付与したロールはすぐに終了し、それが必要なセッションは閉じます。',
+    'This connection closes now, and the approval is not reused.':
+        'この接続はすぐに閉じ、承認は再利用されなくなります。',
+    Keep: '取り消さない',
+    'This approval has already ended or was cancelled.':
+        'この承認はすでに終了しているか、取り消されています。',
     // admin/status/Session.svelte
     '{0} session': '{0} セッション',
     '{0} long': '所要時間：{0}',

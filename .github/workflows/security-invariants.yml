@@ -114,9 +114,9 @@ jobs:
   verify-chat-login-approval:
     name: Kani proofs of login approvals from Slack
     runs-on: ubuntu-24.04
-    # Above the 50 min worst case of the per-run limits in security/kani/check.sh
+    # Above the 100 min worst case of the per-run limits in security/kani/check.sh
     # with KANI_SUITE=login.
-    timeout-minutes: 60
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@v7.0.1
         with:

@@ -1,5 +1,6 @@
 import {
     api,
+    type LoginApprovalItem,
     type SessionApprovalItem,
     type TicketRequest,
     TicketRequestStatus,
@@ -31,6 +32,26 @@ export async function loadPendingRequests(
             : Promise.resolve([]),
     ])
     return { sessions, tickets }
+}
+
+/** Approvals still in force, which can be cancelled */
+export interface ApprovedRequests {
+    logins: LoginApprovalItem[]
+    tickets: TicketRequest[]
+}
+
+export async function loadApprovedRequests(
+    permissions: ApprovalRequestPermissions,
+): Promise<ApprovedRequests> {
+    const [logins, tickets] = await Promise.all([
+        permissions.canSeeSessions
+            ? api.getLoginApprovals()
+            : Promise.resolve([]),
+        permissions.canManageTickets
+            ? api.getTicketRequestsInForce()
+            : Promise.resolve([]),
+    ])
+    return { logins, tickets }
 }
 
 /**

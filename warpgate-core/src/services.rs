@@ -160,13 +160,26 @@ impl Services {
     /// the target. Includes sessions admitted by tickets that require role
     /// access; other ticket sessions are left to the ticket sweep.
     pub async fn close_sessions_without_role_access(&self) -> Result<(), WarpgateError> {
-        let open: Vec<(UserSessionId, TargetId, Option<UserId>)> = TargetSession::Entity::find()
+        self.close_sessions_without_role_access_of(None).await
+    }
+
+    /// [`Self::close_sessions_without_role_access`], for the sessions of one
+    /// user only when `user` is given
+    pub async fn close_sessions_without_role_access_of(
+        &self,
+        user: Option<UserId>,
+    ) -> Result<(), WarpgateError> {
+        let mut open = TargetSession::Entity::find()
             .join(
                 JoinType::InnerJoin,
                 TargetSession::Relation::UserSession.def(),
             )
             .join(JoinType::LeftJoin, TargetSession::Relation::Ticket.def())
-            .filter(TargetSession::Column::Ended.is_null())
+            .filter(TargetSession::Column::Ended.is_null());
+        if let Some(user) = user {
+            open = open.filter(UserSession::Column::UserId.eq(user));
+        }
+        let open: Vec<(UserSessionId, TargetId, Option<UserId>)> = open
             .filter(
                 Condition::any()
                     .add(TargetSession::Column::TicketId.is_null())
