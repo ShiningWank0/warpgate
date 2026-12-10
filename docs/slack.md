@@ -6,7 +6,6 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 - **Warpgate を外部に公開しません。** Slack の Socket Mode を使い、Warpgate から Slack へ外向きの WebSocket を張るだけです。Slack から Warpgate への受信用 URL(Request URL)は作りません。ボタンの押下も、この外向きの接続で受け取ります。[^socket-mode]
 - **外向きの通信先は Slack だけです。** Web API は `https://slack.com/api/` にだけ送ります。WebSocket は、Slack が返した URL が `wss://`、ポート 443、ホスト名が `.slack.com` で終わる場合にだけ接続します。それ以外の URL は拒否してログに残します。
 - **既定では無効です。** 設定ファイルで `slack.enabled: true` にしたときだけ動きます。Slack が落ちていても、トークンが無くても、Warpgate 本体と管理画面での承認には影響しません(問題はログに出て、連携だけが止まります)。
-- 既存の Incoming Webhook による通知(`WARPGATE_TICKET_APPROVAL_SLACK_WEBHOOK`)はそのまま残ります。この連携とは別物です。
 
 ## 何が投稿されるか
 

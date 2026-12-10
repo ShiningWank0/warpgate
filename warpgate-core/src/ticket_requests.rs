@@ -360,7 +360,6 @@ async fn file_request(
     }
     .insert(&txn)
     .await?;
-    crate::ticket_notifications::enqueue(&txn, request_id).await?;
     txn.commit().await?;
 
     AuditEvent::TicketRequestFiled {
