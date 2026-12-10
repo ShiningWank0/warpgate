@@ -1,3 +1,4 @@
+mod access_notice;
 mod channel_policy;
 mod channel_registry;
 mod channel_writer;

@@ -1230,3 +1230,21 @@ async fn a_login_cancel_is_audited() {
     assert_eq!(get("connection_closed"), Some("true"));
     assert_eq!(get("reuse_ended"), Some("false"));
 }
+
+/// A cancel that takes the role back is not taken for an expiry when the
+/// session it closes is told why
+#[tokio::test]
+async fn a_cancel_that_ends_the_role_is_not_an_expiry() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, ops_target) = role(&db, "ops").await;
+    let since = OffsetDateTime::now_utc() - Duration::seconds(1);
+    let request = approved(&db, alice, ops, 3600).await;
+    cancelled(cancel(&db, request).await);
+    assert!(!reaches(&db, alice, ops_target).await);
+    assert!(
+        !crate::access_end::access_expired(&db, alice, ops_target, None, since)
+            .await
+            .unwrap()
+    );
+}
