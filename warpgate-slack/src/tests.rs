@@ -4090,3 +4090,276 @@ async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
         "the request has expired: it was not decided in time"
     );
 }
+
+/// A request deleted (with its account) after its message was posted: a
+/// press on the message is refused as a request that no longer exists, a
+/// post not yet made is dropped without posting, the scan that shows
+/// decisions passes over the message without calling Slack, and an open
+/// Cancel reply under an approval of the request is rewritten once, without
+/// the button, and not queued again
+#[tokio::test]
+async fn a_deleted_request_is_refused_and_passed_over() {
+    use warpgate_db_entities::SlackOutbox;
+
+    use crate::cancels;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    *bot.app_id.write().await = Some(APP.into());
+    let s = bot.settings().await.unwrap();
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role).await;
+    let unposted = request(&db, agent, role).await;
+    let approved = request(&db, agent, role).await;
+
+    let post = |request_id: Uuid, ts: Option<&str>, finished: bool| {
+        let now = OffsetDateTime::now_utc();
+        SlackPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            request_id: Set(request_id),
+            team_id: Set(TEAM.into()),
+            channel_id: Set(CHANNEL.into()),
+            message_ts: Set(ts.map(String::from)),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            attempts: Set(0),
+            finished_at: Set(finished.then_some(now)),
+            gave_up_at: Set(None),
+        }
+    };
+    post(posted, Some("1700000000.000101"), false)
+        .insert(&db)
+        .await
+        .unwrap();
+    post(unposted, None, false).insert(&db).await.unwrap();
+    post(approved, Some("1700000000.000102"), true)
+        .insert(&db)
+        .await
+        .unwrap();
+    SlackApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        thread_ts: Set("1700000000.000102".into()),
+        message_ts: Set("1700000000.000103".into()),
+        shown: Set("open".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    // A press on the posted message
+    let pressed = press(&PressArgs {
+        envelope: "e1",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: "1700000000.000101",
+        action: DENY_ACTION,
+        request_id: posted,
+    });
+    crate::press::handle(&bot, &pressed["payload"]).await;
+    let answered = answers(&fake, APPROVER).await;
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].contains("the request no longer exists"));
+
+    // The posting and decision scans, twice: nothing is posted or updated
+    for _ in 0..2 {
+        notify::deliver_due(&bot, &s).await.unwrap();
+        notify::show_decisions(&bot, &s).await.unwrap();
+    }
+    assert!(fake.calls("chat.postMessage").await.is_empty());
+    assert!(fake.calls("chat.update").await.is_empty());
+    let unposted_row = SlackPost::Entity::find()
+        .filter(SlackPost::Column::RequestId.eq(unposted))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unposted_row.message_ts.is_none());
+    assert!(unposted_row.finished_at.is_some());
+
+    // The open Cancel reply: rewritten once, then left alone
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    let reply = cancel_reply(&db, "ticket", approved).await.unwrap();
+    assert_ne!(reply.shown, "open");
+    // The only update so far: the scans above updated nothing
+    let rewritten = fake.calls("chat.update").await;
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].body["ts"], "1700000000.000103");
+    assert!(!rewritten[0].body.to_string().contains("\"wg_"));
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    assert_eq!(fake.calls("chat.update").await.len(), 1);
+    let waiting = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::DeliveredAt.is_null())
+        .all(&db)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
+}
+
+/// `MASKED_VALUE` with a zero-width space in the middle: Slack shows it as
+/// the value itself
+fn split_value() -> String {
+    let (a, b) = MASKED_VALUE.split_at(8);
+    format!("{a}\u{200b}{b}")
+}
+
+/// Invisible characters are removed before masking and the length cut
+/// comes after it: a value split by a zero-width space is masked, a plain
+/// value still is, a value the cut would split shows no part of itself,
+/// and text without secrets is shown as before.
+#[tokio::test]
+async fn shown_text_removes_invisible_characters_then_masks_then_cuts() {
+    use crate::text::{inline, shown_text};
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+
+    assert_eq!(
+        shown_text(&format!("token {} here", split_value()), 100),
+        "token [REPLY-TEST] here"
+    );
+    assert_eq!(
+        shown_text(&format!("token {MASKED_VALUE} here"), 100),
+        "token [REPLY-TEST] here"
+    );
+    // The limit falls inside the value, written plainly or split
+    for value in [MASKED_VALUE.to_string(), split_value()] {
+        let text = format!("{}{value}", "x".repeat(10));
+        for max in 11..text.chars().count() {
+            let shown = shown_text(&text, max);
+            assert!(!shown.contains("wg-"), "{max}: {shown}");
+            assert!(!shown.contains(tail), "{max}: {shown}");
+        }
+    }
+    for plain in [
+        "disk usage on db1",
+        "ログを確認",
+        "a\u{200b}b\u{202e}c",
+        "check <!here> @everyone https://example.invalid",
+    ] {
+        assert_eq!(shown_text(plain, 100), inline(plain, 100), "{plain}");
+    }
+    assert_eq!(shown_text("abcdef", 3), "abc…");
+}
+
+/// A request's reason, an alert's text and an agent report's title each
+/// hide a registered value written with a zero-width space in it.
+#[tokio::test]
+async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_character() {
+    let tls = tls();
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let split = split_value();
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse("https://slack.com:9/api/").unwrap(),
+            direct: vec![],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    config.channels.periodic_checks = Some(PERIODIC.into());
+    let bot = bot_with(&db, &net, config);
+    let s = bot.settings().await.unwrap();
+    let hidden = |text: &str| {
+        let a = &MASKED_VALUE[..8];
+        let b = &MASKED_VALUE[8..];
+        !text.contains(&format!("{a}{b}")) && !text.contains(b)
+    };
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role).await;
+    let mut model: TicketRequest::ActiveModel = TicketRequest::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("need {split} now"));
+    model.update(&db).await.unwrap();
+    let body = notify::compose(&bot, &s, id).await.unwrap().unwrap().0;
+    let text = body.to_string();
+    assert!(hidden(&text), "{text}");
+    assert!(text.contains("need [REPLY-TEST] now"), "{text}");
+
+    let alert = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(alert),
+        text: Set(format!("refused {split}")),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let (_, body) = notices::compose(&bot, &s, notices::KIND_ALERT, &alert.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let text = body.to_string();
+    assert!(hidden(&text), "{text}");
+    assert!(text.contains("refused [REPLY-TEST]"), "{text}");
+
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("high".into()),
+        title: Set(format!("found {split} in a file")),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set(BODY.into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let (_, body) = notices::compose(&bot, &s, notices::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let text = body.to_string();
+    assert!(hidden(&text), "{text}");
+    assert!(text.contains("found [REPLY-TEST] in a file"), "{text}");
+}

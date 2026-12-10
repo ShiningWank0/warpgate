@@ -72,9 +72,6 @@ agents:
   # credential may be issued without an expiry. When set, every credential
   # needs an expiry within it.
   # credential_max_lifetime: 30d
-  # Let agent requests skip the human when the same request from a user
-  # would be auto-approved. Off by default.
-  auto_approve: false
   reports:
     # Reports older than this are deleted (default 365 days)
     retention: 365d
@@ -142,7 +139,10 @@ Model the tiers with targets and roles:
    agent through your secret store. An agent holds at most two usable API
    credentials, so it can rotate: issue a second, switch, revoke the old one.
 6. **Revoke** a key or credential, or delete the agent, at any time. Deleting
-   the agent also closes its sessions.
+   the agent also closes its sessions. Its requests (pending or decided) and
+   its tickets are deleted with it in the same transaction, as for a person;
+   session records stay, but one admitted by such a ticket no longer says
+   which ticket admitted it.
 7. **Disable** the agent to stop it without deleting anything: *Disable* on
    its page, or `PUT /@warpgate/admin/api/agents/<agent id>/disabled` with
    `{"disabled": true}` (the *users edit* permission). Its sessions close at

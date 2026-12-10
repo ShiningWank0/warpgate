@@ -53,7 +53,6 @@ use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope, record_decision_on_row};
 use warpgate_core::cluster::ClusterNotification;
 use warpgate_core::logging::AuditEvent;
-use warpgate_core::secret_masking::mask_str;
 use warpgate_db_entities::SessionApprovalRequest::{
     self as Sar, ApprovalActor, ApprovalRequestStatus,
 };
@@ -61,8 +60,7 @@ use warpgate_db_entities::{DiscordLoginPost, DiscordUserLink, User};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
-use crate::notify::shown_text;
-use crate::text::{inline, message};
+use crate::text::{inline, masked, message, shown_text};
 use crate::{Bot, Settings};
 
 const SCAN_LIMIT: u64 = 200;
@@ -356,7 +354,7 @@ pub fn shown_time(time: OffsetDateTime) -> String {
 /// The security key as the SSH terminal shows it: one character at a time,
 /// separated by spaces
 fn shown_key(key: &str) -> String {
-    let spaced = mask_str(key)
+    let spaced = masked(key)
         .chars()
         .take(32)
         .map(String::from)

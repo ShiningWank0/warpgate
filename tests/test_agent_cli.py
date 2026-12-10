@@ -565,7 +565,9 @@ class TestAgentCli:
         ]:
             assert call(method, path).status_code == 403, f"{method} {path}"
 
-        bad = {"X-Warpgate-Token": token[:-2] + "00"}
+        # A wrong token: the last character replaced by a different one
+        wrong = token[:-1] + ("1" if token[-1] == "0" else "0")
+        bad = {"X-Warpgate-Token": wrong}
         resp = requests.get(
             f"{gw.url}/@warpgate/api/agent/whoami", headers=bad, verify=False
         )

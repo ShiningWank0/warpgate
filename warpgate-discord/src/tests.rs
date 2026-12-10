@@ -5164,3 +5164,250 @@ async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
         );
     }
 }
+
+/// A request deleted (with its account) after its messages were posted:
+/// the notifications still queued for it (its message, a decision, an
+/// expiry, the reply under its message) are dropped without calling
+/// Discord, and an open Cancel reply under its decision is rewritten once,
+/// without the button, and not queued again. (A press on its message is
+/// refused as a request that no longer exists:
+/// `a_press_with_no_valid_presser_or_request_is_refused_and_recorded`.)
+#[tokio::test]
+async fn a_deleted_request_is_passed_over() {
+    use warpgate_db_entities::DiscordApprovalReply;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role, 600, false).await;
+    let unposted = request(&db, agent, role, 600, false).await;
+    let approved = request(&db, agent, role, 600, false).await;
+
+    let now = OffsetDateTime::now_utc();
+    for (kind, ref_id, message_id) in [
+        (notify::KIND_REQUEST, posted, "8801"),
+        (notify::KIND_DECISION, approved, "8802"),
+    ] {
+        DiscordPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            channel_id: Set(CHANNEL.into()),
+            message_id: Set(message_id.into()),
+            thread_id: Set(None),
+            created: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    DiscordApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        reply_to_id: Set("8802".into()),
+        message_id: Set("8803".into()),
+        shown: Set("open".into()),
+        created: Set(now),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for (kind, ref_id) in [
+        (notify::KIND_REQUEST, unposted),
+        (notify::KIND_DECISION, posted),
+        (notify::KIND_EXPIRED, posted),
+        (notify::KIND_REPLY, posted),
+    ] {
+        DiscordOutbox::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            delivered_at: Set(None),
+            gave_up_at: Set(None),
+            attempts: Set(0),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    let waiting = || async {
+        DiscordOutbox::Entity::find()
+            .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+            .all(&db)
+            .await
+            .unwrap()
+            .len()
+    };
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert!(calls.lock().await.is_empty());
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let reply = DiscordApprovalReply::Entity::find()
+        .filter(DiscordApprovalReply::Column::RefId.eq(approved))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(reply.shown, "open");
+    let rewritten: Vec<(String, String, Value)> = calls.lock().await.clone();
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].0, "PATCH");
+    assert_eq!(rewritten[0].1, "channels/100/messages/8803");
+    assert!(!rewritten[0].2.to_string().contains("custom_id"));
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert_eq!(calls.lock().await.len(), 1);
+}
+
+/// `MASKED_VALUE` with a zero-width space in the middle: Discord shows it
+/// as the value itself
+fn split_value() -> String {
+    let (a, b) = MASKED_VALUE.split_at(8);
+    format!("{a}\u{200b}{b}")
+}
+
+/// Invisible characters are removed before masking and the length cut
+/// comes after it: a value split by a zero-width space is masked, a plain
+/// value still is, a value the cut would split shows no part of itself,
+/// and text without secrets is shown as before.
+#[tokio::test]
+async fn shown_text_removes_invisible_characters_then_masks_then_cuts() {
+    use crate::text::{inline, shown_text};
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+
+    assert_eq!(
+        shown_text(&format!("token {} here", split_value()), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    assert_eq!(
+        shown_text(&format!("token {MASKED_VALUE} here"), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    // The limit falls inside the value, written plainly or split
+    for value in [MASKED_VALUE.to_string(), split_value()] {
+        let text = format!("{}{value}", "x".repeat(10));
+        for max in 11..text.chars().count() {
+            let shown = shown_text(&text, max);
+            assert!(!shown.contains("wg\\-"), "{max}: {shown}");
+            assert!(!shown.contains(tail), "{max}: {shown}");
+        }
+    }
+    for plain in [
+        "disk usage on db1",
+        "ログを確認",
+        "a\u{200b}b\u{202e}c",
+        "check @everyone **now** https://example.invalid",
+    ] {
+        assert_eq!(shown_text(plain, 100), inline(plain, 100), "{plain}");
+    }
+    assert_eq!(shown_text("abcdef", 3), "abc…");
+}
+
+/// A request's reason, an alert's text and an agent report's title each
+/// hide a registered value written with a zero-width space in it.
+#[tokio::test]
+async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_character() {
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let split = split_value();
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, Url::parse("http://127.0.0.1:9/").unwrap(), discord);
+    let s = bot.settings().await.unwrap();
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role, 600, false).await;
+    let mut model: TicketRequest::ActiveModel = TicketRequest::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("need {split} now"));
+    model.update(&db).await.unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("need \\[REPLY\\-TEST\\] now"), "{content}");
+
+    let alert = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(alert),
+        text: Set(format!("refused {split}")),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_ALERT, &alert.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("refused \\[REPLY\\-TEST\\]"), "{content}");
+
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set(format!("found {split} in a file")),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(
+        content.contains("found \\[REPLY\\-TEST\\] in a file"),
+        "{content}"
+    );
+}

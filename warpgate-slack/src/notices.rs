@@ -20,8 +20,7 @@ use warpgate_common::chat_text::fill;
 use warpgate_db_entities::{AgentReport, LogEntry, SlackCursor, SlackOutbox};
 
 use crate::lang::Msg;
-use crate::notify::shown_text;
-use crate::text::{admin_link, fields, inline, plain};
+use crate::text::{admin_link, fields, inline, plain, shown_text};
 use crate::{Bot, Settings};
 
 pub const KIND_ALERT: &str = "alert";

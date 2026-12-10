@@ -1089,7 +1089,7 @@ pub struct WarpgateConfigStore {
 /// Limits for agent accounts (non-human identities). Kept in the
 /// configuration file rather than the admin UI so that a compromised
 /// administrator session cannot widen them.
-#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema, Default)]
 pub struct AgentsConfig {
     /// Longest lifetime an administrator may give an agent credential. Unset
     /// (the default): no cap, and a credential may be issued without an
@@ -1099,25 +1099,8 @@ pub struct AgentsConfig {
     #[schemars(with = "Option<String>")]
     pub credential_max_lifetime: Option<Duration>,
 
-    /// Let agent ticket requests be approved without a human when the same
-    /// request from a human would be (the agent holds a role for the target,
-    /// `ticket_auto_approve_existing_access` is on and the target does not
-    /// require approval). Off by default: every agent request waits for a human.
-    #[serde(default)]
-    pub auto_approve: bool,
-
     #[serde(default)]
     pub reports: AgentReportsConfig,
-}
-
-impl Default for AgentsConfig {
-    fn default() -> Self {
-        Self {
-            credential_max_lifetime: None,
-            auto_approve: false,
-            reports: <_>::default(),
-        }
-    }
 }
 
 /// The Discord integration: a bot inside Warpgate that connects out to
