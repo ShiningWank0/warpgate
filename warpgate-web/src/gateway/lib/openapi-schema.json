@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.1-fork.4-22-g5a10efb8-modified"
+    "version": "v0.31.1-fork.4-25-g42680097-modified"
   },
   "servers": [
     {
@@ -3595,6 +3595,9 @@
           },
           "deny_reason": {
             "type": "string"
+          },
+          "denied_via": {
+            "$ref": "#/components/schemas/TicketRequestDeniedVia"
           }
         }
       },

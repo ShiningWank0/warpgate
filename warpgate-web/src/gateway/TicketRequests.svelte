@@ -22,6 +22,7 @@
     import {
         api,
         type MyTicketModel,
+        TicketRequestDeniedVia,
         type TicketRequestModel,
         type TicketRequestRole,
         TicketRequestStatus,
@@ -362,7 +363,11 @@
                                         />
                                     {/key}
                                 {/if}
-                                {#if request.denyReason}
+                                {#if request.deniedVia ===
+                                    TicketRequestDeniedVia.Expiry}
+                                    &mdash;
+                                    <span>Expired: not decided in time</span>
+                                {:else if request.denyReason}
                                     &mdash; {request.denyReason}
                                 {/if}
                             </small>

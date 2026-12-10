@@ -12,6 +12,7 @@ use warpgate_core::ticket_requests::{
     CreateTicketRequestError, CreateTicketRequestParams, RequestSubject, audit_filing_refused,
     create_ticket_request, grant_ends_at, request_subject,
 };
+use warpgate_db_entities::TicketRequest::TicketRequestDeniedVia;
 use warpgate_db_entities::{Target, Ticket, TicketRequest};
 
 use super::common::get_user;
@@ -62,6 +63,39 @@ struct TicketRequestModel {
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
     pub deny_reason: Option<String>,
+    // Where the request was denied (`expiry`: nobody decided it in time);
+    // none for other statuses and for requests denied before this was
+    // recorded. A plain comment: a doc comment would wrap the enum in
+    // `allOf` in the API schema
+    pub denied_via: Option<TicketRequestDeniedVia>,
+}
+
+/// The requester's view of their request
+fn request_view(req: TicketRequest::Model, subject: RequestSubject) -> TicketRequestModel {
+    let (role_name, target_name) = match subject {
+        RequestSubject::Role(role) => (Some(role.name), None),
+        RequestSubject::Target(name) => (None, Some(name)),
+        RequestSubject::Gone => (None, None),
+    };
+    TicketRequestModel {
+        grant_expires_at: grant_ends_at(&req),
+        id: req.id,
+        user_id: req.user_id,
+        role_id: req.role_id,
+        role_name,
+        target_id: req.target_id,
+        target_name,
+        requested_duration_seconds: req.requested_duration_seconds,
+        permanent: req.permanent,
+        description: req.description,
+        status: req.status,
+        resolved_by_user_id: req.resolved_by_user_id,
+        ticket_id: req.ticket_id,
+        created: req.created,
+        resolved_at: req.resolved_at,
+        deny_reason: req.deny_reason,
+        denied_via: req.denied_via,
+    }
 }
 
 #[derive(Object)]
@@ -236,29 +270,7 @@ impl Api {
         let mut views = Vec::with_capacity(requests.len());
         for req in requests {
             let subject = request_subject(db, &req).await?;
-            let (role_name, target_name) = match subject {
-                RequestSubject::Role(role) => (Some(role.name), None),
-                RequestSubject::Target(name) => (None, Some(name)),
-                RequestSubject::Gone => (None, None),
-            };
-            views.push(TicketRequestModel {
-                grant_expires_at: grant_ends_at(&req),
-                id: req.id,
-                user_id: req.user_id,
-                role_id: req.role_id,
-                role_name,
-                target_id: req.target_id,
-                target_name,
-                requested_duration_seconds: req.requested_duration_seconds,
-                permanent: req.permanent,
-                description: req.description,
-                status: req.status,
-                resolved_by_user_id: req.resolved_by_user_id,
-                ticket_id: req.ticket_id,
-                created: req.created,
-                resolved_at: req.resolved_at,
-                deny_reason: req.deny_reason,
-            });
+            views.push(request_view(req, subject));
         }
 
         Ok(GetTicketRequestsResponse::Ok(Json(views)))
@@ -353,5 +365,53 @@ impl Api {
             .delete_ticket_closing_sessions(ticket.id)
             .await?;
         Ok(DeleteMyTicketResponse::Deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+
+    use super::*;
+
+    fn request(
+        status: TicketRequestStatus,
+        denied_via: Option<TicketRequestDeniedVia>,
+    ) -> TicketRequest::Model {
+        TicketRequest::Model {
+            id: Uuid::new_v4(),
+            user_id: UserId(Uuid::new_v4()),
+            target_id: None,
+            role_id: Some(RoleId(Uuid::new_v4())),
+            requested_duration_seconds: Some(600),
+            permanent: false,
+            description: String::new(),
+            status,
+            resolved_by_user_id: None,
+            ticket_id: None,
+            created: OffsetDateTime::now_utc(),
+            resolved_at: None,
+            deny_reason: None,
+            denied_via,
+        }
+    }
+
+    /// The requester sees where their request was denied, `expiry` for one
+    /// nobody decided in time, and nothing for a pending one
+    #[test]
+    fn the_view_says_where_a_request_was_denied() {
+        let pending = request_view(
+            request(TicketRequestStatus::Pending, None),
+            RequestSubject::Gone,
+        );
+        assert_eq!(pending.denied_via, None);
+        let expired = request_view(
+            request(
+                TicketRequestStatus::Denied,
+                Some(TicketRequestDeniedVia::Expiry),
+            ),
+            RequestSubject::Gone,
+        );
+        assert_eq!(expired.denied_via, Some(TicketRequestDeniedVia::Expiry));
     }
 }

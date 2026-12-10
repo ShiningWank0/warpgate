@@ -131,8 +131,9 @@ every 30 seconds. An approval after the limit is refused even before that
 check, and nothing changes: the admin API answers 409, and a chat press
 is told the request has expired (audited with the reason `expired`). The
 Slack and Discord posts name an automatic expiry as the decider, and the
-admin request list says **Expired: not decided in time** in place of the
-reason (the admin API's request view carries `denied_via`). Requests
+admin request list and the requester's own list on the gateway say
+**Expired: not decided in time** in place of the reason (both APIs'
+request views carry `denied_via`). Requests
 already approved, denied or cancelled are not touched, and with the setting
 blank requests stay pending until someone decides them. Login approvals are
 not affected.
