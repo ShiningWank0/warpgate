@@ -64,6 +64,7 @@ macro_rules! with_every_table_in_order {
             DiscordPost,
             DiscordComment,
             DiscordCursor,
+            DiscordLoginPost,
             SlackUserLink,
             SlackPost,
             SlackReply,

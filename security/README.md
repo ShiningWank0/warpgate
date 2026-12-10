@@ -23,7 +23,7 @@
 | Kani | 有効期限のあるエージェント認証情報はその瞬間から使えず、ないものは失効させるまで使える。発行時の有効期限は指定すれば未来に限り、`agents.credential_max_lifetime` を設定したときは必須かつ上限以内に限る |
 | Kani | エージェントの報告は、題名が空でなく 1 行で上限以内、本文が 32 KiB 以内かつ JSON にした長さが 48 KiB 以内で NUL を含まず、保存件数が上限未満の場合に限って受け付け、条件をすべて満たせば必ず受け付ける。JSON にした長さの測り方（`json_string_bytes`）が serde_json と一致することは Rust のテストで確かめる |
 | Kani | Slack・Discord のボタンで決定できるのは、連携が有効で承認用チャンネルがあり、未決定で期間付きの申請を、紐づけ済みで申請を決定する権限を持つ人が押した場合だけ（申請者本人かどうかは問わない）。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
-| Kani | Slack のボタンでログインのブラウザー承認を決定できるのは、ログインの承認がオンで、未決定で、残りがブラウザー承認だけの、エージェントでないログインを、紐づけ済みでセッションを承認する権限を持つ人が押した場合だけ（自分のログインかどうかは問わない）。オフなら何も投稿も決定もしない。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
+| Kani | Slack と Discord のボタンでログインのブラウザー承認を決定できるのは、ログインの承認がオンで、未決定で、残りがブラウザー承認だけの、エージェントでないログインを、紐づけ済みでセッションを承認する権限を持つ人が押した場合だけ（自分のログインかどうかは問わない）。オフなら何も投稿も決定もしない。各条件を 1 行ずつ壊した変異はすべて証明で検出される |
 | SQLite | 承認すると申請者にロールが付き、その期限は承認時刻に期間を足した時刻。期限のない割り当ては縮めない。期限切れの付与は新しい承認で付け直す。承認時に設定を読み直す。ターゲットへの申請は承認しない |
 | SQLite | Slack・Discord の承認ボタンの値には、投稿で見せたロールの中身（名前、説明、ターゲット名とそのうち申請者がすでに使えるもの、コマンドとコマンド行、任意のコマンド、シークレットのマスク、重いロールかどうか（手で付けた指定か、任意のコマンドかマスクなし））のダイジェストが入る。押した時点のロールがそれと 1 か所でも違えば承認せず、何も付与しない（変更の種類ごとに確認）。ダイジェストのない古いボタンも承認しない |
 | Kani | 登録コマンド: ターゲットでの権限は、そのターゲットを含む持っているロールすべての和（「任意のコマンド」はどれか 1 つにあれば付き、伏せ字はどれか 1 つが外していなければ残る）。ロールが 1 つもなければ何も許さない |
@@ -92,7 +92,7 @@ flowchart LR
 | エージェントのログイン（SSH の登録済み公開鍵だけ。2 つ目の要素なし。無効にした入口は効く） | `warpgate-common/src/auth/policy.rs` の `AgentKeyPolicy`、`warpgate-core/src/config_providers/db.rs` の `user_for_login`、`get_credential_policy` | Rust（SQLite）、e2e |
 | `warpgate-agent` の ssh 設定（ホスト鍵の固定、鍵エージェントと転送なし、接続の共有） | `warpgate-agent/src/ssh.rs` の `render_config`、`prepare_control_dir` | Rust（手元の OpenSSH の `ssh -G` で読ませる）、e2e |
 | Slack・Discord のボタンで申請を決定できるか | `warpgate-common/src/chat_approval_policy.rs` の `check_chat_decision`。投稿時と押下時の両方で使い、決定は管理画面と同じ関数で行う | Kani、Rust、模擬 Slack・模擬 Discord |
-| Slack のボタンでログインのブラウザー承認を決定できるか | `chat_approval_policy.rs` の `check_login_request`（投稿）と `check_login_decision`（押下）。決定はブラウザーと同じ記録の関数で、表示中の依頼の行が保留中のときだけ更新する（1 回だけ、承認はその接続 1 回だけ） | Kani、Rust、模擬 Slack。DB の条件は証明の範囲外 |
+| Slack と Discord のボタンでログインのブラウザー承認を決定できるか | `chat_approval_policy.rs` の `check_login_request`（投稿）と `check_login_decision`（押下）。決定はブラウザーと同じ記録の関数で、表示中の依頼の行が保留中のときだけ更新する（1 回だけ、承認はその接続 1 回だけ） | Kani、Rust、模擬 Slack、模擬 Discord。DB の条件は証明の範囲外 |
 | エージェントの報告の受け付け（題名・本文の上限、件数上限） | `agent_policy.rs` の `check_report`。件数は書き込みと同じトランザクションで、エージェントの行をロックしてから数える（PostgreSQL・MySQL は `FOR UPDATE`、SQLite は書き込みトランザクションが他の書き込みを待たせる） | Kani、Rust、SQLite（同時投稿のテスト）、e2e。PostgreSQL・MySQL での同時実行はテストしていない |
 | 申請の期間の検証（60秒以上、上限以下、必ず期限がある） | `ticket_request_policy.rs` の `requested_duration`、`max_duration` | Kani、Rust、SQLite、e2e |
 | 承認時の期間の再上限 | `ticket_request_policy.rs` の `grant_duration` | Kani、SQLite |

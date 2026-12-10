@@ -37,7 +37,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// What the rest of the bot needs from the Gateway.
 #[derive(Debug)]
 pub enum Event {
-    Ready { bot_user_id: String },
+    /// READY: the bot's user id, and its application's id when Discord
+    /// names it
+    Ready {
+        bot_user_id: String,
+        application_id: Option<String>,
+    },
     Interaction(Value),
     MessageCreate(Value),
 }
@@ -307,7 +312,13 @@ impl Gateway {
                                     session.id = crate::at(&data, "/session_id").as_str().map(String::from);
                                     session.resume_url = crate::at(&data, "/resume_gateway_url").as_str().map(String::from);
                                     info!("Connected to the Discord Gateway");
-                                    crate::at(&data, "/user/id").as_str().map(|id| Event::Ready { bot_user_id: id.to_string() })
+                                    crate::at(&data, "/user/id").as_str().map(|id| Event::Ready {
+                                        bot_user_id: id.to_string(),
+                                        application_id: crate::at(&data, "/application/id")
+                                            .as_str()
+                                            .filter(|a| crate::http::is_snowflake(a))
+                                            .map(String::from),
+                                    })
                                 }
                                 Some("INTERACTION_CREATE") => Some(Event::Interaction(data)),
                                 Some("MESSAGE_CREATE") => Some(Event::MessageCreate(data)),

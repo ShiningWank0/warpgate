@@ -1122,7 +1122,9 @@ impl Default for AgentsConfig {
 
 /// The Discord integration: a bot inside Warpgate that connects out to
 /// Discord's Gateway to post notifications and receive button presses.
-/// Warpgate opens no inbound endpoint for Discord. Off by default.
+/// With `posts.login_approvals` it also posts logins waiting for their
+/// browser approval, which linked administrators approve or reject with
+/// buttons. Warpgate opens no inbound endpoint for Discord. Off by default.
 ///
 /// The bot token never goes in this file: it comes from the
 /// `WARPGATE_DISCORD_BOT_TOKEN` environment variable, or from a
@@ -1216,6 +1218,10 @@ pub struct DiscordChannels {
     /// Agent reports of kind `work_log`.
     #[serde(default)]
     pub work_logs: Option<String>,
+    /// Logins waiting for their browser approval (see
+    /// `ChatPosts::login_approvals`). May be the approvals channel.
+    #[serde(default)]
+    pub login_approvals: Option<String>,
 }
 
 /// Which kinds of post a chat integration sends besides ticket requests
@@ -1240,6 +1246,13 @@ pub struct ChatPosts {
     /// Agent reports of kind `work_log` (title and link, never the body).
     #[serde(default)]
     pub work_logs: Option<bool>,
+    /// Logins waiting for their browser approval (SSH and other protocols),
+    /// posted with the security key and Approve/Reject buttons once nothing
+    /// else is left to give. Unlike the other kinds, it is on only when set
+    /// to `true` (a channel alone does not switch it on), and it then needs
+    /// `channels.login_approvals`.
+    #[serde(default)]
+    pub login_approvals: Option<bool>,
 }
 
 impl ChatPosts {

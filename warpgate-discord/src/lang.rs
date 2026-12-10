@@ -3,7 +3,7 @@
 //! request's deny reason) and button custom IDs are not here: they stay in
 //! English.
 
-use warpgate_common::chat_approval_policy::ChatRefusal;
+use warpgate_common::chat_approval_policy::{ChatRefusal, LoginRefusal};
 use warpgate_common::chat_messages;
 
 chat_messages! {
@@ -63,6 +63,23 @@ chat_messages! {
     DecidedBy => "Decided by {by}", "決定した人：{by}";
     ExpiredTitle => "**Ticket expired**: {who} → {target}", "**チケットの期限切れ**：{who} → {target}";
 
+    // A login waiting for its browser approval
+    LoginPendingTitle => "**Login approval**", "**ログインの承認**";
+    LoginApprovedTitle => "**Login approved**", "**ログインを承認しました**";
+    LoginRejectedTitle => "**Login rejected**", "**ログインを拒否しました**";
+    LoginEndedTitle => "**Login approval closed**", "**ログインの承認依頼は終了しました**";
+    LoginCancelledTitle => "**Login approval cancelled**", "**ログインの承認を取り消しました**";
+    ProtocolLine => "Protocol: {protocol}", "プロトコル：{protocol}";
+    AddressLine => "From: {address}", "接続元：{address}";
+    UnknownAddress => "unknown", "不明";
+    KeyLine => "Security key: {key}", "セキュリティキー：{key}";
+    RequestedAtLine => "Requested: {time}", "依頼の時刻：{time}";
+    LoginEndedLine => "No decision: cancelled or expired", "決定なし（取り消しまたは期限切れ）";
+    UnknownDecider => "unknown", "不明";
+    LoginHint => "Approve only if the user gave you this key. It admits this one connection only.",
+        "利用者から伝えられたキーと一致するときだけ承認してください。承認はこの 1 回の接続だけに効きます。";
+    RejectButton => "Reject", "拒否";
+
     // Alerts and reports
     AlertTitle => "**Security alert**: {event}", "**セキュリティアラート**：{event}";
     UserLine => "User: {user}", "ユーザー：{user}";
@@ -81,6 +98,8 @@ chat_messages! {
     NotDone => "Not done: {reason}.", "実行しませんでした：{reason}。";
     Approved => "Approved request {id}.", "申請 {id} を承認しました。";
     Denied => "Denied request {id}.", "申請 {id} を却下しました。";
+    LoginApproved => "Login approved.", "ログインを承認しました。";
+    LoginRejected => "Login rejected.", "ログインを拒否しました。";
 
     // Why a request cannot be decided in Discord
     RefusedDisabled => "chat approval is off", "チャットでの承認は無効です";
@@ -98,6 +117,26 @@ chat_messages! {
         "Discord アカウントが Warpgate ユーザーに紐付けられていません";
     RefusedNoPermission => "your Warpgate user may not decide requests",
         "Warpgate ユーザーに申請を承認・却下する権限がありません";
+
+    // Why a login button press is refused
+    RefusedWrongApp => "this button belongs to another app", "別のアプリのボタンです";
+    RefusedNotInGuild => "the button was not pressed in a server", "サーバー内で押されたボタンではありません";
+    RefusedLoginWrongChannel => "logins are decided in another channel",
+        "ログインの承認・拒否は別のチャンネルで行います";
+    RefusedLoginWrongMessage => "this is not the message posted for the login",
+        "このログインのために投稿したメッセージではありません";
+    RefusedUnknownPresser => "could not tell who pressed the button", "ボタンを押した人を特定できませんでした";
+    RefusedNoSuchLogin => "the login request no longer exists",
+        "ログインの承認依頼はもう存在しません";
+    RefusedLoginDisabled => "login approval in Discord is off", "Discord でのログインの承認は無効です";
+    RefusedLoginNotPending => "the login was already decided or has ended",
+        "このログインはすでに決定済みか、終了しています";
+    RefusedLoginNotReady => "the login still needs other credentials",
+        "このログインにはまだ他の認証が必要です";
+    RefusedLoginAgent => "agent logins are not approved in Discord",
+        "エージェントのログインは Discord では承認できません";
+    RefusedNoSessionPermission => "your Warpgate user may not approve sessions",
+        "Warpgate ユーザーにセッションを承認する権限がありません";
 }
 
 pub const fn refusal(refusal: ChatRefusal) -> Msg {
@@ -108,6 +147,17 @@ pub const fn refusal(refusal: ChatRefusal) -> Msg {
         ChatRefusal::NotPending => Msg::RefusedNotPending,
         ChatRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
         ChatRefusal::NoPermission => Msg::RefusedNoPermission,
+    }
+}
+
+pub const fn login_refusal(refusal: LoginRefusal) -> Msg {
+    match refusal {
+        LoginRefusal::Disabled => Msg::RefusedLoginDisabled,
+        LoginRefusal::NotPending => Msg::RefusedLoginNotPending,
+        LoginRefusal::NotReady => Msg::RefusedLoginNotReady,
+        LoginRefusal::Agent => Msg::RefusedLoginAgent,
+        LoginRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
+        LoginRefusal::NoPermission => Msg::RefusedNoSessionPermission,
     }
 }
 

@@ -5,6 +5,9 @@
 //! interface uses, which change a request only while it is still pending:
 //! two presses at once decide it once.
 //!
+//! The Approve and Reject buttons of logins are handled in
+//! [`crate::logins`], with checks of their own.
+//!
 //! Interactions: <https://docs.discord.com/developers/interactions/receiving-and-responding>
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -25,7 +28,7 @@ use warpgate_db_entities::{DiscordUserLink, TicketRequest};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
-use crate::{Bot, Settings, notify};
+use crate::{Bot, Settings, logins, notify};
 
 /// MESSAGE_COMPONENT
 const INTERACTION_COMPONENT: u64 = 3;
@@ -118,12 +121,20 @@ pub fn chat_request(settings: Option<&Settings>, request: &TicketRequest::Model)
     }
 }
 
-fn clicker_id(data: &Value) -> Option<String> {
+pub fn clicker_id(data: &Value) -> Option<String> {
     crate::at(data, "/member/user/id")
         .as_str()
         .or_else(|| crate::at(data, "/user/id").as_str())
         .filter(|id| is_snowflake(id))
         .map(String::from)
+}
+
+/// The button a press is for
+#[derive(Clone, Debug)]
+enum Button {
+    Ticket(Action, Uuid, Shown),
+    Login(logins::LoginAction, Uuid),
+    NotOurs,
 }
 
 /// Handles one INTERACTION_CREATE. Never fails loudly: whatever happens, the
@@ -148,7 +159,19 @@ pub async fn handle(bot: &Bot, data: &Value) {
                 .and_then(parse_custom_id)
         })
         .flatten();
-    let Some((action, request_id, shown)) = parsed else {
+    let login = (crate::at(data, "/type").as_u64() == Some(INTERACTION_COMPONENT))
+        .then(|| {
+            crate::at(data, "/data/custom_id")
+                .as_str()
+                .and_then(logins::parse_login_custom_id)
+        })
+        .flatten();
+    let button = match (parsed, login) {
+        (Some((action, request_id, shown)), _) => Button::Ticket(action, request_id, shown),
+        (None, Some((action, post_id))) => Button::Login(action, post_id),
+        (None, None) => Button::NotOurs,
+    };
+    if matches!(button, Button::NotOurs) {
         let _ = bot
             .http
             .interaction_callback(
@@ -158,7 +181,7 @@ pub async fn handle(bot: &Bot, data: &Value) {
             )
             .await;
         return;
-    };
+    }
     // Acknowledge within Discord's 3 seconds, then decide
     if bot
         .http
@@ -169,7 +192,16 @@ pub async fn handle(bot: &Bot, data: &Value) {
         warn!("Could not acknowledge a Discord button press");
         return;
     }
-    let answer = match decide(bot, data, settings.as_ref(), action, request_id, shown).await {
+    let decided = match button {
+        Button::Ticket(action, request_id, shown) => {
+            decide(bot, data, settings.as_ref(), action, request_id, shown).await
+        }
+        Button::Login(action, post_id) => {
+            logins::decide(bot, data, settings.as_ref(), action, post_id).await
+        }
+        Button::NotOurs => return,
+    };
+    let answer = match decided {
         Ok(answer) => answer,
         Err(e) => {
             warn!(error = %e, "Discord button press failed");
