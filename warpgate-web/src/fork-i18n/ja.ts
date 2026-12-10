@@ -1443,6 +1443,9 @@ const ja: Record<string, string> = {
     'Protocol listeners': 'プロトコルのリスナー',
     'Background tasks': 'バックグラウンドタスク',
     'Database cleanup': 'データベースの整理',
+    'Log storage': 'ログの保存',
+    '{0} entries not stored since {1}':
+        '{1} 以降、{0} 件を保存できませんでした',
     'Dead node cleanup': '停止ノードの整理',
     'Cluster heartbeat': 'クラスターのハートビート',
     'Login state cleanup': 'ログイン状態の整理',
