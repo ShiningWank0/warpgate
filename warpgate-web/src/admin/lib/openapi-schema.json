@@ -9018,7 +9018,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "`cleanup`, `discord` or `slack`"
+            "description": "Such as `cleanup`, `slack` or `heartbeat` (see\n`warpgate_core::background_tasks`)"
           },
           "state": {
             "$ref": "#/components/schemas/BackgroundTaskState"

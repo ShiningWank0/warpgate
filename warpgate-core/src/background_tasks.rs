@@ -2,7 +2,8 @@
 //! are not started again until an administrator says so.
 //!
 //! A task runs inside [`watch`]. If it panics (or returns, which none of
-//! them does on purpose), one `BackgroundTaskStopped1` audit event is
+//! them does on purpose, or ends with [`End::Failed`]), one
+//! `BackgroundTaskStopped1` audit event is
 //! written at ERROR level with what went wrong (the panic message), where
 //! (`file:line`) and the call path (a backtrace), and the task is marked
 //! stopped in this node's registry. From then on its supervisor does not
@@ -22,7 +23,6 @@
 //! one line and cut to [`SHOWN_MESSAGE`] characters; the full message and
 //! the backtrace are in the log entry only.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +41,29 @@ pub const SLACK: &str = "slack";
 pub const DISCORD: &str = "discord";
 /// The loop that deletes logs, recordings and agent reports past retention
 pub const CLEANUP: &str = "cleanup";
-/// Every watched task, in the order the admin interface lists them
-pub const TASKS: [&str; 3] = [CLEANUP, DISCORD, SLACK];
+/// The removal of cluster nodes that stopped beating, and of their sessions
+pub const NODE_REAPER: &str = "node_reaper";
+/// This node's cluster heartbeat
+pub const HEARTBEAT: &str = "heartbeat";
+/// The cleanup of finished login states and of approval requests of dead
+/// nodes
+pub const AUTH_CLEANUP: &str = "auth_cleanup";
+/// The hourly cleanup of expired login protection records
+pub const LOGIN_PROTECTION: &str = "login_protection";
+/// Telling the cluster that sessions on this node changed
+pub const SESSION_CHANGES: &str = "session_changes";
+/// Closing sessions of expired tickets and of users without role access
+pub const TICKET_EXPIRY: &str = "ticket_expiry";
+/// Delivering login approvals decided on other nodes
+pub const APPROVALS: &str = "approvals";
+/// Reading the masked secrets again
+pub const MASKING_RELOAD: &str = "masking_reload";
+/// Watching the configuration file
+pub const CONFIG_WATCH: &str = "config_watch";
+/// The scheduled GitOps sync
+pub const GITOPS: &str = "gitops";
+/// Encrypting stored credentials once the cluster allows it
+pub const CREDENTIAL_ENCRYPTION: &str = "credential_encryption";
 
 /// How much of the message the log entry keeps
 const MAX_MESSAGE: usize = 2048;
@@ -152,13 +173,16 @@ fn one_line(text: &str) -> String {
 
 #[derive(Default)]
 struct Entry {
+    /// Shown in the admin interface: [`keep`] runs it on this node
+    listed: bool,
     stopped: Option<Stopped>,
     /// Values replaced by `[token]` in what a stop of this task reports
     scrub: Vec<Secret<String>>,
 }
 
 struct Registry {
-    entries: Mutex<HashMap<&'static str, Entry>>,
+    /// In the order the tasks first appeared
+    entries: Mutex<Vec<(&'static str, Entry)>>,
     /// Notified when a task is marked stopped or started again
     changed: Notify,
 }
@@ -166,27 +190,52 @@ struct Registry {
 fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(|| Registry {
-        entries: Mutex::new(HashMap::new()),
+        entries: Mutex::new(Vec::new()),
         changed: Notify::new(),
     })
 }
 
-fn with_entry<T>(task: &'static str, f: impl FnOnce(&mut Entry) -> T) -> T {
-    let mut entries = registry()
+fn entries() -> std::sync::MutexGuard<'static, Vec<(&'static str, Entry)>> {
+    registry()
         .entries
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    f(entries.entry(task).or_default())
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
-fn known(task: &str) -> Option<&'static str> {
-    TASKS.into_iter().find(|t| *t == task)
+fn with_entry<T>(task: &'static str, f: impl FnOnce(&mut Entry) -> T) -> T {
+    let mut entries = entries();
+    if let Some((_, entry)) = entries.iter_mut().find(|(name, _)| *name == task) {
+        return f(entry);
+    }
+    entries.push((task, Entry::default()));
+    let (_, entry) = entries.last_mut().unwrap_or_else(|| unreachable!());
+    f(entry)
 }
 
 /// Why `task` is stopped on this node, or `None` while it is not.
 pub fn stopped(task: &str) -> Option<Stopped> {
-    let task = known(task)?;
-    with_entry(task, |e| e.stopped.clone())
+    entries()
+        .iter()
+        .find(|(name, _)| *name == task)
+        .and_then(|(_, e)| e.stopped.clone())
+}
+
+/// The tasks this node runs, with why each is stopped: the stopped ones
+/// first, then the others, each in the order they first ran.
+pub fn list() -> Vec<(&'static str, Option<Stopped>)> {
+    let mut list: Vec<_> = entries()
+        .iter()
+        .filter(|(_, e)| e.listed || e.stopped.is_some())
+        .map(|(name, e)| (*name, e.stopped.clone()))
+        .collect();
+    list.sort_by_key(|(_, stopped)| stopped.is_none());
+    list
+}
+
+/// Drops everything recorded for `task`, so a test starts from nothing.
+#[cfg(test)]
+fn forget(task: &str) {
+    entries().retain(|(name, _)| *name != task);
 }
 
 /// Notified when a task is marked stopped or started again. Register it
@@ -212,10 +261,17 @@ pub enum StartError {
 
 /// Clears the stop of `task`, so that its supervisor starts it again.
 pub fn start(task: &str) -> Result<&'static str, StartError> {
-    let task = known(task).ok_or(StartError::Unknown)?;
-    with_entry(task, |e| e.stopped.take()).ok_or(StartError::NotStopped)?;
+    let name = {
+        let mut entries = entries();
+        let (name, entry) = entries
+            .iter_mut()
+            .find(|(name, _)| *name == task)
+            .ok_or(StartError::Unknown)?;
+        entry.stopped.take().ok_or(StartError::NotStopped)?;
+        *name
+    };
     registry().changed.notify_waiters();
-    Ok(task)
+    Ok(name)
 }
 
 /// Clears the stop of `task` without a start request: the integration was
@@ -262,27 +318,80 @@ impl Group {
     }
 }
 
+/// How a loop can end on its own, besides a panic.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// Its work is done: not a stop, and it is no longer listed
+    Done,
+    /// It cannot go on (it could not be set up again, say): a stop with
+    /// this reason as its message
+    Failed(String),
+}
+
+/// What a watched loop returns: `()` (returning at all is unexpected), `!`
+/// (it never returns) or an [`End`].
+pub trait Ending {
+    fn end(self) -> Option<End>;
+}
+
+impl Ending for () {
+    fn end(self) -> Option<End> {
+        None
+    }
+}
+
+/// A loop that never returns
+impl Ending for ! {
+    fn end(self) -> Option<End> {
+        self
+    }
+}
+
+impl Ending for End {
+    fn end(self) -> Option<End> {
+        Some(self)
+    }
+}
+
 /// Runs `fut`, one of `group`'s tasks, named `part` in the log. Returns when
 /// it ends; a stop is reported (see the module) and `group`'s task marked
-/// stopped. Dropping the returned future (aborting its task) reports
-/// nothing.
-pub async fn watch<F>(group: &Group, part: &'static str, fut: F)
+/// stopped. Returns `true` when the loop said its work is done
+/// ([`End::Done`]), which is not a stop. Dropping the returned future
+/// (aborting its task) reports nothing.
+pub async fn watch<F>(group: &Group, part: &'static str, fut: F) -> bool
 where
-    F: Future<Output = ()>,
+    F: Future,
+    F::Output: Ending,
 {
     install_panic_hook();
     let slot: Slot = Arc::new(Mutex::new(None));
     let result = SLOT
         .scope(slot.clone(), AssertUnwindSafe(fut).catch_unwind())
         .await;
-    let captured = if result.is_ok() {
-        if group.settled.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        Captured {
-            message: "ended without an error".to_string(),
-            location: None,
-            backtrace: String::new(),
+    let captured = if let Ok(ended) = result {
+        match ended.end() {
+            Some(End::Done) => {
+                group.settled.store(true, Ordering::SeqCst);
+                return true;
+            }
+            Some(End::Failed(reason)) => {
+                group.settled.store(true, Ordering::SeqCst);
+                Captured {
+                    message: reason,
+                    location: None,
+                    backtrace: String::new(),
+                }
+            }
+            None => {
+                if group.settled.swap(true, Ordering::SeqCst) {
+                    return false;
+                }
+                Captured {
+                    message: "ended without an error".to_string(),
+                    location: None,
+                    backtrace: String::new(),
+                }
+            }
         }
     } else {
         group.settled.store(true, Ordering::SeqCst);
@@ -296,6 +405,7 @@ where
             })
     };
     report(group.task, part, captured);
+    false
 }
 
 /// What the admin interface shows of a message: registered secret values
@@ -337,16 +447,23 @@ fn report(task: &'static str, part: &'static str, captured: Captured) {
 }
 
 /// Runs the task `make` returns under [`watch`] for as long as Warpgate
-/// runs. When it stops, waits for [`start`] before making it again: it is
-/// never started again on its own.
+/// runs, and lists it in the admin interface. When it stops, waits for
+/// [`start`] before making it again: it is never started again on its own.
+/// When it says its work is done ([`End::Done`]), returns and is no longer
+/// listed.
 pub async fn keep<F, Fut>(task: &'static str, part: &'static str, make: F)
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = ()>,
+    Fut: Future,
+    Fut::Output: Ending,
 {
+    with_entry(task, |e| e.listed = true);
     loop {
         let group = Group::new(task);
-        watch(&group, part, make()).await;
+        if watch(&group, part, make()).await {
+            with_entry(task, |e| e.listed = false);
+            return;
+        }
         wait_until_started(task).await;
     }
 }

@@ -15,12 +15,46 @@
     }
 
     // The chat integrations show theirs on their own settings pages
+    const elsewhere = ['slack', 'discord']
+
     let tasks = $state(loadTasks())
 
+    // Stopped ones come first
     async function loadTasks() {
         return (await api.getBackgroundTasks()).filter(
-            t => t.name === 'cleanup',
+            t => !elsewhere.includes(t.name),
         )
+    }
+
+    function label(name: string): string {
+        switch (name) {
+            case 'cleanup':
+                return __t('Database cleanup')
+            case 'node_reaper':
+                return __t('Dead node cleanup')
+            case 'heartbeat':
+                return __t('Cluster heartbeat')
+            case 'auth_cleanup':
+                return __t('Login state cleanup')
+            case 'login_protection':
+                return __t('Login protection cleanup')
+            case 'session_changes':
+                return __t('Session change notices')
+            case 'ticket_expiry':
+                return __t('Closing expired access')
+            case 'approvals':
+                return __t('Approvals from other nodes')
+            case 'masking_reload':
+                return __t('Masked secrets reload')
+            case 'config_watch':
+                return __t('Config file watch')
+            case 'gitops':
+                return __t('GitOps sync')
+            case 'credential_encryption':
+                return __t('Credential encryption')
+            default:
+                return name
+        }
     }
 </script>
 
@@ -87,13 +121,16 @@
             <div class="list-group list-group-flush mb-4">
                 {#each list as task (task.name)}
                     <div class="list-group-item">
-                        <div class="d-flex align-items-center gap-3 mb-2">
+                        <div
+                            class="d-flex align-items-center gap-3"
+                            class:mb-2={task.stopped}
+                        >
                             {#if task.state === BackgroundTaskState.Stopped}
                                 <Badge color="danger">Stopped</Badge>
                             {:else}
                                 <Badge color="success">Running</Badge>
                             {/if}
-                            <strong>Database cleanup</strong>
+                            <strong>{label(task.name)}</strong>
                         </div>
                         {#if task.stopped}
                             <BackgroundTaskStopped
