@@ -3785,3 +3785,134 @@ async fn a_disabled_account_cannot_cancel_a_login_approval() {
         Sar::ApprovalRequestStatus::Cancelled
     );
 }
+
+/// A request deleted (with its account) after its message was posted: a
+/// press on the message is refused as a request that no longer exists, a
+/// post not yet made is dropped without posting, the scan that shows
+/// decisions passes over the message without calling Slack, and an open
+/// Cancel reply under an approval of the request is rewritten once, without
+/// the button, and not queued again
+#[tokio::test]
+async fn a_deleted_request_is_refused_and_passed_over() {
+    use warpgate_db_entities::SlackOutbox;
+
+    use crate::cancels;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    *bot.app_id.write().await = Some(APP.into());
+    let s = bot.settings().await.unwrap();
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role).await;
+    let unposted = request(&db, agent, role).await;
+    let approved = request(&db, agent, role).await;
+
+    let post = |request_id: Uuid, ts: Option<&str>, finished: bool| {
+        let now = OffsetDateTime::now_utc();
+        SlackPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            request_id: Set(request_id),
+            team_id: Set(TEAM.into()),
+            channel_id: Set(CHANNEL.into()),
+            message_ts: Set(ts.map(String::from)),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            attempts: Set(0),
+            finished_at: Set(finished.then_some(now)),
+        }
+    };
+    post(posted, Some("1700000000.000101"), false)
+        .insert(&db)
+        .await
+        .unwrap();
+    post(unposted, None, false).insert(&db).await.unwrap();
+    post(approved, Some("1700000000.000102"), true)
+        .insert(&db)
+        .await
+        .unwrap();
+    SlackApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        thread_ts: Set("1700000000.000102".into()),
+        message_ts: Set("1700000000.000103".into()),
+        shown: Set("open".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    // A press on the posted message
+    let pressed = press(&PressArgs {
+        envelope: "e1",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: "1700000000.000101",
+        action: DENY_ACTION,
+        request_id: posted,
+    });
+    crate::press::handle(&bot, &pressed["payload"]).await;
+    let answered = answers(&fake, APPROVER).await;
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].contains("the request no longer exists"));
+
+    // The posting and decision scans, twice: nothing is posted or updated
+    for _ in 0..2 {
+        notify::deliver_due(&bot, &s).await.unwrap();
+        notify::show_decisions(&bot, &s).await.unwrap();
+    }
+    assert!(fake.calls("chat.postMessage").await.is_empty());
+    assert!(fake.calls("chat.update").await.is_empty());
+    let unposted_row = SlackPost::Entity::find()
+        .filter(SlackPost::Column::RequestId.eq(unposted))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unposted_row.message_ts.is_none());
+    assert!(unposted_row.finished_at.is_some());
+
+    // The open Cancel reply: rewritten once, then left alone
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    let reply = cancel_reply(&db, "ticket", approved).await.unwrap();
+    assert_ne!(reply.shown, "open");
+    // The only update so far: the scans above updated nothing
+    let rewritten = fake.calls("chat.update").await;
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].body["ts"], "1700000000.000103");
+    assert!(!rewritten[0].body.to_string().contains("\"wg_"));
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    assert_eq!(fake.calls("chat.update").await.len(), 1);
+    let waiting = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::DeliveredAt.is_null())
+        .all(&db)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
+}
