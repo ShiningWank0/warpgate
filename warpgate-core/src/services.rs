@@ -34,7 +34,7 @@ use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
     AuthStateStore, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
-    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
+    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State, background_tasks,
 };
 
 #[derive(Clone)]
@@ -82,19 +82,25 @@ impl Services {
         self.cluster.start().await?;
         let services = self.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(REAP_INTERVAL);
-            loop {
-                interval.tick().await;
-                match crate::cluster::reap(&services.db).await {
-                    Ok(ids) if !ids.is_empty() => {
-                        services
-                            .close_everywhere(&SessionsFilter::Sessions { ids })
-                            .await;
+            background_tasks::keep(background_tasks::NODE_REAPER, "node reaper", || {
+                let services = services.clone();
+                async move {
+                    let mut interval = tokio::time::interval(REAP_INTERVAL);
+                    loop {
+                        interval.tick().await;
+                        match crate::cluster::reap(&services.db).await {
+                            Ok(ids) if !ids.is_empty() => {
+                                services
+                                    .close_everywhere(&SessionsFilter::Sessions { ids })
+                                    .await;
+                            }
+                            Ok(_) => {}
+                            Err(error) => warn!(%error, "Node reaper failed"),
+                        }
                     }
-                    Ok(_) => {}
-                    Err(error) => warn!(%error, "Node reaper failed"),
                 }
-            }
+            })
+            .await;
         });
         Ok(())
     }
@@ -238,16 +244,29 @@ impl Services {
             let auth_state_store = auth_state_store.clone();
             let db = db.clone();
             async move {
-                loop {
-                    auth_state_store.lock().await.vacuum();
-                    // Approval requests are normally deleted by their resolver
-                    // or their waiter; rows whose owning node died are aged out
-                    // here.
-                    if let Err(error) = crate::approvals::reap_stale(&db).await {
-                        warn!("Failed to reap stale session approval requests: {error}");
-                    }
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                }
+                background_tasks::keep(
+                    background_tasks::AUTH_CLEANUP,
+                    "login state cleanup",
+                    || {
+                        let auth_state_store = auth_state_store.clone();
+                        let db = db.clone();
+                        async move {
+                            loop {
+                                auth_state_store.lock().await.vacuum();
+                                // Approval requests are normally deleted by their
+                                // resolver or their waiter; rows whose owning node
+                                // died are aged out here.
+                                if let Err(error) = crate::approvals::reap_stale(&db).await {
+                                    warn!(
+                                        "Failed to reap stale session approval requests: {error}"
+                                    );
+                                }
+                                tokio::time::sleep(Duration::from_secs(60)).await;
+                            }
+                        }
+                    },
+                )
+                .await;
             }
         });
 
@@ -261,13 +280,23 @@ impl Services {
         {
             let login_protection = login_protection.clone();
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(3600));
-                loop {
-                    interval.tick().await;
-                    if let Err(e) = login_protection.cleanup_expired().await {
-                        warn!("Login protection cleanup failed: {e}");
-                    }
-                }
+                background_tasks::keep(
+                    background_tasks::LOGIN_PROTECTION,
+                    "login protection cleanup",
+                    || {
+                        let login_protection = login_protection.clone();
+                        async move {
+                            let mut interval = tokio::time::interval(Duration::from_secs(3600));
+                            loop {
+                                interval.tick().await;
+                                if let Err(e) = login_protection.cleanup_expired().await {
+                                    warn!("Login protection cleanup failed: {e}");
+                                }
+                            }
+                        }
+                    },
+                )
+                .await;
             });
         }
 
@@ -294,35 +323,78 @@ impl Services {
         };
 
         {
-            let mut rx = services.state.lock().await.subscribe();
+            // Subscribed before the first run starts; a run started again by
+            // an administrator subscribes anew
+            let first = std::sync::Mutex::new(Some(services.state.lock().await.subscribe()));
+            // Weak, so this task does not keep the session state alive
+            let state = Arc::downgrade(&services.state);
             let cluster = services.cluster.clone();
             tokio::spawn(async move {
-                // A missed burst still means "changed" - one notification covers it
-                while let Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) = rx.recv().await {
-                    tokio::time::sleep(SESSION_CHANGE_COALESCE_WINDOW).await;
-                    while !matches!(
-                        rx.try_recv(),
-                        Err(broadcast::error::TryRecvError::Empty
-                            | broadcast::error::TryRecvError::Closed)
-                    ) {}
-                    cluster.notify_global(ClusterNotification::SessionsChanged);
-                }
+                background_tasks::keep(
+                    background_tasks::SESSION_CHANGES,
+                    "session change notices",
+                    || {
+                        let first = first.lock().ok().and_then(|mut first| first.take());
+                        let state = state.clone();
+                        let cluster = cluster.clone();
+                        async move {
+                            let mut rx = match first {
+                                Some(rx) => rx,
+                                None => match state.upgrade() {
+                                    Some(state) => state.lock().await.subscribe(),
+                                    None => return background_tasks::End::Done,
+                                },
+                            };
+                            // A missed burst still means "changed" - one
+                            // notification covers it
+                            while let Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) =
+                                rx.recv().await
+                            {
+                                tokio::time::sleep(SESSION_CHANGE_COALESCE_WINDOW).await;
+                                while !matches!(
+                                    rx.try_recv(),
+                                    Err(broadcast::error::TryRecvError::Empty
+                                        | broadcast::error::TryRecvError::Closed)
+                                ) {}
+                                cluster.notify_global(ClusterNotification::SessionsChanged);
+                            }
+                            // The session state is gone: it ends, as it did
+                            // before it was kept
+                            background_tasks::End::Done
+                        }
+                    },
+                )
+                .await;
             });
         }
 
         {
             let services = services.clone();
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(TICKET_EXPIRY_SWEEP_INTERVAL);
-                loop {
-                    interval.tick().await;
-                    if let Err(error) = services.close_sessions_of_expired_tickets().await {
-                        warn!("Failed to close sessions of expired tickets: {error}");
-                    }
-                    if let Err(error) = services.close_sessions_without_role_access().await {
-                        warn!("Failed to close sessions without role access: {error}");
-                    }
-                }
+                background_tasks::keep(
+                    background_tasks::TICKET_EXPIRY,
+                    "closing expired access",
+                    || {
+                        let services = services.clone();
+                        async move {
+                            let mut interval = tokio::time::interval(TICKET_EXPIRY_SWEEP_INTERVAL);
+                            loop {
+                                interval.tick().await;
+                                if let Err(error) =
+                                    services.close_sessions_of_expired_tickets().await
+                                {
+                                    warn!("Failed to close sessions of expired tickets: {error}");
+                                }
+                                if let Err(error) =
+                                    services.close_sessions_without_role_access().await
+                                {
+                                    warn!("Failed to close sessions without role access: {error}");
+                                }
+                            }
+                        }
+                    },
+                )
+                .await;
             });
         }
 
@@ -331,13 +403,23 @@ impl Services {
         {
             let services = services.clone();
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(APPROVAL_SWEEP_INTERVAL);
-                loop {
-                    interval.tick().await;
-                    if let Err(error) = services.apply_decided_user_approvals().await {
-                        warn!("Failed to apply resolved session approvals: {error}");
-                    }
-                }
+                background_tasks::keep(
+                    background_tasks::APPROVALS,
+                    "approvals from other nodes",
+                    || {
+                        let services = services.clone();
+                        async move {
+                            let mut interval = tokio::time::interval(APPROVAL_SWEEP_INTERVAL);
+                            loop {
+                                interval.tick().await;
+                                if let Err(error) = services.apply_decided_user_approvals().await {
+                                    warn!("Failed to apply resolved session approvals: {error}");
+                                }
+                            }
+                        }
+                    },
+                )
+                .await;
             });
         }
 

@@ -48,15 +48,15 @@ enum BackgroundTaskState {
 
 #[derive(Object)]
 struct BackgroundTask {
-    /// `cleanup`, `discord` or `slack`
+    /// Such as `cleanup`, `slack` or `heartbeat` (see
+    /// `warpgate_core::background_tasks`)
     name: String,
     // Not a doc comment: one would wrap the enum's $ref in allOf
     state: BackgroundTaskState,
     stopped: Option<BackgroundTaskStop>,
 }
 
-fn task(name: &'static str) -> BackgroundTask {
-    let stopped = background_tasks::stopped(name);
+fn task(name: &'static str, stopped: Option<Stopped>) -> BackgroundTask {
     BackgroundTask {
         name: name.to_string(),
         state: if stopped.is_some() {
@@ -97,7 +97,10 @@ impl Api {
     async fn api_get(&self, admin: AdminContext) -> Result<GetResponse, WarpgateError> {
         admin.require(AdminPermission::ConfigEdit)?;
         Ok(GetResponse::Ok(Json(
-            background_tasks::TASKS.into_iter().map(task).collect(),
+            background_tasks::list()
+                .into_iter()
+                .map(|(name, stopped)| task(name, stopped))
+                .collect(),
         )))
     }
 
@@ -123,7 +126,10 @@ impl Api {
                 .emit();
                 // The integrations read their settings again at once
                 warpgate_core::chat_settings::changed().notify_waiters();
-                Ok(StartResponse::Ok(Json(task(name))))
+                Ok(StartResponse::Ok(Json(task(
+                    name,
+                    background_tasks::stopped(name),
+                ))))
             }
         }
     }

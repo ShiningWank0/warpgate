@@ -83,6 +83,39 @@ fn stops(entries: &Entries) -> Vec<HashMap<String, String>> {
 fn fresh() {
     clear(CLEANUP);
     set_scrub(CLEANUP, vec![]);
+    for task in OWN {
+        forget(task);
+    }
+}
+
+/// Names only these tests use, so that tasks of other tests in the process
+/// do not count
+const OWN: [&str; 5] = [
+    "test_first",
+    "test_second",
+    "test_quiet",
+    "test_done",
+    "test_failed",
+];
+
+/// `list()` with only [`OWN`] tasks
+fn own_list() -> Vec<(&'static str, bool)> {
+    list()
+        .into_iter()
+        .filter(|(name, _)| OWN.contains(name))
+        .map(|(name, stopped)| (name, stopped.is_some()))
+        .collect()
+}
+
+/// Waits until `check` holds, for up to two seconds
+async fn until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never: {what}");
 }
 
 #[inline(never)]
@@ -167,7 +200,7 @@ async fn stopped_on_purpose_reports_nothing() {
     let task = tokio::spawn({
         let group = group.clone();
         async move {
-            watch(&group, "test loop", std::future::pending()).await;
+            watch(&group, "test loop", std::future::pending::<()>()).await;
         }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -255,4 +288,84 @@ async fn a_kept_task_waits_to_be_started() {
     kept.abort();
     let _ = kept.await;
     let _ = start(CLEANUP);
+}
+
+/// A task is listed once it is kept, stopped ones first; a task only known
+/// for its tokens is not; an unknown one cannot be started.
+#[tokio::test]
+async fn kept_tasks_are_listed_with_the_stopped_first() {
+    let _one = ONE.lock().await;
+    fresh();
+    let (_entries, _guard) = audit();
+    set_scrub("test_quiet", vec![]);
+    let first = tokio::spawn(keep("test_first", "test loop", std::future::pending::<()>));
+    until("first listed", || own_list() == [("test_first", false)]).await;
+    let second = tokio::spawn(keep("test_second", "test loop", || async {
+        explode("second")
+    }));
+    until("second stopped", || stopped("test_second").is_some()).await;
+    assert_eq!(own_list(), [("test_second", true), ("test_first", false)]);
+    assert_eq!(start("test_nothing"), Err(StartError::Unknown));
+    assert_eq!(start("test_quiet"), Err(StartError::NotStopped));
+
+    // Started again, it is back among the running in its first place
+    assert_eq!(start("test_second"), Ok("test_second"));
+    until("second running", || stopped("test_second").is_none()).await;
+    assert_eq!(own_list(), [("test_first", false), ("test_second", false)]);
+
+    first.abort();
+    second.abort();
+    let _ = first.await;
+    let _ = second.await;
+    fresh();
+}
+
+/// A loop whose work is done leaves no stop and no row.
+#[tokio::test]
+async fn a_done_task_leaves_the_list_quietly() {
+    let _one = ONE.lock().await;
+    fresh();
+    let (entries, _guard) = audit();
+    keep("test_done", "test loop", || async { End::Done }).await;
+    assert!(stops(&entries).is_empty());
+    assert_eq!(stopped("test_done"), None);
+    assert!(own_list().is_empty());
+    fresh();
+}
+
+/// A loop that cannot go on is a stop with its reason, and starting it
+/// again runs it anew.
+#[tokio::test]
+async fn a_failed_task_is_a_stop_with_its_reason() {
+    let _one = ONE.lock().await;
+    fresh();
+    let (entries, _guard) = audit();
+    let made = Arc::new(AtomicUsize::new(0));
+    let kept = tokio::spawn(keep("test_failed", "test watch", {
+        let made = made.clone();
+        move || {
+            made.fetch_add(1, Ordering::SeqCst);
+            async { End::Failed("could not watch it".into()) }
+        }
+    }));
+    until("failed", || stopped("test_failed").is_some()).await;
+    let stops = stops(&entries);
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert_eq!(stops[0]["task"], "test_failed");
+    assert_eq!(stops[0]["part"], "test watch");
+    assert_eq!(stops[0]["error"], "could not watch it");
+    assert_eq!(
+        stopped("test_failed").map(|s| s.message),
+        Some("could not watch it".into())
+    );
+    assert_eq!(made.load(Ordering::SeqCst), 1);
+
+    start("test_failed").unwrap();
+    until("made again", || {
+        made.load(Ordering::SeqCst) == 2 && stopped("test_failed").is_some()
+    })
+    .await;
+    kept.abort();
+    let _ = kept.await;
+    fresh();
 }

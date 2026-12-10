@@ -572,31 +572,41 @@ impl Services {
     // the node timeout; a DB lease would hand over sooner
     pub fn start_gitops_sync(&self) {
         let services = self.clone();
+        // `None` until the first successful schedule read. The startup sync
+        // is due at that read. Kept across a start by an administrator, so
+        // that does not count as a startup.
+        let last = Arc::new(std::sync::Mutex::new(None));
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(SCHEDULE_TICK);
-            // `None` until the first successful schedule read. The startup
-            // sync is due at that read.
-            let mut last = None;
-            loop {
-                tick.tick().await;
-                let request = match services.scheduled_sync(last).await {
-                    Ok(request) => request,
-                    Err(error) => {
-                        warn!("Could not check the GitOps sync schedule: {error}");
-                        continue;
+            crate::background_tasks::keep(crate::background_tasks::GITOPS, "GitOps sync", || {
+                let services = services.clone();
+                let last = last.clone();
+                async move {
+                    let mut tick = tokio::time::interval(SCHEDULE_TICK);
+                    loop {
+                        tick.tick().await;
+                        let previous = *last.lock().unwrap_or_else(|e| e.into_inner());
+                        let request = match services.scheduled_sync(previous).await {
+                            Ok(request) => request,
+                            Err(error) => {
+                                warn!("Could not check the GitOps sync schedule: {error}");
+                                continue;
+                            }
+                        };
+                        // The interval starts at startup even if the startup
+                        // sync is off
+                        if request.is_some() || previous.is_none() {
+                            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                        }
+                        let Some(request) = request else {
+                            continue;
+                        };
+                        if let Err(error) = services.sync_gitops(request, None).await {
+                            warn!("GitOps sync: {error}");
+                        }
                     }
-                };
-                // The interval starts at startup even if the startup sync is off
-                if request.is_some() || last.is_none() {
-                    last = Some(Instant::now());
                 }
-                let Some(request) = request else {
-                    continue;
-                };
-                if let Err(error) = services.sync_gitops(request, None).await {
-                    warn!("GitOps sync: {error}");
-                }
-            }
+            })
+            .await;
         });
     }
 

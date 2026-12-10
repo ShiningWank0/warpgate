@@ -137,14 +137,28 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     {
         let db = services.db.clone();
         tokio::spawn(async move {
-            loop {
-                match warpgate_core::backfill_credential_encryption(&db).await {
-                    Ok(warpgate_core::BackfillOutcome::Settled) => break,
-                    Ok(warpgate_core::BackfillOutcome::AwaitingCluster) => {}
-                    Err(error) => warn!(%error, "Deferred credential encryption failed"),
-                }
-                tokio::time::sleep(Duration::from_secs(rand::random_range(3..7))).await;
-            }
+            warpgate_core::background_tasks::keep(
+                warpgate_core::background_tasks::CREDENTIAL_ENCRYPTION,
+                "deferred credential encryption",
+                || {
+                    let db = db.clone();
+                    async move {
+                        loop {
+                            match warpgate_core::backfill_credential_encryption(&db).await {
+                                Ok(warpgate_core::BackfillOutcome::Settled) => {
+                                    return warpgate_core::background_tasks::End::Done;
+                                }
+                                Ok(warpgate_core::BackfillOutcome::AwaitingCluster) => {}
+                                Err(error) => {
+                                    warn!(%error, "Deferred credential encryption failed");
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_secs(rand::random_range(3..7))).await;
+                        }
+                    }
+                },
+            )
+            .await;
         });
     }
     services.start_gitops_sync();

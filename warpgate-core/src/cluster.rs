@@ -282,17 +282,28 @@ impl Cluster {
         tokio::spawn({
             let this = Arc::clone(self);
             async move {
-                // The first beat was sent above, so skip the interval's immediate tick.
-                let mut interval = tokio::time::interval_at(
-                    tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
-                    HEARTBEAT_INTERVAL,
-                );
-                loop {
-                    interval.tick().await;
-                    if let Err(error) = this.heartbeat().await {
-                        warn!(%error, "Node heartbeat failed");
-                    }
-                }
+                crate::background_tasks::keep(
+                    crate::background_tasks::HEARTBEAT,
+                    "cluster heartbeat",
+                    || {
+                        let this = Arc::clone(&this);
+                        async move {
+                            // The first beat was sent above, so skip the
+                            // interval's immediate tick.
+                            let mut interval = tokio::time::interval_at(
+                                tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+                                HEARTBEAT_INTERVAL,
+                            );
+                            loop {
+                                interval.tick().await;
+                                if let Err(error) = this.heartbeat().await {
+                                    warn!(%error, "Node heartbeat failed");
+                                }
+                            }
+                        }
+                    },
+                )
+                .await;
             }
         });
 

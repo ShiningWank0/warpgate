@@ -268,13 +268,23 @@ pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
 /// Reloads the registry every [`RELOAD_INTERVAL`]
 pub fn spawn_reloader(db: sea_orm::DatabaseConnection) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(RELOAD_INTERVAL);
-        loop {
-            interval.tick().await;
-            if let Err(error) = reload(&db).await {
-                warn!("Failed to reload the masked secrets: {error}");
-            }
-        }
+        crate::background_tasks::keep(
+            crate::background_tasks::MASKING_RELOAD,
+            "masked secrets reload",
+            || {
+                let db = db.clone();
+                async move {
+                    let mut interval = tokio::time::interval(RELOAD_INTERVAL);
+                    loop {
+                        interval.tick().await;
+                        if let Err(error) = reload(&db).await {
+                            warn!("Failed to reload the masked secrets: {error}");
+                        }
+                    }
+                }
+            },
+        )
+        .await;
     });
 }
 
