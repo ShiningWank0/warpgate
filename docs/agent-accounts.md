@@ -87,7 +87,6 @@ agents:
 defaults: an administrator with the instance settings permission can change
 them under *Config → Agents* in the admin interface, and a value saved there
 wins over the file (see [operational settings](operational-settings.md)).
-`auto_approve` is set in the file only.
 
 > **Changed default.** Agent credentials no longer have to expire:
 > `agents.credential_max_lifetime` is unset by default (it was 30 days). An

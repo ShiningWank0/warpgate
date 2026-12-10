@@ -40,23 +40,26 @@
         return view?.settings.find(s => s.key === key)
     }
 
+    /** Puts the value in force into one row's inputs */
+    function showRow(next: OperationalSettingsView, key: string) {
+        const found = next.settings.find(s => s.key === key)
+        const value: unknown = found?.value
+        if (SETTING_KINDS[key]?.type === 'switch') {
+            shown[key] = value === true
+        } else {
+            shown[key] =
+                value === null || value === undefined ? '' : String(value)
+        }
+        unlimited[key] = value === null
+    }
+
     function show(next: OperationalSettingsView) {
         view = next
-        const values: Record<string, string | boolean> = {}
-        const noLimit: Record<string, boolean> = {}
+        shown = {}
+        unlimited = {}
         for (const field of fields) {
-            const found = next.settings.find(s => s.key === field.key)
-            const value: unknown = found?.value
-            if (SETTING_KINDS[field.key]?.type === 'switch') {
-                values[field.key] = value === true
-            } else {
-                values[field.key] =
-                    value === null || value === undefined ? '' : String(value)
-            }
-            noLimit[field.key] = value === null
+            showRow(next, field.key)
         }
-        shown = values
-        unlimited = noLimit
     }
 
     /** The value to send, or the reason it is refused */
@@ -152,6 +155,23 @@
         }
     }
 
+    /** Removes one saved value. Only that row is refreshed: what was
+     * typed in the other rows and not saved yet stays as it is. */
+    async function useFile(key: string) {
+        error = null
+        saved = false
+        try {
+            const next = await api.updateOperationalSettings({
+                operationalSettingsUpdate: { reset: [key] },
+            })
+            view = next
+            showRow(next, key)
+            saved = true
+        } catch (e) {
+            error = await stringifyError(e)
+        }
+    }
+
     load()
 </script>
 
@@ -230,7 +250,7 @@
                             color="link"
                             size="sm"
                             class="p-0"
-                            onclick={() => send({ reset: [field.key] })}
+                            onclick={() => useFile(field.key)}
                             >Use file</Button
                         >
                     {:else}
