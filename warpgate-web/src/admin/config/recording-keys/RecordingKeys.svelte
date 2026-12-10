@@ -124,7 +124,7 @@
                 label="Encrypt new recordings"
                 checked={current.enabled}
                 disabled={!current.enabled && current.keys.length === 0}
-                on:change={e => setEnabled(e.currentTarget)}
+                on:change={e => setEnabled(e.currentTarget as HTMLInputElement)}
             />
         </FormGroup>
 
