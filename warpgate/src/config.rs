@@ -238,6 +238,22 @@ mod tests {
     }
 
     #[test]
+    fn a_config_with_the_removed_agents_auto_approve_still_loads() {
+        // `agents.auto_approve` was a setting no code read; it was removed.
+        // A file that still has it loads, keeps its other agent settings,
+        // and only gets the warning for an unknown key.
+        let mut value: yaml_serde::Value = yaml_serde::from_str(
+            "agents:\n  auto_approve: true\n  reports:\n    max_per_agent: 5\n",
+        )
+        .unwrap();
+        check_and_migrate_config(&mut value);
+
+        let (store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
+        assert_eq!(ignored, vec!["agents.auto_approve".to_string()]);
+        assert_eq!(store.agents.reports.max_per_agent, 5);
+    }
+
+    #[test]
     fn reports_misplaced_nested_key_with_full_path() {
         // role_mappings belongs UNDER `provider:`, not on the sso_providers entry.
         // Misplaced here it is silently ignored, so SSO users get no roles.

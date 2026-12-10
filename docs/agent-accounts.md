@@ -72,9 +72,6 @@ agents:
   # credential may be issued without an expiry. When set, every credential
   # needs an expiry within it.
   # credential_max_lifetime: 30d
-  # Let agent requests skip the human when the same request from a user
-  # would be auto-approved. Off by default.
-  auto_approve: false
   reports:
     # Reports older than this are deleted (default 365 days)
     retention: 365d
