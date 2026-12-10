@@ -26,6 +26,7 @@ use warpgate_core::logging::AuditEvent;
 use warpgate_db_entities::ChatIntegrationSettings;
 
 use super::AdminContext;
+use super::background_tasks::BackgroundTaskStop;
 
 pub struct Api;
 
@@ -68,6 +69,9 @@ enum State {
     Off,
     Running,
     Failed,
+    /// Stopped by an unexpected error; started again only by an
+    /// administrator (`start_background_task`)
+    Stopped,
 }
 
 #[derive(Object)]
@@ -80,6 +84,9 @@ struct ChatSettingsView {
     state: State,
     /// Why it is off or not working, if known
     reason: Option<String>,
+    // Why it is stopped, when `state` is `stopped` (not a doc comment, as
+    // above)
+    stopped: Option<BackgroundTaskStop>,
 }
 
 #[derive(Object)]
@@ -120,6 +127,8 @@ const MAX_TOKEN_BYTES: usize = 512;
 /// The two integrations' file sections, checks and status, behind one face.
 trait Chat {
     const INTEGRATION: Integration;
+    /// Its name in `warpgate_core::background_tasks`
+    const TASK: &'static str;
     type Config: serde::Serialize + serde::de::DeserializeOwned + Clone + Default;
     fn file(config: &warpgate_common::WarpgateConfig) -> Self::Config;
     fn enabled(config: &Self::Config) -> bool;
@@ -135,6 +144,7 @@ struct Slack;
 
 impl Chat for Discord {
     const INTEGRATION: Integration = Integration::Discord;
+    const TASK: &'static str = warpgate_core::background_tasks::DISCORD;
     type Config = DiscordConfig;
     fn file(config: &warpgate_common::WarpgateConfig) -> DiscordConfig {
         config.store.discord.clone()
@@ -165,6 +175,7 @@ impl Chat for Discord {
 
 impl Chat for Slack {
     const INTEGRATION: Integration = Integration::Slack;
+    const TASK: &'static str = warpgate_core::background_tasks::SLACK;
     type Config = SlackConfig;
     fn file(config: &warpgate_common::WarpgateConfig) -> SlackConfig {
         config.store.slack.clone()
@@ -257,12 +268,18 @@ async fn view<C: Chat>(admin: &AdminContext) -> Result<ChatSettingsView, Warpgat
             }
         })
         .collect();
-    let (state, reason) = C::status();
+    let stopped = warpgate_core::background_tasks::stopped(C::TASK);
+    let (state, reason) = if stopped.is_some() {
+        (State::Stopped, None)
+    } else {
+        C::status()
+    };
     Ok(ChatSettingsView {
         settings,
         tokens,
         state,
         reason,
+        stopped: stopped.map(Into::into),
     })
 }
 

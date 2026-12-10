@@ -451,6 +451,12 @@ const ja: Record<string, string> = {
     Running: '動作中',
     'Running: {0}': '動作中：{0}',
     'Not running: {0}': '停止中：{0}',
+    // admin/lib/BackgroundTaskStopped.svelte
+    'Stopped by an unexpected error at {0}.':
+        '予期しないエラーにより {0} に停止しました。',
+    'Look at the log for the cause, then start it again.':
+        'ログで原因を確認してから再開してください。',
+    'Start again': '再開',
     'Saved here': '保存済み',
     'Use file': '設定ファイルに戻す',
     'From file': '設定ファイル',
@@ -1386,6 +1392,9 @@ const ja: Record<string, string> = {
     // admin/status/NetworkStatus.svelte
     'network status': 'ネットワークの状態',
     'Protocol listeners': 'プロトコルのリスナー',
+    'Background tasks': 'バックグラウンドタスク',
+    'Database cleanup': 'データベースの整理',
+    Stopped: '停止中',
     'Default certificate': 'デフォルトの証明書',
     'SNI certificate': 'SNI 証明書',
     'Client IP detection': 'クライアント IP の検出',

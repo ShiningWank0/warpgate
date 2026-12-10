@@ -3,7 +3,7 @@ use std::net::IpAddr;
 
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::info;
+use tracing::{error, info};
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::helpers::logging::format_related_ids;
@@ -728,6 +728,26 @@ pub enum AuditEvent {
         saved: Vec<String>,
         /// Keys whose saved value was removed (back to the file or environment)
         reset: Vec<String>,
+        actor_user_id: UserId,
+    },
+    /// A watched background task stopped (see `crate::background_tasks`).
+    /// Written at ERROR level. The message has the integration's tokens
+    /// replaced; registered secret values are masked as in every entry.
+    BackgroundTaskStopped {
+        /// `slack`, `discord` or `cleanup`
+        task: &'static str,
+        /// Which of the task's loops stopped
+        part: &'static str,
+        /// `file:line` of the panic
+        location: Option<String>,
+        message: String,
+        /// Function names of the call path (with file and line where the
+        /// build has line tables)
+        backtrace: String,
+    },
+    /// An administrator started a stopped background task again
+    BackgroundTaskStarted {
+        task: &'static str,
         actor_user_id: UserId,
     },
     /// A registered command was created, changed or deleted
@@ -2286,6 +2306,37 @@ impl AuditEvent {
                     actor_user_id = %actor_user_id,
                     related_users = %format_related_ids(&[*actor_user_id]),
                     "Changed chat integration settings"
+                );
+            }
+            Self::BackgroundTaskStopped {
+                task,
+                part,
+                location,
+                message,
+                backtrace,
+            } => {
+                error!(
+                    target: "audit",
+                    _type = "BackgroundTaskStopped1",
+                    task = %task,
+                    part = %part,
+                    location = %location.as_deref().unwrap_or("-"),
+                    error = %message,
+                    backtrace = %backtrace,
+                    "A background task stopped; it is not started again until an administrator does"
+                );
+            }
+            Self::BackgroundTaskStarted {
+                task,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "BackgroundTaskStarted1",
+                    task = %task,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*actor_user_id]),
+                    "Started a stopped background task again"
                 );
             }
             Self::RegisteredCommandChanged {

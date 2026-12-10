@@ -22,6 +22,7 @@
         type ChatSettingsView,
     } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'
+    import BackgroundTaskStopped from 'admin/lib/BackgroundTaskStopped.svelte'
 
     interface Props {
         integration: 'discord' | 'slack'
@@ -189,6 +190,12 @@
         {:else}
             <Alert color="success">Running</Alert>
         {/if}
+    {:else if view.state === 'stopped' && view.stopped}
+        <BackgroundTaskStopped
+            task={integration}
+            stopped={view.stopped}
+            onstarted={load}
+        />
     {:else if view.state === 'failed'}
         <Alert color="danger">Not running: {view.reason}</Alert>
     {:else}

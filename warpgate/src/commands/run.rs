@@ -58,6 +58,39 @@ async fn spawn_supervisor(
     ))
 }
 
+/// Deletes logs, recordings and agent reports past their retention, again
+/// and again.
+async fn cleanup_loop(services: Services) {
+    loop {
+        let retention = { services.config.lock().await.store.log.retention };
+        let audit_retention = { services.config.lock().await.store.log.audit_retention };
+        let report_retention = { services.config.lock().await.store.agents.reports.retention };
+        let interval = std::cmp::min(retention, audit_retention) / 10;
+        if let Err(error) =
+            warpgate_core::agent_reports::purge_expired_reports(&services.db, report_retention)
+                .await
+        {
+            error!(?error, "Failed to delete expired agent reports");
+        }
+        match cleanup_db(
+            &services.db,
+            &services.recordings,
+            &retention,
+            &audit_retention,
+        )
+        .await
+        {
+            Err(error) => {
+                error!(?error, "Failed to cleanup the database");
+            }
+            _ => {
+                debug!("Database cleaned up, next in {:?}", interval);
+            }
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
 pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<()> {
     let version = warpgate_version();
     info!(%version, "Warpgate");
@@ -251,40 +284,17 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         async move { warpgate_slack::spawn(&services).await }
     });
 
+    // If it stops (a panic), the stop is recorded and shown on the status
+    // page, and it runs again only when an administrator starts it
     tokio::spawn({
         let services = services.clone();
         async move {
-            loop {
-                let retention = { services.config.lock().await.store.log.retention };
-                let audit_retention = { services.config.lock().await.store.log.audit_retention };
-                let report_retention =
-                    { services.config.lock().await.store.agents.reports.retention };
-                let interval = std::cmp::min(retention, audit_retention) / 10;
-                if let Err(error) = warpgate_core::agent_reports::purge_expired_reports(
-                    &services.db,
-                    report_retention,
-                )
-                .await
-                {
-                    error!(?error, "Failed to delete expired agent reports");
-                }
-                match cleanup_db(
-                    &services.db,
-                    &services.recordings,
-                    &retention,
-                    &audit_retention,
-                )
-                .await
-                {
-                    Err(error) => {
-                        error!(?error, "Failed to cleanup the database");
-                    }
-                    _ => {
-                        debug!("Database cleaned up, next in {:?}", interval);
-                    }
-                }
-                tokio::time::sleep(interval).await;
-            }
+            warpgate_core::background_tasks::keep(
+                warpgate_core::background_tasks::CLEANUP,
+                "cleanup",
+                || cleanup_loop(services.clone()),
+            )
+            .await;
         }
     });
 

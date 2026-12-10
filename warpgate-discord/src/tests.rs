@@ -25,6 +25,7 @@ use uuid::Uuid;
 use warpgate_common::{
     ChatLanguage, DiscordConfig, RoleId, Secret, UserId, WarpgateConfig, WarpgateConfigStore,
 };
+use warpgate_core::background_tasks::{self, DISCORD, Group};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
@@ -623,6 +624,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -958,6 +960,7 @@ async fn japanese_posts_and_refusals() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -1265,6 +1268,7 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         async move { identify.lock().await.clone() }
     };
 
+    let _one = SUPERVISOR.lock().await;
     // A token saved in the admin interface; the channel from the file
     save(&db, json!({}), "first-token").await;
     let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
@@ -1396,6 +1400,103 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(identified().await.is_none());
+    // Every connection above was replaced or stopped on purpose: none of
+    // that is a stop by an unexpected error
+    assert_eq!(background_tasks::stopped(DISCORD), None);
+    supervisor.abort();
+}
+
+/// One supervisor at a time: they share the status and the record of stops.
+static SUPERVISOR: Mutex<()> = Mutex::const_new(());
+
+/// A group for tasks started by a test itself: they end with the test,
+/// which is not reported as a stop.
+pub(crate) fn quiet_group() -> Arc<Group> {
+    let group = Group::new(DISCORD);
+    group.retire();
+    Arc::new(group)
+}
+
+/// A task of the running bot panics: the stop is recorded with where and
+/// what (the token replaced, on one line), the rest of the bot is stopped,
+/// nothing starts it again (not a while, not a save), and starting it in
+/// the admin interface does.
+#[tokio::test]
+async fn a_stopped_task_is_shown_and_not_started_again() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _one = SUPERVISOR.lock().await;
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let (gateway_url, identify, _events) = mock_gateway().await;
+    let store = WarpgateConfigStore {
+        discord: discord_config(),
+        ..Default::default()
+    };
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        secrets: Arc::new(FakeSecrets::default()),
+        services: None,
+        test: Some((rest, gateway_url)),
+    };
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let posts = || {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, _)| m == "POST" && p.ends_with("/messages"))
+                .count()
+        }
+    };
+    save(&db, json!({}), "stop-test-token").await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    eventually("identify", || async { identify.lock().await.is_some() }).await;
+
+    *crate::TEST_PANIC.lock().unwrap() =
+        Some("notifications broke with stop-test-token\nand more".into());
+    eventually("stopped", || async {
+        background_tasks::stopped(DISCORD).is_some()
+    })
+    .await;
+    let stopped = background_tasks::stopped(DISCORD).unwrap();
+    assert!(
+        stopped
+            .location
+            .as_deref()
+            .is_some_and(|l| l.contains("warpgate-discord/src/lib.rs:")),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.message, "notifications broke with [token] and more");
+
+    // Nothing runs: no post, no new Gateway connection, not after a while
+    // and not after the settings are saved
+    let before = posts().await;
+    *identify.lock().await = None;
+    request(&db, agent, listed, 600, false).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    save(&db, json!({}), "stop-test-token").await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(posts().await, before);
+    assert!(identify.lock().await.is_none());
+    assert_eq!(background_tasks::stopped(DISCORD), Some(stopped));
+
+    // Started again by an administrator: a new connection, and the request
+    // waiting meanwhile is posted
+    background_tasks::start(DISCORD).unwrap();
+    eventually("identify again", || async {
+        identify.lock().await.is_some()
+    })
+    .await;
+    eventually("posted", || async { posts().await > before }).await;
+    assert_eq!(background_tasks::stopped(DISCORD), None);
+    assert_eq!(
+        background_tasks::start(DISCORD),
+        Err(background_tasks::StartError::NotStopped)
+    );
     supervisor.abort();
 }
 
@@ -1425,6 +1526,7 @@ async fn a_retired_connection_decides_nothing() {
             settings: crate::Settings::from_config(&discord_config(), None).unwrap(),
         },
         bot: bot.clone(),
+        group: quiet_group(),
         tasks: vec![],
     });
     assert!(bot.settings().await.is_none());
@@ -1903,6 +2005,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -2478,7 +2581,13 @@ async fn rest_gateway_and_resume_go_through_the_proxy() {
     );
 
     // Gateway: its URL comes from REST, then Identify through the tunnel
-    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), None, net);
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        None,
+        net,
+        quiet_group(),
+    );
     eventually("Identify", || {
         let identify = identify.clone();
         async move { identify.lock().await.is_some() }
@@ -2527,6 +2636,7 @@ async fn a_refusing_proxy_leads_to_no_direct_connection() {
         Secret::new(TOKEN.into()),
         Some(format!("wss://{GATEWAY_HOST}")),
         net,
+        quiet_group(),
     );
     eventually("refused CONNECTs to REST and the Gateway", || {
         let proxied = proxied.clone();
@@ -2572,6 +2682,7 @@ async fn a_proxy_that_is_down_leads_to_no_direct_connection() {
         Secret::new(TOKEN.into()),
         Some(format!("wss://{GATEWAY_HOST}")),
         net,
+        quiet_group(),
     );
     // Two Gateway attempts at least (the first retry waits up to a second)
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -3439,6 +3550,7 @@ async fn a_ticket_press_counts_only_on_its_message_in_the_approvals_channel() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -4501,6 +4613,7 @@ async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {

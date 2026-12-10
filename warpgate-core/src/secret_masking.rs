@@ -455,6 +455,10 @@ mod tests {
         // A value registered while a stream is open is masked from then on
         let row = register(&db, "first", VALUE).await;
         reload(&db).await.unwrap();
+        // What the admin interface shows of a stopped background task too
+        assert!(
+            !crate::background_tasks::shown_text(format!("panicked with {VALUE}")).contains(VALUE)
+        );
         let before = generation();
         assert_eq!(
             mask_str(&format!("x {VALUE} y")),
