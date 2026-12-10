@@ -56,6 +56,10 @@ pub enum WarpgateError {
     /// now: nothing was decided
     #[error("the requested role changed since it was shown; review the request again")]
     RequestChangedSinceShown,
+    /// A ticket request stayed pending longer than the limit in force: it
+    /// can no longer be approved, and is denied automatically
+    #[error("the request has expired")]
+    RequestExpired,
     #[error("request body too large")]
     RequestBodyTooLarge,
     #[error("timed out reading the request body")]
@@ -161,6 +165,7 @@ impl UserFacingReason for WarpgateError {
             | Self::InvalidRequest(_)
             | Self::RequestHeavierThanShown
             | Self::RequestChangedSinceShown
+            | Self::RequestExpired
             | Self::RequestBodyTooLarge
             | Self::RequestBodyTimeout
             | Self::SessionEnd => self.to_string(),
@@ -247,7 +252,8 @@ impl ResponseError for WarpgateError {
             Self::NameTaken
             | Self::LastFullAdministrator
             | Self::RequestHeavierThanShown
-            | Self::RequestChangedSinceShown => poem::http::StatusCode::CONFLICT,
+            | Self::RequestChangedSinceShown
+            | Self::RequestExpired => poem::http::StatusCode::CONFLICT,
             Self::InvalidRequest(_) => poem::http::StatusCode::BAD_REQUEST,
             Self::RequestBodyTooLarge => poem::http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestBodyTimeout => poem::http::StatusCode::REQUEST_TIMEOUT,

@@ -92,7 +92,16 @@ pub struct Gateway {
     pub hello_timeout: Duration,
     /// Directly or through the proxy (`discord.proxy`)
     pub net: Net,
+    /// Told why the Gateway cannot be reached while it is retried, and
+    /// `None` once a session is up again (READY or RESUMED). For the admin
+    /// interface; the text carries no token and no URL.
+    pub report: Box<dyn Fn(Option<&'static str>) + Send + Sync>,
 }
+
+/// What the admin interface shows while the Gateway is retried
+const NO_URL: &str = "could not get the Gateway URL; retrying";
+const NOT_CONNECTED: &str = "could not connect to the Gateway; retrying";
+const NO_HELLO: &str = "the Gateway did not answer; retrying";
 
 /// Discord sends Hello right after the connection opens.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
@@ -147,6 +156,7 @@ impl Gateway {
                 .and_then(|u| with_query(u, self.allow_plaintext))
             else {
                 warn!("Discord Gateway URL unavailable, retrying in {:?}", backoff);
+                (self.report)(Some(NO_URL));
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
@@ -161,6 +171,7 @@ impl Gateway {
                 }
                 Err(error) => {
                     debug!(%error, "Discord Gateway connection failed");
+                    (self.report)(Some(NOT_CONNECTED));
                 }
             }
             if events.is_closed() {
@@ -237,6 +248,7 @@ impl Gateway {
     ) -> Result<Outcome, tokio_tungstenite::tungstenite::Error> {
         let Ok(connected) = tokio::time::timeout(self.hello_timeout, self.open(url)).await else {
             warn!(timeout = ?self.hello_timeout, "Discord Gateway did not complete the connection; reconnecting");
+            (self.report)(Some(NOT_CONNECTED));
             return Ok(Outcome::Reconnect);
         };
         let ws = connected?;
@@ -247,6 +259,7 @@ impl Gateway {
         let interval = loop {
             let Ok(message) = tokio::time::timeout_at(hello_by, rx.next()).await else {
                 warn!(timeout = ?self.hello_timeout, "Discord Gateway sent no Hello; reconnecting");
+                (self.report)(Some(NO_HELLO));
                 return Ok(Outcome::Reconnect);
             };
             match message {
@@ -312,6 +325,7 @@ impl Gateway {
                                     session.id = crate::at(&data, "/session_id").as_str().map(String::from);
                                     session.resume_url = crate::at(&data, "/resume_gateway_url").as_str().map(String::from);
                                     info!("Connected to the Discord Gateway");
+                                    (self.report)(None);
                                     crate::at(&data, "/user/id").as_str().map(|id| Event::Ready {
                                         bot_user_id: id.to_string(),
                                         application_id: crate::at(&data, "/application/id")
@@ -319,6 +333,10 @@ impl Gateway {
                                             .filter(|a| crate::http::is_snowflake(a))
                                             .map(String::from),
                                     })
+                                }
+                                Some("RESUMED") => {
+                                    (self.report)(None);
+                                    None
                                 }
                                 Some("INTERACTION_CREATE") => Some(Event::Interaction(data)),
                                 Some("MESSAGE_CREATE") => Some(Event::MessageCreate(data)),

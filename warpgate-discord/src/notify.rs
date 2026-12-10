@@ -11,7 +11,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 use warpgate_common::ChatLanguage;
 use warpgate_common::agent_policy::ReportKind;
@@ -21,7 +21,7 @@ use warpgate_common::request_weight::RequestWeight;
 use warpgate_core::approval_cancel::role_approval_state;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{
     AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Role, Ticket, TicketRequest,
     User,
@@ -53,7 +53,7 @@ const LOOKBACK: Duration = Duration::seconds(60);
 /// Rows per page of a scan; a scan reads as many pages as its window holds.
 pub(crate) const SCAN_LIMIT: u64 = 200;
 const DELIVERY_BATCH: u64 = 20;
-const MAX_ATTEMPTS: i32 = 20;
+pub(crate) const MAX_ATTEMPTS: i32 = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NotifyError {
@@ -149,6 +149,7 @@ pub async fn enqueue(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -174,6 +175,7 @@ pub async fn queue_reply(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -181,6 +183,10 @@ pub async fn queue_reply(
             .value(DiscordOutbox::Column::NextAttemptAt, now)
             .value(
                 DiscordOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(
+                DiscordOutbox::Column::GaveUpAt,
                 Option::<OffsetDateTime>::None,
             )
             .value(DiscordOutbox::Column::Attempts, 0)
@@ -863,6 +869,9 @@ pub(crate) async fn compose(
                                 || Msg::DeletedDecider.text(l).into(),
                                 |u| shown_text(&u.username, 100),
                             ),
+                        None if request.denied_via == Some(TicketRequestDeniedVia::Expiry) => {
+                            Msg::AutomaticExpiry.text(l).into()
+                        }
                         None => Msg::AutomaticApproval.text(l).into(),
                     };
                     lines.push(fill(
@@ -876,7 +885,13 @@ pub(crate) async fn compose(
                             &role_approval_state(&bot.db, &request).await?,
                         ));
                     }
-                    if let Some(reason) = &request.deny_reason {
+                    // An expiry's fixed reason repeats the decider line,
+                    // untranslated
+                    if let Some(reason) = request
+                        .deny_reason
+                        .as_ref()
+                        .filter(|_| request.denied_via != Some(TicketRequestDeniedVia::Expiry))
+                    {
                         lines.push(fill(
                             Msg::ReasonLine.text(l),
                             &[("reason", &shown_text(reason, 300))],
@@ -995,6 +1010,13 @@ pub(crate) async fn compose(
     }
 }
 
+/// How an outbox row ended
+enum Done {
+    Delivered,
+    /// Not tried again (a permanent error, or too many attempts)
+    GaveUp,
+}
+
 /// Posts due outbox rows.
 pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
     // Paused while the integration is off or its settings do not validate
@@ -1004,6 +1026,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
     let now = OffsetDateTime::now_utc();
     let due = DiscordOutbox::Entity::find()
         .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+        .filter(DiscordOutbox::Column::GaveUpAt.is_null())
         .filter(DiscordOutbox::Column::NextAttemptAt.lte(now))
         .order_by_asc(DiscordOutbox::Column::NextAttemptAt)
         .limit(DELIVERY_BATCH)
@@ -1020,6 +1043,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
             )
             .filter(DiscordOutbox::Column::Id.eq(item.id))
             .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+            .filter(DiscordOutbox::Column::GaveUpAt.is_null())
             // The attempt count is the row's version: an integer compares
             // exactly on every database, where a timestamp may not
             .filter(DiscordOutbox::Column::Attempts.eq(item.attempts))
@@ -1032,7 +1056,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
             crate::cancels::Approval::from_outbox(&item.kind, &item.ref_id)
         {
             match crate::cancels::sync(bot, &settings, approval).await {
-                Ok(()) => true,
+                Ok(()) => Some(Done::Delivered),
                 Err(e) => {
                     warn!(error = %e, "Discord Cancel reply will be retried");
                     let over =
@@ -1042,27 +1066,41 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
                         // again and changes nothing that ended
                         crate::cancels::give_up(&bot.db, approval).await?;
                     }
-                    over
+                    over.then_some(Done::GaveUp)
                 }
             }
         } else {
             match deliver(bot, &settings, &item).await {
-                Ok(()) => true,
+                Ok(()) => Some(Done::Delivered),
                 Err(e) => {
                     warn!(kind = %item.kind, error = %e, "Discord notification will be retried");
-                    item.attempts + 1 >= MAX_ATTEMPTS
+                    (item.attempts + 1 >= MAX_ATTEMPTS).then_some(Done::GaveUp)
                 }
             }
         };
-        if done {
-            DiscordOutbox::Entity::update_many()
-                .col_expr(
-                    DiscordOutbox::Column::DeliveredAt,
-                    Expr::value(OffsetDateTime::now_utc()),
-                )
-                .filter(DiscordOutbox::Column::Id.eq(item.id))
-                .exec(&bot.db)
-                .await?;
+        match done {
+            None => {}
+            Some(Done::Delivered) => {
+                DiscordOutbox::Entity::update_many()
+                    .col_expr(
+                        DiscordOutbox::Column::DeliveredAt,
+                        Expr::value(OffsetDateTime::now_utc()),
+                    )
+                    .filter(DiscordOutbox::Column::Id.eq(item.id))
+                    .exec(&bot.db)
+                    .await?;
+            }
+            Some(Done::GaveUp) => {
+                error!(kind = %item.kind, attempts = item.attempts + 1, "Gave up posting to Discord; it is not retried");
+                DiscordOutbox::Entity::update_many()
+                    .col_expr(
+                        DiscordOutbox::Column::GaveUpAt,
+                        Expr::value(OffsetDateTime::now_utc()),
+                    )
+                    .filter(DiscordOutbox::Column::Id.eq(item.id))
+                    .exec(&bot.db)
+                    .await?;
+            }
         }
     }
     Ok(())

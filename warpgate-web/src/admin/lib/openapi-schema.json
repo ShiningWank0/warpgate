@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.4-20-g6aa96424-modified"
+    "version": "v0.31.1-fork.4-26-g9e344f99-modified"
   },
   "servers": [
     {
@@ -9202,7 +9202,8 @@
         "required": [
           "settings",
           "tokens",
-          "state"
+          "state",
+          "given_up_recently"
         ],
         "properties": {
           "settings": {
@@ -9226,6 +9227,11 @@
           },
           "stopped": {
             "$ref": "#/components/schemas/BackgroundTaskStop"
+          },
+          "given_up_recently": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Posts given up (not tried again after a permanent error or too many\nattempts) in the last 7 days, on any node"
           }
         }
       },
@@ -10932,6 +10938,12 @@
             "description": "Not checked against the maximum: it is capped when used, by the\ntarget's maximum as well",
             "minimum": 60.0
           },
+          "ticket_request_expiry_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "At least a minute; `null` turns the expiry off",
+            "minimum": 60.0
+          },
           "ticket_max_uses": {
             "type": "integer",
             "format": "int16",
@@ -11178,6 +11190,11 @@
           "ticket_default_duration_seconds": {
             "type": "integer",
             "format": "int64"
+          },
+          "ticket_request_expiry_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pending requests older than this are denied automatically; unset:\nthey stay pending until decided"
           },
           "ticket_max_uses": {
             "type": "integer",
@@ -14123,6 +14140,9 @@
           "deny_reason": {
             "type": "string"
           },
+          "denied_via": {
+            "$ref": "#/components/schemas/TicketRequestDeniedVia"
+          },
           "cancellable": {
             "type": "boolean",
             "description": "The approval is in force and can be cancelled now"
@@ -14141,6 +14161,16 @@
             "description": "After a cancel: the role stayed in force another way (assigned by\nan administrator, or through another approved request)"
           }
         }
+      },
+      "TicketRequestDeniedVia": {
+        "type": "string",
+        "description": "Where a request was denied",
+        "enum": [
+          "admin",
+          "slack",
+          "discord",
+          "expiry"
+        ]
       },
       "TicketRequestStatus": {
         "type": "string",

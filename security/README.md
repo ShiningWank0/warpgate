@@ -100,6 +100,7 @@ flowchart LR
 | 期間から期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `grant_end` | Rust（`grant_end_is_total_and_exact`）。`time` クレートの日時は Kani の範囲外 |
 | 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
 | 決定できる申請の状態（保留中のみ、1回だけ） | `ticket_requests.rs` の `approve_ticket_request`、`deny_ticket_request`（`status = pending` の条件付き UPDATE） | SQLite、模擬 Slack・模擬 Discord（同時の押下）、e2e。DB の条件なので証明の範囲外 |
+| 期限を過ぎた保留中の申請（設定したときだけ。承認せず、自動で却下する） | `ticket_requests.rs` の `expired`、`approve_ticket_request`（書き込みトランザクションの中で最初に確認）、`deny_expired_ticket_requests`（`deny_ticket_request` と同じ条件付き UPDATE） | Rust（`expiry_counts_from_the_filing`）、SQLite（`security_invariant_an_expired_request_cannot_be_approved`、`the_sweep_denies_only_pending_requests_past_the_limit`）。証明の範囲外 |
 | ロールの期限と取り消し | SQL の条件（`UserRoleAssignment` の `revoked_at`、`expires_at`） | e2e（`test_role_expiry.py`、`test_role_access_ends_sessions.py`）。証明の範囲外 |
 | 管理者による接続ごとの承認（`require_approval`） | `warpgate-core/src/approvals` | SQLite、e2e |
 | クライアントが送る監査 ID（`WARPGATE_*`）の無視 | `session.rs` の `_channel_env_request` | e2e |

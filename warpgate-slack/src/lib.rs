@@ -513,6 +513,30 @@ pub enum Status {
 
 static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status::Off);
 
+/// How far back [`given_up_recently`] counts
+pub const GIVEN_UP_WINDOW: Duration = Duration::from_hours(7 * 24);
+
+/// How many posts to Slack were given up (not tried again after a permanent
+/// error or too many attempts) within [`GIVEN_UP_WINDOW`], on any node.
+pub async fn given_up_recently(db: &DatabaseConnection) -> Result<u64, sea_orm::DbErr> {
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    use warpgate_db_entities::{SlackLoginPost, SlackOutbox, SlackPost};
+    let since = time::OffsetDateTime::now_utc() - GIVEN_UP_WINDOW;
+    let count = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::GaveUpAt.gte(since))
+        .count(db)
+        .await?
+        + SlackPost::Entity::find()
+            .filter(SlackPost::Column::GaveUpAt.gte(since))
+            .count(db)
+            .await?
+        + SlackLoginPost::Entity::find()
+            .filter(SlackLoginPost::Column::GaveUpAt.gte(since))
+            .count(db)
+            .await?;
+    Ok(count)
+}
+
 pub fn status() -> Status {
     STATUS.lock().map_or(Status::Off, |s| s.clone())
 }

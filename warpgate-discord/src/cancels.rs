@@ -516,6 +516,7 @@ pub async fn queue(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -523,6 +524,10 @@ pub async fn queue(
             .value(DiscordOutbox::Column::NextAttemptAt, now)
             .value(
                 DiscordOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(
+                DiscordOutbox::Column::GaveUpAt,
                 Option::<OffsetDateTime>::None,
             )
             .value(DiscordOutbox::Column::Attempts, 0)
@@ -557,6 +562,7 @@ pub async fn watch(bot: &Bot) -> Result<(), sea_orm::DbErr> {
             .filter(DiscordOutbox::Column::Kind.eq(approval.outbox_kind()))
             .filter(DiscordOutbox::Column::RefId.eq(approval.id().to_string()))
             .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+            .filter(DiscordOutbox::Column::GaveUpAt.is_null())
             .one(&bot.db)
             .await?
             .is_some();

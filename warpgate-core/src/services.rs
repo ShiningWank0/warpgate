@@ -64,6 +64,10 @@ const SESSION_CHANGE_COALESCE_WINDOW: Duration = Duration::from_millis(100);
 
 const TICKET_EXPIRY_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
+/// At most this long passes between a request reaching the pending limit
+/// and its automatic denial
+const REQUEST_EXPIRY_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
 impl Services {
     pub async fn close_sessions(&self, scope: SessionsFilter) -> Result<(), WarpgateError> {
         scope.revoke(&self.db).await?;
@@ -395,6 +399,22 @@ impl Services {
                     },
                 )
                 .await;
+            });
+        }
+
+        // Ticket requests left pending longer than the limit in force
+        {
+            let db = services.db.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(REQUEST_EXPIRY_SWEEP_INTERVAL);
+                loop {
+                    interval.tick().await;
+                    if let Err(error) =
+                        crate::ticket_requests::deny_expired_ticket_requests(&db).await
+                    {
+                        warn!("Failed to deny expired ticket requests: {error}");
+                    }
+                }
             });
         }
 

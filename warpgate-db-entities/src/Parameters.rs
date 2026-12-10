@@ -304,6 +304,9 @@ pub struct Model {
     /// Lifetime of a ticket request that names none, capped by the maximum
     /// in force. `None`: such a request gets the maximum, as before
     pub ticket_default_duration_seconds: Option<i64>,
+    /// How long a ticket request may stay pending; older ones are denied
+    /// automatically. `None`: they stay pending until decided, as before
+    pub ticket_request_expiry_seconds: Option<i64>,
     pub ticket_max_uses: Option<i16>,
     pub ticket_require_description: bool,
     pub ticket_request_show_all_targets: bool,
@@ -562,6 +565,7 @@ mod tests {
             ticket_auto_approve_existing_access: true,
             ticket_max_duration_seconds: None,
             ticket_default_duration_seconds: None,
+            ticket_request_expiry_seconds: None,
             ticket_max_uses: None,
             ticket_require_description: false,
             ticket_request_show_all_targets: false,

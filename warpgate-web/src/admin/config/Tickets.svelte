@@ -10,6 +10,7 @@
         api,
         type Ticket,
         type TicketRequest,
+        TicketRequestDeniedVia,
         TicketRequestStatus,
     } from 'admin/lib/api'
     import { adminPermissions } from 'admin/lib/store'
@@ -255,7 +256,12 @@
                                             : 'Awaiting user activation'}
                                     </small>
                                 {/if}
-                                {#if request.denyReason}
+                                {#if request.deniedVia ===
+                                    TicketRequestDeniedVia.Expiry}
+                                    <small class="d-block text-danger">
+                                        Expired: not decided in time
+                                    </small>
+                                {:else if request.denyReason}
                                     <small class="d-block text-danger">
                                         Reason: {request.denyReason}
                                     </small>

@@ -3897,6 +3897,200 @@ async fn a_disabled_account_cannot_cancel_a_login_approval() {
     );
 }
 
+// --- Posts given up ----------------------------------------------------------
+
+/// A post that reaches the attempt limit is recorded as given up, not as
+/// delivered, is not tried again, and is counted for the admin interface; a
+/// delivered post is not counted.
+#[tokio::test]
+async fn posts_that_reach_the_limit_are_given_up_and_counted() {
+    use warpgate_db_entities::SlackOutbox;
+    let tls = tls();
+    let db = db().await;
+    // Slack cannot be reached: nothing listens there
+    let dead = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", dead.port())).unwrap(),
+            direct: vec![("slack.com".into(), dead)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    let bot = bot_with(&db, &net, config);
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+
+    notify::run_once(&bot).await.unwrap();
+    let request_id = request(&db, agent, listed).await;
+    let alert = audit(&db, "AgentRequestRefused1").await;
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 0);
+
+    // One attempt left for each, due now
+    let now = OffsetDateTime::now_utc();
+    SlackPost::Entity::update_many()
+        .col_expr(
+            SlackPost::Column::Attempts,
+            sea_orm::sea_query::Expr::value(notify::MAX_ATTEMPTS - 1),
+        )
+        .col_expr(
+            SlackPost::Column::NextAttemptAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    SlackOutbox::Entity::update_many()
+        .col_expr(
+            SlackOutbox::Column::Attempts,
+            sea_orm::sea_query::Expr::value(notices::MAX_ATTEMPTS - 1),
+        )
+        .col_expr(
+            SlackOutbox::Column::NextAttemptAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+
+    let post = SlackPost::Entity::find().one(&db).await.unwrap().unwrap();
+    assert_eq!(post.request_id, request_id);
+    assert!(post.message_ts.is_none());
+    assert!(post.gave_up_at.is_some() && post.finished_at.is_some());
+    assert_eq!(post.attempts, notify::MAX_ATTEMPTS);
+    let queued = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::RefId.eq(alert.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(queued.gave_up_at.is_some());
+    assert!(queued.delivered_at.is_none());
+    assert_eq!(queued.attempts, notices::MAX_ATTEMPTS);
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 2);
+
+    // Due again: still not tried
+    SlackOutbox::Entity::update_many()
+        .col_expr(
+            SlackOutbox::Column::NextAttemptAt,
+            sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc()),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let again = SlackOutbox::Entity::find_by_id(queued.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.attempts, notices::MAX_ATTEMPTS);
+    assert_eq!(again.gave_up_at, queued.gave_up_at);
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 2);
+
+    // Only the last 7 days count
+    SlackOutbox::Entity::update_many()
+        .col_expr(
+            SlackOutbox::Column::GaveUpAt,
+            sea_orm::sea_query::Expr::value(
+                OffsetDateTime::now_utc() - crate::GIVEN_UP_WINDOW - Duration::from_secs(1),
+            ),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 1);
+
+    // Delivered posts are not counted
+    let db = self::db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    let bot = bot_with(&db, &net, config);
+    notify::run_once(&bot).await.unwrap();
+    let alert = audit(&db, "AgentRequestRefused1").await;
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(posts_about(&fake, ALERTS, alert).await, 1);
+    let delivered = SlackOutbox::Entity::find().one(&db).await.unwrap().unwrap();
+    assert!(delivered.delivered_at.is_some() && delivered.gave_up_at.is_none());
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 0);
+}
+
+/// A request nobody decided in time reads as an automatic expiry, not an
+/// automatic approval, in each language; an approve press on it is refused
+/// with its own reason
+#[tokio::test]
+async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
+    let tls = tls();
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role).await;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        id,
+        None,
+        Some(warpgate_core::ticket_requests::EXPIRED_REASON.into()),
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Expiry,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Nothing is sent: the client only has to exist
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse("https://slack.com:9/api/").unwrap(),
+            direct: vec![],
+        }),
+    };
+
+    let mut ja = slack_config(None);
+    ja.language = ChatLanguage::Ja;
+    for (config, expected) in [
+        (
+            slack_config(None),
+            "Decided by: automatic expiry (not decided in time)",
+        ),
+        (
+            ja,
+            "決定した人：期限切れによる自動却下（期限内に判断されませんでした）",
+        ),
+    ] {
+        let bot = bot_with(&db, &net, config);
+        let s = bot.settings().await.unwrap();
+        let body = notify::compose(&bot, &s, id).await.unwrap().unwrap().0;
+        let text = body.to_string();
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("automatic approval"), "{text}");
+        assert!(!text.contains("自動承認"), "{text}");
+        // The stored English reason is not repeated
+        assert!(!text.contains("Expired: not decided in time"), "{text}");
+    }
+
+    assert_eq!(crate::press::Refusal::Expired.code(), "expired");
+    assert_eq!(
+        crate::lang::refusal(crate::press::Refusal::Expired).text(ChatLanguage::En),
+        "the request has expired: it was not decided in time"
+    );
+}
+
 /// A request deleted (with its account) after its message was posted: a
 /// press on the message is refused as a request that no longer exists, a
 /// post not yet made is dropped without posting, the scan that shows
@@ -3945,6 +4139,7 @@ async fn a_deleted_request_is_refused_and_passed_over() {
             next_attempt_at: Set(now),
             attempts: Set(0),
             finished_at: Set(finished.then_some(now)),
+            gave_up_at: Set(None),
         }
     };
     post(posted, Some("1700000000.000101"), false)

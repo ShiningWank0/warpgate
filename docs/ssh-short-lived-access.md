@@ -74,6 +74,7 @@ Under **Config → Parameters → Authentication → Tickets**:
 | Require description on ticket requests | `ticket_require_description` | A request without a reason is refused |
 | Max request duration | `ticket_max_duration_seconds` | Cap for every role. With a role's own maximum, the smaller applies |
 | Default ticket duration | `ticket_default_duration_seconds` | Used when a request names no duration, capped by the maximum (at least 60 s) |
+| Pending requests expire after | `ticket_request_expiry_seconds` | Off when blank (the default). A request still pending this long after it was filed is denied automatically (at least 60 s) |
 | Roles that can be requested | `GET /requestable-roles`, `GET/PUT /role/{id}/requests` | Per role: requestable or not, its maximum, and the role a requester must hold (anyone when unset) |
 
 A role is requestable only when an administrator says so. Changing that
@@ -109,6 +110,21 @@ starts at approval.
 Approval never shortens a grant the requester already has and never turns a
 standing assignment into a time-limited one. Each decision is audited
 (`TicketApprovalDecided1`, and `TicketRoleGranted1` for the grant).
+
+With **Pending requests expire after** set, a request that nobody decides
+within that time from its filing is denied automatically: no deciding user,
+the reason `Expired: not decided in time`, and `expiry` as where it was
+denied (`via` in `TicketApprovalDecided1`). Every node checks at least
+every 30 seconds. An approval after the limit is refused even before that
+check, and nothing changes: the admin API answers 409, and a chat press
+is told the request has expired (audited with the reason `expired`). The
+Slack and Discord posts name an automatic expiry as the decider, and the
+admin request list and the requester's own list on the gateway say
+**Expired: not decided in time** in place of the reason (both APIs'
+request views carry `denied_via`). Requests
+already approved, denied or cancelled are not touched, and with the setting
+blank requests stay pending until someone decides them. Login approvals are
+not affected.
 
 The request list and the Slack and Discord posts show whether the role
 allows any command and whether it shows secrets unmasked. What was shown
@@ -164,7 +180,7 @@ characters.
 | --- | --- | --- |
 | `TicketApprovalRequested1` | A request was filed | Request id, requester id and name, whether it is an agent, role, duration, reason, and the role's weight at filing (`any_command`, `secrets_unmasked`, `heavy`) |
 | `TicketRequestRefused1` | A request was refused when it was filed | Requester id and name, whether it is an agent, the role name as asked, duration, reason, and why (`disabled`, `unknown_role`, `not_requestable`, `not_eligible`, `already_held`, `already_pending`, `no_role`, `description_required`, `description_too_long`, `invalid_duration`, `duration_above_maximum`, `no_duration`, `ticket_session`) |
-| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`, `shown_heavy`; the admin interface passes the `heavy` its list showed). For an approval from a chat button, also the target names the post showed (`shown_targets`, a JSON list) and its digest (`shown_digest`) |
+| `TicketApprovalDecided1` | A request was approved or denied | Request id, requester, role, decider id and name, approved or not, where (`via`: `admin`, `slack`, `discord`, or `expiry` for an automatic denial), the deny reason, and for an approval the weight the approver was shown (`shown_any_command`, `shown_secrets_unmasked`, `shown_heavy`; the admin interface passes the `heavy` its list showed). For an approval from a chat button, also the target names the post showed (`shown_targets`, a JSON list) and its digest (`shown_digest`) |
 | `TicketRoleGranted1` | An approval granted the role | Request id (the same as in `TicketApprovalDecided1`), requester, role, and when the grant ends |
 
 The requester is told less than `TicketRequestRefused1` records: an

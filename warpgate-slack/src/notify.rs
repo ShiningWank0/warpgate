@@ -17,14 +17,14 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 use warpgate_common::ChatLanguage;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{
     Role, SlackCursor, SlackOutbox, SlackPost, SlackReply, TicketRequest, User,
 };
@@ -40,7 +40,7 @@ use crate::{Bot, Settings};
 const LOOKBACK: Duration = Duration::seconds(60);
 pub const SCAN_LIMIT: u64 = 200;
 const BATCH: u64 = 20;
-const MAX_ATTEMPTS: i32 = 20;
+pub(crate) const MAX_ATTEMPTS: i32 = 20;
 const CURSOR: &str = "requests_created";
 const ENABLED_AT: &str = "enabled_at";
 
@@ -134,6 +134,7 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
                 next_attempt_at: Set(now),
                 attempts: Set(0),
                 finished_at: Set(None),
+                gave_up_at: Set(None),
             })
             .on_conflict(
                 OnConflict::column(SlackPost::Column::RequestId)
@@ -408,10 +409,18 @@ pub async fn compose(
                     || Msg::DeletedDecider.text(l).into(),
                     |u| shown_text(&u.username, 100),
                 ),
+            None if request.denied_via == Some(TicketRequestDeniedVia::Expiry) => {
+                Msg::AutomaticExpiry.text(l).into()
+            }
             None => Msg::AutomaticApproval.text(l).into(),
         };
         lines.push(fill(Msg::DecidedByLine.text(l), &[("by", &by)]));
-        if let Some(reason) = &request.deny_reason {
+        // An expiry's fixed reason repeats the decider line, untranslated
+        if let Some(reason) = request
+            .deny_reason
+            .as_ref()
+            .filter(|_| request.denied_via != Some(TicketRequestDeniedVia::Expiry))
+        {
             lines.push(fill(
                 Msg::DenyReasonLine.text(l),
                 &[("reason", &shown_text(reason, 300))],
@@ -495,6 +504,20 @@ async fn finish(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
     Ok(())
 }
 
+/// Ends a request's message whose posting or update is not tried again (a
+/// permanent error, or too many attempts), recorded as given up
+async fn give_up(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
+    error!("Gave up on the Slack message of a ticket request; it is not retried");
+    let now = OffsetDateTime::now_utc();
+    SlackPost::Entity::update_many()
+        .col_expr(SlackPost::Column::FinishedAt, Expr::value(now))
+        .col_expr(SlackPost::Column::GaveUpAt, Expr::value(now))
+        .filter(SlackPost::Column::Id.eq(id))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
 /// Posts the queued requests that are due.
 pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     let now = OffsetDateTime::now_utc();
@@ -551,7 +574,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
             Err(e) => {
                 warn!(error = %e, "Slack post of a ticket request will be retried");
                 if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
-                    finish(bot, item.id).await?;
+                    give_up(bot, item.id).await?;
                 }
             }
         }
@@ -607,6 +630,7 @@ pub async fn queue_reply(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -614,6 +638,10 @@ pub async fn queue_reply(
             .value(SlackOutbox::Column::NextAttemptAt, now)
             .value(
                 SlackOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(
+                SlackOutbox::Column::GaveUpAt,
                 Option::<OffsetDateTime>::None,
             )
             .value(SlackOutbox::Column::Attempts, 0)
@@ -752,7 +780,7 @@ pub async fn show_decisions(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbEr
             }
             Err(e) if e.is_permanent() => {
                 warn!(error = %e, "Could not show a decision on its Slack message; giving up");
-                finish(bot, post.id).await?;
+                give_up(bot, post.id).await?;
             }
             Err(e) => {
                 warn!(error = %e, "Could not show a decision on its Slack message; will retry")

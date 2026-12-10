@@ -473,6 +473,21 @@ async fn decide(
                         &[("reason", Msg::RefusedCannotApprove.text(l))],
                     ));
                 }
+                Err(WarpgateError::RequestExpired) => {
+                    // Pending longer than the limit in force; the sweep
+                    // denies it
+                    AuditEvent::ChatTicketDecisionRefused {
+                        request_id,
+                        discord_user_id: Some(discord_user_id.clone()),
+                        user_id: Some(user_id),
+                        reason: "expired".into(),
+                    }
+                    .emit();
+                    return Ok(fill(
+                        Msg::NotDone.text(l),
+                        &[("reason", Msg::RefusedExpired.text(l))],
+                    ));
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -499,6 +514,8 @@ async fn decide(
         user_id,
     }
     .emit();
+    // Show the decision on the message now rather than at the next scan
+    bot.wake.notify_one();
     let answer = if approved { Msg::Approved } else { Msg::Denied };
     Ok(fill(answer.text(l), &[("id", &request_id.to_string())]))
 }

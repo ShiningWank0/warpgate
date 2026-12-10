@@ -201,6 +201,11 @@
     {:else}
         <Alert color="secondary">Off</Alert>
     {/if}
+    {#if view.givenUpRecently > 0}
+        <Alert color="warning">
+            Posts given up (last 7 days): {view.givenUpRecently}
+        </Alert>
+    {/if}
 
     <form
         onsubmit={e => {
