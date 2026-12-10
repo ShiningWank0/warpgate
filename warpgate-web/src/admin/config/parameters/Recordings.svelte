@@ -6,12 +6,31 @@
         type RecordingEncryptionState,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
+    import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import Section from 'admin/lib/Section.svelte'
     import AsyncButton from 'common/AsyncButton.svelte'
     import { onMount } from 'svelte'
+    import OperationalSettings, {
+        type OperationalField,
+    } from './OperationalSettings.svelte'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
+
+    const retention: OperationalField[] = [
+        {
+            key: 'log.retention',
+            label: 'Log retention',
+            description:
+                'Older logs, ended sessions and their recordings are deleted at the next cleanup.',
+        },
+        {
+            key: 'log.audit_retention',
+            label: 'Audit log retention',
+            description:
+                'Older audit logs and requests are deleted at the next cleanup.',
+        },
+    ]
     let encryption: RecordingEncryptionState | undefined = $state()
 
     onMount(async () => {
@@ -472,3 +491,11 @@
         {/if}
     {/snippet}
 </ParametersForm>
+
+<div class="container-max-md">
+    <PermissionGate perm="configEdit" message={undefined}>
+        <Section id="retention" title="Retention">
+            <OperationalSettings fields={retention} />
+        </Section>
+    </PermissionGate>
+</div>

@@ -594,12 +594,8 @@ impl Api {
                 Some((found.id, found.name))
             }
         };
-        let max_per_agent = services
-            .config
-            .lock()
-            .await
-            .store
-            .agents
+        let max_per_agent = warpgate_core::setting_overrides::agents(services)
+            .await?
             .reports
             .max_per_agent;
         let submitted = submit_report(

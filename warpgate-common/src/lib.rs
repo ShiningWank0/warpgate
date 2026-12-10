@@ -17,6 +17,7 @@ pub mod request_weight;
 pub mod role_command_policy;
 pub mod secret_mask;
 pub mod secrets;
+pub mod setting_overrides;
 pub mod slack_ids;
 pub mod ssh_channel_policy;
 mod state;

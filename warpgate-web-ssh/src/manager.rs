@@ -54,11 +54,8 @@ impl WebSshClientManager {
         remote_address: Option<SocketAddr>,
     ) -> Result<UserSessionId, WarpgateError> {
         let (ticket_max_ttl, shell_command_detection) = {
-            let config = services.config.lock().await;
-            (
-                config.store.ssh.ticket_max_ttl,
-                config.store.ssh.shell_command_detection,
-            )
+            let ssh = warpgate_core::setting_overrides::ssh(services).await?;
+            (ssh.ticket_max_ttl, ssh.shell_command_detection)
         };
         if ticket_max_ttl.is_some() {
             return Err(WarpgateError::InvalidTarget);

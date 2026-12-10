@@ -77,7 +77,8 @@ pub async fn bind_server(
 }
 
 async fn read_ssh_config(services: &Services) -> Result<SshConfig> {
-    let ssh = services.config.lock().await.store.ssh.clone();
+    // The file's values, with what an administrator saved over them
+    let ssh = warpgate_core::setting_overrides::ssh(services).await?;
     if let Some(ttl) = ssh.ticket_max_ttl {
         anyhow::ensure!(
             !ttl.is_zero()

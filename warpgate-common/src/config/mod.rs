@@ -560,11 +560,13 @@ pub struct SshConfig {
     pub keepalive_interval: Option<Duration>,
 
     /// Maximum time from accepting an SSH client until target authentication completes.
+    /// Can be saved over in the admin interface (Config → SSH).
     #[serde(default, with = "humantime_serde")]
     #[schemars(with = "Option<String>")]
     pub session_open_timeout: Option<Duration>,
 
     /// Maximum lifetime after target authentication, including while the connection is active.
+    /// Can be saved over in the admin interface (Config → SSH).
     #[serde(default, with = "humantime_serde")]
     #[schemars(with = "Option<String>")]
     pub session_max_age: Option<Duration>,
@@ -587,7 +589,8 @@ pub struct SshConfig {
     /// Infer shell commands from the terminal stream of PTY channels and log
     /// them as `SshShellCommandObserved1`. Off by default. When off, no
     /// terminal emulator is created for command detection. Applies to SSH and
-    /// web SSH sessions.
+    /// web SSH sessions. Can be saved over in the admin interface
+    /// (Config → SSH).
     #[serde(default)]
     pub shell_command_detection: bool,
 }
@@ -1007,10 +1010,15 @@ impl Default for RecordingsConfig {
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct LogConfig {
+    /// How long logs other than the audit log, ended sessions and their
+    /// recordings are kept. Can be saved over in the admin interface
+    /// (Config → Recordings).
     #[serde(default = "_default_retention", with = "humantime_serde")]
     #[schemars(with = "String")]
     pub retention: Duration,
 
+    /// How long the audit log is kept. Can be saved over in the admin
+    /// interface (Config → Recordings).
     #[serde(default = "_default_audit_retention", with = "humantime_serde")]
     #[schemars(with = "String")]
     pub audit_retention: Duration,
@@ -1086,9 +1094,11 @@ pub struct WarpgateConfigStore {
     pub slack: SlackConfig,
 }
 
-/// Limits for agent accounts (non-human identities). Kept in the
-/// configuration file rather than the admin UI so that a compromised
-/// administrator session cannot widen them.
+/// Limits for agent accounts (non-human identities).
+/// `credential_max_lifetime` and `reports.*` here are defaults: an
+/// administrator with the instance settings permission can save other
+/// values in the admin interface (Config → Agents), which then win over
+/// the file.
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema, Default)]
 pub struct AgentsConfig {
     /// Longest lifetime an administrator may give an agent credential. Unset
@@ -1423,7 +1433,8 @@ impl Default for SlackConfig {
     }
 }
 
-/// Storage limits for the reports agents file.
+/// Storage limits for the reports agents file. Both can be saved over in
+/// the admin interface (Config → Agents).
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct AgentReportsConfig {
     /// Reports older than this are deleted.

@@ -224,7 +224,7 @@
   },
   "$defs": {
     "AgentReportsConfig": {
-      "description": "Storage limits for the reports agents file.",
+      "description": "Storage limits for the reports agents file. Both can be saved over in\nthe admin interface (Config → Agents).",
       "type": "object",
       "properties": {
         "max_per_agent": {
@@ -242,7 +242,7 @@
       }
     },
     "AgentsConfig": {
-      "description": "Limits for agent accounts (non-human identities). Kept in the\nconfiguration file rather than the admin UI so that a compromised\nadministrator session cannot widen them.",
+      "description": "Limits for agent accounts (non-human identities).\n`credential_max_lifetime` and `reports.*` here are defaults: an\nadministrator with the instance settings permission can save other\nvalues in the admin interface (Config → Agents), which then win over\nthe file.",
       "type": "object",
       "properties": {
         "credential_max_lifetime": {
@@ -608,6 +608,7 @@
       "type": "object",
       "properties": {
         "audit_retention": {
+          "description": "How long the audit log is kept. Can be saved over in the admin\ninterface (Config → Recordings).",
           "type": "string",
           "default": "11months 30days 3h 50m 24s"
         },
@@ -616,6 +617,7 @@
           "default": "text"
         },
         "retention": {
+          "description": "How long logs other than the audit log, ended sessions and their\nrecordings are kept. Can be saved over in the admin interface\n(Config → Recordings).",
           "type": "string",
           "default": "7days"
         },
@@ -1067,7 +1069,7 @@
           "default": false
         },
         "session_max_age": {
-          "description": "Maximum lifetime after target authentication, including while the connection is active.",
+          "description": "Maximum lifetime after target authentication, including while the connection is active.\nCan be saved over in the admin interface (Config → SSH).",
           "type": [
             "string",
             "null"
@@ -1075,7 +1077,7 @@
           "default": null
         },
         "session_open_timeout": {
-          "description": "Maximum time from accepting an SSH client until target authentication completes.",
+          "description": "Maximum time from accepting an SSH client until target authentication completes.\nCan be saved over in the admin interface (Config → SSH).",
           "type": [
             "string",
             "null"
@@ -1083,7 +1085,7 @@
           "default": null
         },
         "shell_command_detection": {
-          "description": "Infer shell commands from the terminal stream of PTY channels and log\nthem as `SshShellCommandObserved1`. Off by default. When off, no\nterminal emulator is created for command detection. Applies to SSH and\nweb SSH sessions.",
+          "description": "Infer shell commands from the terminal stream of PTY channels and log\nthem as `SshShellCommandObserved1`. Off by default. When off, no\nterminal emulator is created for command detection. Applies to SSH and\nweb SSH sessions. Can be saved over in the admin interface\n(Config → SSH).",
           "type": "boolean",
           "default": false
         },

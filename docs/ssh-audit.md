@@ -51,6 +51,10 @@ ssh:
   shell_command_detection: true
 ```
 
+An administrator can also switch it under *Config → SSH* (*Log shell
+commands*) in the admin interface; a value saved there wins over the file and
+applies to new sessions (see [operational settings](operational-settings.md)).
+
 When it is on, Warpgate runs a terminal emulator over the output of each PTY
 channel and reads the submitted command line from the emulated screen.
 
