@@ -437,6 +437,8 @@ const ja: Record<string, string> = {
     Unlink: '紐付けを解除',
     'No Discord accounts are linked.':
         '紐付けられた Discord アカウントはありません。',
+    'Unlink the Discord account of {0}?':
+        '{0} の Discord アカウントの紐付けを解除しますか？',
     // admin/config/slack/SlackLinks.svelte
     slack: 'Slack',
     'You have no permission to manage Slack links.':
@@ -447,12 +449,20 @@ const ja: Record<string, string> = {
     'Slack user ID': 'Slack ユーザー ID',
     'No Slack accounts are linked.':
         '紐付けられた Slack アカウントはありません。',
+    'Unlink the Slack account of {0}?':
+        '{0} の Slack アカウントの紐付けを解除しますか？',
     // admin/config/chat/ChatSettings.svelte
     Running: '動作中',
     'Running: {0}': '動作中：{0}',
     'Not running: {0}': '停止中：{0}',
     'Posts given up (last 7 days): {0}':
         '送信を打ち切った投稿（直近 7 日間）：{0} 件',
+    // admin/lib/BackgroundTaskStopped.svelte
+    'Stopped by an unexpected error at {0}.':
+        '予期しないエラーにより {0} に停止しました。',
+    'Look at the log for the cause, then start it again.':
+        'ログで原因を確認してから再開してください。',
+    'Start again': '再開',
     'Saved here': '保存済み',
     'Use file': '設定ファイルに戻す',
     'From file': '設定ファイル',
@@ -783,6 +793,10 @@ const ja: Record<string, string> = {
     'Delete this secret backend?':
         'このシークレットバックエンドを削除しますか？',
     // admin/config/masked-secrets/MaskedSecrets.svelte
+    'No encryption key is in force: new values are stored unencrypted.':
+        '暗号化の鍵が有効ではありません。新しい値は暗号化せずに保存されます。',
+    'Values that cannot be decrypted, so not masked: {0}':
+        '復号できないためマスクされていない値：{0} 件',
     'masked secrets': 'マスクするシークレット',
     'Add a masked secret': 'マスクするシークレットを追加',
     'Every occurrence of these values in SSH shell and exec output, recordings and logs is replaced with its replacement text, or [NAME] when it has none. Names and replacement texts are visible to anyone who sees the output. Values are never shown again.':
@@ -817,6 +831,7 @@ const ja: Record<string, string> = {
     'Recordings are not encrypted: encryption is off.':
         '録画は暗号化していません：暗号化が無効です。',
     'Encrypt new recordings': '新しい録画を暗号化する',
+    'Stop encrypting new recordings?': '新しい録画の暗号化をやめますか？',
     Keys: '鍵',
     added: '追加',
     'Key type': '鍵の種類',
@@ -1393,6 +1408,20 @@ const ja: Record<string, string> = {
     // admin/status/NetworkStatus.svelte
     'network status': 'ネットワークの状態',
     'Protocol listeners': 'プロトコルのリスナー',
+    'Background tasks': 'バックグラウンドタスク',
+    'Database cleanup': 'データベースの整理',
+    'Dead node cleanup': '停止ノードの整理',
+    'Cluster heartbeat': 'クラスターのハートビート',
+    'Login state cleanup': 'ログイン状態の整理',
+    'Login protection cleanup': 'ログイン保護の整理',
+    'Session change notices': 'セッション変更の通知',
+    'Closing expired access': '期限切れのアクセスの切断',
+    'Approvals from other nodes': '他ノードの承認の反映',
+    'Masked secrets reload': 'マスクするシークレットの読み直し',
+    'Config file watch': '設定ファイルの監視',
+    'GitOps sync': 'GitOps 同期',
+    'Credential encryption': '資格情報の暗号化',
+    Stopped: '停止中',
     'Default certificate': 'デフォルトの証明書',
     'SNI certificate': 'SNI 証明書',
     'Client IP detection': 'クライアント IP の検出',

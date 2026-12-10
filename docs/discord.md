@@ -352,12 +352,17 @@ discord:
   - 画面の表示と変更には「Edit configuration」(設定の編集。インスタンス全体の設定の権限)が要ります。
   - 変更は、監査ログに `ChatSettingsChanged1` として、変更した人と、保存した設定・戻した設定の名前(値は含めません)が残ります。
 
+## 予期しないエラーで止まったとき
+
+連携の中のループがパニックで止まると、監査ログに `BackgroundTaskStopped1`(何が起きたか、ソースの場所、呼び出しの経路)を書き、画面の状態を「停止」にして、時刻・場所・メッセージの先頭を表示します。連携の残りのループも止めます。自動では動かし直しません。原因を確かめてから、画面の「Start again」(再開)で動かし直します。詳しくは [background-tasks.md](background-tasks.md) を見てください。
+
 ## 6. Discord アカウントを紐づける
 
 管理画面の「Manage」→「Discord」で、Discord のユーザー ID と Warpgate のユーザーを紐づけます。
 
 - 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
 - エージェントは紐づけられません。
+- 解除(「Unlink」)は、確認してから行います。
 - 紐づけと解除は、監査ログに `DiscordUserLinked1` / `DiscordUserUnlinked1` として残ります。
 
 ## 7. スレッドの発言の記録

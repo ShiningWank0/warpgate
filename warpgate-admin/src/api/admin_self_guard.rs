@@ -165,6 +165,12 @@ impl AdminRemovalTxn {
         &self.txn
     }
 
+    /// Rolls back every change made through [`Self::conn`].
+    pub async fn rollback(self) -> Result<(), WarpgateError> {
+        self.txn.rollback().await?;
+        Ok(())
+    }
+
     /// Commits, or rolls back and refuses if no full administrator would remain.
     pub async fn finish(self) -> Result<(), WarpgateError> {
         let after = AdminSnapshot::load(&self.txn).await?.full_admins();
@@ -191,7 +197,7 @@ pub async fn deleting_user_removes_last_full_admin(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use sea_orm::{ActiveModelTrait, Database, Iterable, ModelTrait, Set};
     use warpgate_common::AdminPermission;
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
@@ -201,8 +207,8 @@ mod tests {
 
     /// A file database: an in-memory one would be a separate database per pooled connection,
     /// and the concurrent test needs two connections on the same data.
-    struct TestDb {
-        db: DatabaseConnection,
+    pub(crate) struct TestDb {
+        pub(crate) db: DatabaseConnection,
         path: std::path::PathBuf,
     }
 
@@ -214,7 +220,7 @@ mod tests {
         }
     }
 
-    async fn test_db() -> TestDb {
+    pub(crate) async fn test_db() -> TestDb {
         set_config_migration_values(ConfigMigrationValues::default());
         let path = std::env::temp_dir().join(format!("wg-admin-guard-{}.sqlite3", Uuid::new_v4()));
         let db = Database::connect(format!("sqlite://{}?mode=rwc", path.display()))
@@ -226,7 +232,7 @@ mod tests {
         TestDb { db, path }
     }
 
-    async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
+    pub(crate) async fn user(db: &DatabaseConnection, name: &str, is_agent: bool) -> UserId {
         let id = UserId(Uuid::new_v4());
         User::ActiveModel {
             id: Set(id),
@@ -247,7 +253,11 @@ mod tests {
         id
     }
 
-    async fn role(db: &DatabaseConnection, name: &str, grant: &[AdminPermission]) -> Uuid {
+    pub(crate) async fn role(
+        db: &DatabaseConnection,
+        name: &str,
+        grant: &[AdminPermission],
+    ) -> Uuid {
         let all = grant.is_empty();
         let has = |p: AdminPermission| all || grant.contains(&p);
         let id = Uuid::new_v4();
@@ -282,7 +292,7 @@ mod tests {
         id
     }
 
-    async fn assign(db: &DatabaseConnection, user: UserId, role: Uuid) {
+    pub(crate) async fn assign(db: &DatabaseConnection, user: UserId, role: Uuid) {
         UserAdminRoleAssignment::ActiveModel {
             user_id: Set(user),
             admin_role_id: Set(role),

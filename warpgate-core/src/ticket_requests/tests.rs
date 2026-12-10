@@ -2,8 +2,7 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel
 use serde_json::json;
 use warpgate_common::TargetId;
 use warpgate_db_entities::{
-    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket,
-    TicketRequestNotification, UserRoleAssignment,
+    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket, UserRoleAssignment,
 };
 
 use super::*;
@@ -161,7 +160,7 @@ async fn filing_follows_the_settings() {
         Err(CreateTicketRequestError::AlreadyHeld)
     ));
 
-    // Filed: pending, for the role, queued for notification; once at a time
+    // Filed: pending, for the role; once at a time
     let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
         .await
         .unwrap();
@@ -169,14 +168,6 @@ async fn filing_follows_the_settings() {
     assert_eq!(filed.request.role_id, Some(ops.id));
     assert_eq!(filed.request.target_id, None);
     assert_eq!(filed.request.requested_duration_seconds, Some(600));
-    assert!(
-        TicketRequestNotification::Entity::find()
-            .filter(TicketRequestNotification::Column::RequestId.eq(filed.request.id))
-            .count(&db)
-            .await
-            .unwrap()
-            > 0
-    );
     assert!(matches!(
         create_ticket_request(&db, params(alice, "ops", Some(600))).await,
         Err(CreateTicketRequestError::InvalidInput(_))

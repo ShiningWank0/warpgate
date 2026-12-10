@@ -56,6 +56,7 @@ use warpgate_common::{
     ChatLanguage, ChatPosts, Secret, SecretRef, SlackConfig, StoredSecret, WarpgateConfig,
 };
 use warpgate_core::Services;
+use warpgate_core::background_tasks::{self, Group, SLACK};
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
 use warpgate_db_entities::ChatIntegrationSettings;
 
@@ -481,15 +482,18 @@ impl Wanted {
     }
 }
 
-/// The running app's tasks; dropping it stops them.
+/// The running app's tasks; dropping it stops them (on purpose: nothing is
+/// reported as stopped).
 struct Running {
     wanted: Wanted,
     bot: Arc<Bot>,
+    group: Arc<Group>,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.group.retire();
         self.bot
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -629,9 +633,20 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
     });
-    let mut tasks = start_socket(bot.clone(), net);
-    tasks.push(start_posting(bot.clone()));
-    Ok(Running { wanted, bot, tasks })
+    // A stop reports the message with these replaced by [token]
+    background_tasks::set_scrub(
+        SLACK,
+        vec![wanted.bot.value.clone(), wanted.app.value.clone()],
+    );
+    let group = Arc::new(Group::new(SLACK));
+    let mut tasks = start_socket(bot.clone(), net, group.clone());
+    tasks.push(start_posting(bot.clone(), group.clone()));
+    Ok(Running {
+        wanted,
+        bot,
+        group,
+        tasks,
+    })
 }
 
 /// Runs the integration for as long as Warpgate runs: starts it when it is
@@ -639,16 +654,26 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
 /// proxy change (in the file, the environment at start, or the admin
 /// interface). Problems are logged and leave the integration off; they
 /// never stop Warpgate.
+///
+/// If the supervisor or one of the app's tasks stops (a panic), the stop is
+/// recorded (see `warpgate_core::background_tasks`) and nothing runs until
+/// an administrator starts it again or switches the integration off.
 pub async fn spawn(services: &Services) {
-    supervise(&Ctx {
+    let ctx = Ctx {
         db: services.db.clone(),
         config: services.config.clone(),
         secrets: services.secret_backends.clone(),
         services: Some(services.clone()),
         #[cfg(test)]
         test: None,
-    })
-    .await;
+    };
+    background_tasks::keep(SLACK, "supervisor", || supervise(&ctx)).await;
+}
+
+/// Whether the integration is switched off in the settings in force.
+async fn switched_off(ctx: &Ctx) -> bool {
+    let file = ctx.config.lock().await.store.slack.clone();
+    matches!(effective(&ctx.db, &file).await, Ok((merged, _)) if !merged.enabled)
 }
 
 pub(crate) async fn supervise(ctx: &Ctx) {
@@ -664,6 +689,27 @@ pub(crate) async fn supervise(ctx: &Ctx) {
         let notified = chat_settings::changed().notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        let tasks_changed = background_tasks::changed().notified();
+        tokio::pin!(tasks_changed);
+        tasks_changed.as_mut().enable();
+        // Stopped by an unexpected error: nothing runs until an administrator
+        // starts it again, or switches the integration off
+        if background_tasks::stopped(SLACK).is_some() {
+            running = None;
+            if switched_off(ctx).await {
+                background_tasks::clear(SLACK);
+            } else {
+                let _ = tokio::time::timeout(CHECK_EVERY, async {
+                    tokio::select! {
+                        () = &mut notified => {}
+                        () = &mut tasks_changed => {}
+                    }
+                })
+                .await;
+                fresh = true;
+                continue;
+            }
+        }
         let earlier = running.as_ref().map(|r| &r.wanted);
         match wanted(ctx, earlier, fresh).await {
             // A secret could not be read again: the connection made with the
@@ -751,8 +797,14 @@ pub(crate) async fn supervise(ctx: &Ctx) {
         }
         // Secret references are asked again after a change saved in the
         // admin interface, and at least once a minute
-        let notified = tokio::time::timeout(CHECK_EVERY, notified).await;
-        fresh = notified.is_ok() || last_fresh.elapsed() >= SECRETS_EVERY;
+        let woke = tokio::time::timeout(CHECK_EVERY, async {
+            tokio::select! {
+                () = notified => true,
+                () = tasks_changed => false,
+            }
+        })
+        .await;
+        fresh = matches!(woke, Ok(true)) || last_fresh.elapsed() >= SECRETS_EVERY;
     }
 }
 
@@ -763,38 +815,70 @@ const SECRETS_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs the Socket Mode connection; each button press is handled in a task
 /// of its own.
-pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net) -> Vec<JoinHandle<()>> {
+pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net, group: Arc<Group>) -> Vec<JoinHandle<()>> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let runner = tokio::spawn({
         let bot = bot.clone();
-        async move { socket::run(&bot, &net, tx).await }
+        let group = group.clone();
+        async move {
+            background_tasks::watch(&group, "Socket Mode connection", async {
+                socket::run(&bot, &net, tx).await;
+            })
+            .await;
+        }
     });
     let events = tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            match event {
-                socket::Event::Hello { app_id } => {
-                    *bot.app_id.write().await = app_id;
-                    bot.set_problem(None);
-                }
-                socket::Event::BlockActions(payload) => {
-                    let bot = bot.clone();
-                    tokio::spawn(async move { press::handle(&bot, &payload).await });
+        background_tasks::watch(&group, "button presses", async {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    socket::Event::Hello { app_id } => {
+                        *bot.app_id.write().await = app_id;
+                        bot.set_problem(None);
+                    }
+                    socket::Event::BlockActions(payload) => {
+                        let bot = bot.clone();
+                        tokio::spawn(async move { press::handle(&bot, &payload).await });
+                    }
                 }
             }
-        }
+        })
+        .await;
     });
     vec![runner, events]
 }
 
+/// A panic the posting loop of the bot with this bot token raises on its
+/// next round: (token, message). Tests only; other bots leave it alone.
+#[cfg(test)]
+pub(crate) static TEST_PANIC: std::sync::Mutex<Option<(String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// The message of a [`TEST_PANIC`] meant for `bot`
+#[cfg(test)]
+fn test_panic(bot: &Bot) -> Option<String> {
+    let mut slot = TEST_PANIC.lock().ok()?;
+    if slot.as_ref()?.0 != bot.api.bot_token() {
+        return None;
+    }
+    slot.take().map(|(_, message)| message)
+}
+
 /// Posts new requests and shows decisions, every few seconds and right after
 /// a decision made from Slack; also posts alerts and report notices.
-pub(crate) fn start_posting(bot: Arc<Bot>) -> JoinHandle<()> {
+pub(crate) fn start_posting(bot: Arc<Bot>, group: Arc<Group>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        loop {
-            if let Err(e) = notify::run_once(&bot).await {
-                warn!(error = %e, "Slack posting failed");
+        background_tasks::watch(&group, "posting", async {
+            loop {
+                #[cfg(test)]
+                if let Some(message) = test_panic(&bot) {
+                    panic!("{message}");
+                }
+                if let Err(e) = notify::run_once(&bot).await {
+                    warn!(error = %e, "Slack posting failed");
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
             }
-            let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
-        }
+        })
+        .await;
     })
 }

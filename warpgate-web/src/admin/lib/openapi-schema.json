@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.4-24-ge300d966-modified"
+    "version": "v0.31.1-fork.4-26-g9e344f99-modified"
   },
   "servers": [
     {
@@ -6872,6 +6872,31 @@
         "operationId": "create_masked_secret"
       }
     },
+    "/masked-secrets/state": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaskedSecretsState"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_masked_secrets_state"
+      }
+    },
     "/masked-secrets/{id}": {
       "put": {
         "parameters": [
@@ -7140,6 +7165,77 @@
           }
         ],
         "operationId": "delete_recording_key"
+      }
+    },
+    "/background-tasks": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackgroundTask"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_background_tasks"
+      }
+    },
+    "/background-tasks/{name}/start": {
+      "post": {
+        "parameters": [
+          {
+            "name": "name",
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackgroundTask"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "The task is not stopped"
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "start_background_task"
       }
     },
     "/appearance-marks": {
@@ -8912,6 +9008,56 @@
           "openbao"
         ]
       },
+      "BackgroundTask": {
+        "type": "object",
+        "title": "BackgroundTask",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Such as `cleanup`, `slack` or `heartbeat` (see\n`warpgate_core::background_tasks`)"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BackgroundTaskState"
+          },
+          "stopped": {
+            "$ref": "#/components/schemas/BackgroundTaskStop"
+          }
+        }
+      },
+      "BackgroundTaskState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "stopped"
+        ]
+      },
+      "BackgroundTaskStop": {
+        "type": "object",
+        "title": "BackgroundTaskStop",
+        "description": "Why a background task is stopped. The full message and the call path\nare in the log entry `BackgroundTaskStopped1`.",
+        "required": [
+          "at",
+          "message"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "location": {
+            "type": "string",
+            "description": "`file:line` of the panic"
+          },
+          "message": {
+            "type": "string",
+            "description": "The start of the message, on one line: the integration's tokens\nreplaced and registered secret values masked"
+          }
+        }
+      },
       "BlockedIpInfo": {
         "type": "object",
         "title": "BlockedIpInfo",
@@ -8978,7 +9124,8 @@
         "enum": [
           "off",
           "running",
-          "failed"
+          "failed",
+          "stopped"
         ]
       },
       "ChatSettingSource": {
@@ -9077,6 +9224,9 @@
           "reason": {
             "type": "string",
             "description": "Why it is off or not working, if known"
+          },
+          "stopped": {
+            "$ref": "#/components/schemas/BackgroundTaskStop"
           },
           "given_up_recently": {
             "type": "integer",
@@ -10491,6 +10641,26 @@
           "created": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "MaskedSecretsState": {
+        "type": "object",
+        "title": "MaskedSecretsState",
+        "description": "What the admin interface tells about the stored values as a whole;\nnever a value",
+        "required": [
+          "undecryptable_values",
+          "encryption_key_in_force"
+        ],
+        "properties": {
+          "undecryptable_values": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Stored values that cannot be decrypted with the keys in force: they\nare not masked"
+          },
+          "encryption_key_in_force": {
+            "type": "boolean",
+            "description": "Whether `WARPGATE_ENCRYPTION_KEY` is in force. Without it, new\nvalues are stored as they are"
           }
         }
       },
