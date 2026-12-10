@@ -5,11 +5,34 @@
         SshHostKeyVerificationMode,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
+    import PermissionGate from 'admin/lib/PermissionGate.svelte'
     import Section from 'admin/lib/Section.svelte'
     import Subsection from 'admin/lib/Subsection.svelte'
+    import OperationalSettings, {
+        type OperationalField,
+    } from './OperationalSettings.svelte'
     import ParametersForm from './ParametersForm.svelte'
 
     let parameters: ParameterValues | undefined = $state()
+
+    const sessionLimits: OperationalField[] = [
+        {
+            key: 'ssh.session_open_timeout',
+            label: 'Session open timeout',
+            description:
+                'From connection until target login. New connections only.',
+        },
+        {
+            key: 'ssh.session_max_age',
+            label: 'Maximum session age',
+            description: 'Counted from target login. New connections only.',
+        },
+        {
+            key: 'ssh.shell_command_detection',
+            label: 'Log shell commands',
+            description: 'Inferred from the terminal. New sessions only.',
+        },
+    ]
 </script>
 
 <ParametersForm title="SSH" bind:parameters>
@@ -85,3 +108,11 @@
         </Section>
     {/snippet}
 </ParametersForm>
+
+<div class="container-max-md">
+    <PermissionGate perm="configEdit" message={undefined}>
+        <Section id="session-limits" title="Session limits">
+            <OperationalSettings fields={sessionLimits} />
+        </Section>
+    </PermissionGate>
+</div>

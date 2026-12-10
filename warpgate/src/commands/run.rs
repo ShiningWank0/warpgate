@@ -255,10 +255,28 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         let services = services.clone();
         async move {
             loop {
-                let retention = { services.config.lock().await.store.log.retention };
-                let audit_retention = { services.config.lock().await.store.log.audit_retention };
-                let report_retention =
-                    { services.config.lock().await.store.agents.reports.retention };
+                // The file's values, with what an administrator saved over
+                // them. Unreadable saved values skip the pass rather than
+                // fall back to the file, which could delete more.
+                let (log, agents) = match (
+                    warpgate_core::setting_overrides::log(&services).await,
+                    warpgate_core::setting_overrides::agents(&services).await,
+                ) {
+                    (Ok(log), Ok(agents)) => (log, agents),
+                    (Err(error), _) | (_, Err(error)) => {
+                        error!(
+                            ?error,
+                            "Failed to read the retention settings; cleanup skipped"
+                        );
+                        let log = services.config.lock().await.store.log.clone();
+                        tokio::time::sleep(std::cmp::min(log.retention, log.audit_retention) / 10)
+                            .await;
+                        continue;
+                    }
+                };
+                let retention = log.retention;
+                let audit_retention = log.audit_retention;
+                let report_retention = agents.reports.retention;
                 let interval = std::cmp::min(retention, audit_retention) / 10;
                 if let Err(error) = warpgate_core::agent_reports::purge_expired_reports(
                     &services.db,

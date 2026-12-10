@@ -83,8 +83,11 @@ agents:
     max_per_agent: 10000
 ```
 
-These limits live in the configuration file rather than in the admin
-interface, so a compromised administrator session cannot widen them.
+`credential_max_lifetime` and the two `reports` limits in the file are
+defaults: an administrator with the instance settings permission can change
+them under *Config → Agents* in the admin interface, and a value saved there
+wins over the file (see [operational settings](operational-settings.md)).
+`auto_approve` is set in the file only.
 
 > **Changed default.** Agent credentials no longer have to expire:
 > `agents.credential_max_lifetime` is unset by default (it was 30 days). An
@@ -135,8 +138,9 @@ Model the tiers with targets and roles:
    `POST /@warpgate/admin/api/agents/<agent id>/credentials` with
    `{"label": "ci", "allowed_source_ranges": ["100.64.0.0/10"]}`. By
    default the credential does not expire and works until it is revoked; add
-   `"expiry": "<RFC 3339>"` to give it one. When the operator sets
-   `agents.credential_max_lifetime`, an expiry is required and capped by it.
+   `"expiry": "<RFC 3339>"` to give it one. When a maximum credential lifetime
+   is set (`agents.credential_max_lifetime`, or *Config → Agents*), an expiry
+   is required and capped by it.
    The secret is shown once and stored only as a SHA-256 hash; the call needs
    a recent sign-in when made from the web interface. Hand the secret to the
    agent through your secret store. An agent holds at most two usable API
@@ -179,8 +183,9 @@ Administrators with the *sessions view* permission find reports under
 *Status → Agent reports*, filtered by kind, severity, agent and period. Report
 text is untrusted agent output: the interface shows it as plain text and does
 not render markup or follow links in it. A report outlives the agent, target,
-request or session it mentions; it keeps their names. Reports are deleted when
-they pass `agents.reports.retention`.
+request or session it mentions; it keeps their names. Reports are deleted at
+the first cleanup after they pass the report retention
+(`agents.reports.retention`, or *Config → Agents*).
 
 ## Audit events
 

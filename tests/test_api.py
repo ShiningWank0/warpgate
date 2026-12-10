@@ -157,6 +157,20 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={404},
     ),
     AdminApiTestCase(
+        id="get_operational_settings",
+        permission="config_edit",
+        call=lambda api, r: api.get_operational_settings_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="update_operational_settings",
+        permission="config_edit",
+        call=lambda api, r: api.update_operational_settings_with_http_info(
+            sdk.OperationalSettingsUpdate()
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="get_discord_settings",
         permission="config_edit",
         call=lambda api, r: api.get_discord_settings_with_http_info(),

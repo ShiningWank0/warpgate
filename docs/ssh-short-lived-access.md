@@ -14,6 +14,11 @@ ssh:
 | `session_open_timeout` | When the gateway accepts the incoming connection | Once authentication to the target finishes. Includes target selection, approval and host-key prompts |
 | `session_max_age` | When authentication to the target finishes | When the limit elapses, including during commands and file transfers |
 
+Both limits can also be set under *Config → SSH* in the admin interface; a
+value saved there wins over the file and applies to new connections. While
+`ticket_max_ttl` is set, neither can be saved as unlimited there (see
+[operational settings](operational-settings.md)).
+
 The example accepts only finite-lifetime tickets with one use remaining on
 the native SSH listener. Web SSH is disabled by this policy so it cannot
 open a separate connection under the user's persistent credentials. The

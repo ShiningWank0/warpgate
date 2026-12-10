@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.3-8-gffa8593b-modified"
+    "version": "v0.31.1-fork.4-20-g6aa96424-modified"
   },
   "servers": [
     {
@@ -6791,6 +6791,74 @@
         "operationId": "update_slack_settings"
       }
     },
+    "/operational-settings": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalSettingsView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_operational_settings"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationalSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalSettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_operational_settings"
+      }
+    },
     "/masked-secrets": {
       "get": {
         "responses": {
@@ -10633,6 +10701,74 @@
           "ForcedOn",
           "ForcedOff"
         ]
+      },
+      "OperationalSettingSource": {
+        "type": "string",
+        "description": "Where the value in force comes from",
+        "enum": [
+          "web",
+          "file"
+        ]
+      },
+      "OperationalSettingView": {
+        "type": "object",
+        "title": "OperationalSettingView",
+        "required": [
+          "key",
+          "value",
+          "file_value",
+          "source"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The setting's name in the configuration file, such as `log.retention`"
+          },
+          "value": {
+            "description": "The value in force. Durations are strings such as `7d`; `null` is no\nlimit"
+          },
+          "file_value": {
+            "description": "The configuration file's value, in the same form"
+          },
+          "source": {
+            "$ref": "#/components/schemas/OperationalSettingSource"
+          }
+        }
+      },
+      "OperationalSettingsUpdate": {
+        "type": "object",
+        "title": "OperationalSettingsUpdate",
+        "properties": {
+          "values": {
+            "type": "object",
+            "description": "Values to save, by key. A saved value wins over the file. Durations\nare strings such as `30m`, `12h` or `7d`; `null` is no limit where\nthe setting allows it.",
+            "default": {},
+            "additionalProperties": {}
+          },
+          "reset": {
+            "type": "array",
+            "description": "Keys whose saved value is removed, so that the file applies again",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OperationalSettingsView": {
+        "type": "object",
+        "title": "OperationalSettingsView",
+        "required": [
+          "settings"
+        ],
+        "properties": {
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationalSettingView"
+            }
+          }
+        }
       },
       "PaginatedResponse_AgentReportSummary": {
         "type": "object",

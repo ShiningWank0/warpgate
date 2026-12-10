@@ -15,6 +15,7 @@ mod fork_name_checks;
 mod fork_target_keys;
 mod gitops;
 mod masked_secrets;
+mod operational_settings;
 mod recording_keys;
 mod secret_backends;
 // The per-permission `require` gate, `PermissionGranted`, and the cluster variant are consumed
@@ -116,7 +117,7 @@ pub fn get() -> impl OpenApi {
             gitops::Api,
             discord::Api,
             slack::Api,
-            chat_settings::Api,
+            (chat_settings::Api, operational_settings::Api),
             masked_secrets::Api,
             recording_keys::Api,
         ),

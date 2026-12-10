@@ -12,6 +12,7 @@ use uuid::Uuid;
 use warpgate_aws::S3StorageConfig;
 use warpgate_azure::AzureBlobConfig;
 use warpgate_common::auth::CredentialKind;
+use warpgate_common::setting_overrides::SettingOverrides;
 use warpgate_common::{
     MaybeSecretRef, PasswordPolicy, Protocol, StoredSecret, StoredSecrets, UserAuthCredential,
     UserRequireCredentialsPolicy,
@@ -387,6 +388,10 @@ pub struct Model {
     pub gitops_webhook_secret: Option<StoredSecret>,
     /// Whether a sync deletes managed resources that are gone from the source
     pub gitops_prune: bool,
+    /// Serialized [`SettingOverrides`]: configuration-file settings saved
+    /// over in the admin interface
+    #[sea_orm(column_type = "Text")]
+    pub setting_overrides: String,
 }
 
 impl Model {
@@ -502,6 +507,13 @@ impl Model {
     pub fn default_credential_policy(&self) -> serde_json::Result<UserRequireCredentialsPolicy> {
         serde_json::from_str(&self.default_credential_policy)
     }
+
+    /// The configuration-file settings saved over in the admin interface.
+    /// Errors (rather than falling back to the file) if the stored value
+    /// can't be read.
+    pub fn setting_overrides(&self) -> serde_json::Result<SettingOverrides> {
+        SettingOverrides::parse(&self.setting_overrides)
+    }
 }
 
 impl Entity {
@@ -615,6 +627,7 @@ mod tests {
             gitops_sync_on_startup: true,
             gitops_webhook_secret: None,
             gitops_prune: false,
+            setting_overrides: "{}".into(),
         }
     }
 

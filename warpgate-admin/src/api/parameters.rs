@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use warpgate_aws::S3Storage;
 use warpgate_azure::AzureBlobStorage;
+use warpgate_common::setting_overrides::SettingOverrides;
 use warpgate_common::{
     AdminPermission, PasswordPolicy, StoredSecret, StoredSecrets, UserRequireCredentialsPolicy,
     WarpgateError,
@@ -248,15 +249,19 @@ impl StoredSecrets for ParameterValues {
     }
 }
 
-/// The API view plus the webhook secret, which the API never returns
+/// The API view plus the webhook secret, which the API never returns, and
+/// the configuration-file settings saved over in the admin interface
+/// (`operational_settings`)
 #[derive(Serialize)]
 struct AuditedParameters {
     #[serde(flatten)]
     values: ParameterValues,
     gitops_webhook_secret: Option<StoredSecret>,
+    setting_overrides: SettingOverrides,
 }
 
-struct Audit<'a>(&'a Parameters::Model);
+/// The audit of a change to the parameters row (`ResourceChanged1`)
+pub(super) struct Audit<'a>(pub(super) &'a Parameters::Model);
 
 impl Audited for Audit<'_> {
     fn subject(&self) -> Subject {
@@ -271,13 +276,16 @@ impl Audited for Audit<'_> {
         &self,
         _db: &C,
     ) -> Result<ComparableValues, WarpgateError> {
+        let setting_overrides = self.0.setting_overrides()?;
         let stored = AuditedParameters {
             values: ParameterValues::stored(self.0)?,
             gitops_webhook_secret: self.0.gitops_webhook_secret.clone(),
+            setting_overrides: setting_overrides.clone(),
         };
         let mut redacted = AuditedParameters {
             values: ParameterValues::stored(self.0)?,
             gitops_webhook_secret: None,
+            setting_overrides,
         };
         redacted.values.redact();
         audit::columns(&stored, &redacted)

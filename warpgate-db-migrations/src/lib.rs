@@ -151,6 +151,7 @@ mod mfork00029_account_disabled;
 mod mfork00030_approval_cancel;
 mod mfork00031_discord_login_approvals;
 mod mfork00032_discord_approval_cancel;
+mod mfork00036_setting_overrides;
 
 pub(crate) mod helpers;
 
@@ -299,6 +300,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00030_approval_cancel::Migration),
             Box::new(mfork00031_discord_login_approvals::Migration),
             Box::new(mfork00032_discord_approval_cancel::Migration),
+            Box::new(mfork00036_setting_overrides::Migration),
         ]
     }
 }
@@ -540,7 +542,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 22] = [
+    const FORK_AFTER_V0311: [&str; 23] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -563,6 +565,7 @@ mod tests {
         "mfork00030_approval_cancel",
         "mfork00031_discord_login_approvals",
         "mfork00032_discord_approval_cancel",
+        "mfork00036_setting_overrides",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:

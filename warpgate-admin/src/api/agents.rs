@@ -464,13 +464,8 @@ impl Api {
         if find_agent(db, id.0).await?.is_none() {
             return Ok(CreateAgentCredentialResponse::NotFound);
         }
-        let max_lifetime = admin
-            .services()
-            .config
-            .lock()
-            .await
-            .store
-            .agents
+        let max_lifetime = warpgate_core::setting_overrides::agents(admin.services())
+            .await?
             .credential_max_lifetime;
         match create_agent_credential(
             db,
