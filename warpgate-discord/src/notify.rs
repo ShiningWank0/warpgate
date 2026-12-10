@@ -19,7 +19,6 @@ use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
 use warpgate_core::approval_cancel::role_approval_state;
-use warpgate_core::secret_masking::mask_str;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
@@ -30,7 +29,7 @@ use warpgate_db_entities::{
 
 use crate::interactions::{approve_custom_id, chat_request};
 use crate::lang::{self, Msg};
-use crate::text::{inline, message};
+use crate::text::{inline, message, shown_text};
 use crate::{Bot, Settings, http};
 
 pub const KIND_REQUEST: &str = "ticket_request";
@@ -398,11 +397,6 @@ fn link(s: &Settings, fragment: &str) -> Option<String> {
     s.admin_url
         .as_ref()
         .map(|base| format!("<{base}#{fragment}>"))
-}
-
-/// Untrusted text as a message shows it: secrets masked, one line, bounded
-pub(crate) fn shown_text(text: &str, max_chars: usize) -> String {
-    inline(&mask_str(text), max_chars)
 }
 
 /// Target names as a message shows them: the first few, then how many more

@@ -22,7 +22,6 @@ use uuid::Uuid;
 use warpgate_common::ChatLanguage;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
-use warpgate_core::secret_masking::mask_str;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
@@ -33,7 +32,7 @@ use warpgate_db_entities::{
 use crate::api::ApiError;
 use crate::lang::{self, Msg};
 use crate::press::{Action, button_value, chat_request};
-use crate::text::{admin_link, fields, inline, plain};
+use crate::text::{admin_link, fields, plain, shown_text};
 use crate::{Bot, Settings};
 
 /// Rows committed late are still seen: each scan looks this far behind.
@@ -161,11 +160,6 @@ fn duration_text(l: ChatLanguage, request: &TicketRequest::Model) -> String {
         Some(s) => fill(Msg::Seconds.text(l), &[("n", &s.to_string())]),
         None => Msg::NotLimited.text(l).into(),
     }
-}
-
-/// Untrusted text as a post shows it: secrets masked, one line, bounded
-pub(crate) fn shown_text(text: &str, max_chars: usize) -> String {
-    inline(&mask_str(text), max_chars)
 }
 
 /// Target names as a post shows them: the first few, then how many more

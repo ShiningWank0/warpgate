@@ -48,11 +48,10 @@ use warpgate_db_entities::SessionApprovalRequest::{
 use warpgate_db_entities::{SlackLoginPost, SlackUserLink, User};
 
 use crate::lang::{self, Msg};
-use crate::notify::shown_text;
 use crate::press::{
     LoginAction, Press, Refusal, check_login_message, check_login_origin, login_button_value,
 };
-use crate::text::{fields, plain};
+use crate::text::{fields, plain, shown_text};
 use crate::{Bot, Settings};
 
 const SCAN_LIMIT: u64 = 200;

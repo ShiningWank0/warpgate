@@ -5,6 +5,8 @@
 //! Messages are also sent with `allowed_mentions: {"parse": []}` so that
 //! nothing pings even if something slipped through here.
 
+use warpgate_core::secret_masking::mask_str;
+
 /// Characters Discord's markdown gives a meaning to. Each is escaped with a
 /// backslash.
 const MARKDOWN: &[char] = &[
@@ -55,6 +57,25 @@ pub fn inline(text: &str, max_chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Untrusted text as a message shows it. The steps run in this order, here
+/// only, so that no call site can run them in another: invisible format
+/// characters are removed, then registered secret values are masked, then
+/// [`inline`] makes the text one line and cuts it to `max_chars`. Removing
+/// first means a value written with an invisible character in it is still
+/// found; cutting last means a value the cut would split is already
+/// replaced.
+pub fn shown_text(text: &str, max_chars: usize) -> String {
+    inline(&masked(text), max_chars)
+}
+
+/// `text` without invisible format characters, with registered secret
+/// values masked; not made one line or cut. For text that is reshaped
+/// before [`inline`]; everything else uses [`shown_text`].
+pub fn masked(text: &str) -> String {
+    let visible: String = text.chars().filter(|c| !is_invisible_format(*c)).collect();
+    mask_str(&visible).into_owned()
 }
 
 /// Unicode format characters (category Cf) that change how surrounding text

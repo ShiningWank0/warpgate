@@ -49,9 +49,9 @@ use warpgate_db_entities::{
 
 use crate::lang::{self, Msg};
 use crate::logins::shown_time;
-use crate::notify::{ReplyError, shown_text};
+use crate::notify::ReplyError;
 use crate::press::{Press, Refusal, check_place, on_message};
-use crate::text::plain;
+use crate::text::{plain, shown_text};
 use crate::{Bot, Settings};
 
 pub const CANCEL_ACTION: &str = "wg_cancel";
