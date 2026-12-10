@@ -126,17 +126,23 @@ impl LoginProtectionCache {
             .cloned()
     }
 
-    /// Record a block in the cache.
+    /// Record a block in the cache, dropping the blocks that have expired so
+    /// that what the cache holds does not depend on [`Self::clear_expired`].
     pub async fn block_ip(&self, ip: IpAddr, info: IpBlockInfo) {
-        self.blocked_ips.write().await.insert(ip, info);
+        let now = OffsetDateTime::now_utc();
+        let mut blocked_ips = self.blocked_ips.write().await;
+        blocked_ips.retain(|_, info| info.expires_at > now);
+        blocked_ips.insert(ip, info);
     }
 
-    /// Record a lockout in the cache.
+    /// Record a lockout in the cache, dropping the lockouts that have expired
+    /// (a lockout without an expiry stays) so that what the cache holds does
+    /// not depend on [`Self::clear_expired`].
     pub async fn lock_user(&self, username: String, info: UserLockInfo) {
-        self.locked_users
-            .write()
-            .await
-            .insert(username.to_lowercase(), info);
+        let now = OffsetDateTime::now_utc();
+        let mut locked_users = self.locked_users.write().await;
+        locked_users.retain(|_, info| lockout_active(info.expires_at, now));
+        locked_users.insert(username.to_lowercase(), info);
     }
 
     /// Remove a block from the cache.
@@ -224,6 +230,67 @@ mod tests {
         // ...and unlocking under a different case must still clear it.
         cache.unlock_user("aDmIn").await;
         assert!(cache.is_user_locked("Admin").await.is_none());
+    }
+
+    fn ip_block_for(ip: &str, expires_at: OffsetDateTime) -> (IpAddr, IpBlockInfo) {
+        let ip: IpAddr = ip.parse().unwrap();
+        let mut info = ip_block(expires_at);
+        info.ip_address = ip;
+        (ip, info)
+    }
+
+    // `clear_expired` is never called in these: a new entry alone drops the
+    // expired ones.
+    #[tokio::test]
+    async fn test_block_ip_drops_expired_blocks_and_keeps_live_ones() {
+        let cache = LoginProtectionCache::new();
+        let now = OffsetDateTime::now_utc();
+        let (expired, info) = ip_block_for("10.0.0.1", now - time::Duration::seconds(1));
+        cache.block_ip(expired, info).await;
+        let (live, info) = ip_block_for("10.0.0.2", now + time::Duration::hours(1));
+        cache.block_ip(live, info).await;
+        assert!(!cache.blocked_ips.read().await.contains_key(&expired));
+
+        let (new, info) = ip_block_for("10.0.0.3", now + time::Duration::hours(1));
+        cache.block_ip(new, info).await;
+
+        let blocked_ips = cache.blocked_ips.read().await;
+        assert_eq!(blocked_ips.len(), 2);
+        assert!(blocked_ips.contains_key(&live));
+        assert!(blocked_ips.contains_key(&new));
+        drop(blocked_ips);
+        assert!(cache.is_ip_blocked(&live).await.is_some());
+        assert!(cache.is_ip_blocked(&expired).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_lock_user_drops_expired_lockouts_and_keeps_live_and_permanent_ones() {
+        let cache = LoginProtectionCache::new();
+        let now = OffsetDateTime::now_utc();
+        cache
+            .lock_user(
+                "expired".to_string(),
+                user_lock(Some(now - time::Duration::seconds(1))),
+            )
+            .await;
+        cache
+            .lock_user(
+                "live".to_string(),
+                user_lock(Some(now + time::Duration::hours(1))),
+            )
+            .await;
+        cache
+            .lock_user("Permanent".to_string(), user_lock(None))
+            .await;
+
+        let locked_users = cache.locked_users.read().await;
+        assert_eq!(locked_users.len(), 2);
+        assert!(locked_users.contains_key("live"));
+        assert!(locked_users.contains_key("permanent"));
+        drop(locked_users);
+        assert!(cache.is_user_locked("live").await.is_some());
+        assert!(cache.is_user_locked("PERMANENT").await.is_some());
+        assert!(cache.is_user_locked("expired").await.is_none());
     }
 
     #[tokio::test]

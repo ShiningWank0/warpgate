@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
 use tokio::sync::{Mutex, broadcast};
+use tokio::time::Instant;
 use tracing::error;
 use warpgate_common::auth::{AuthResult, AuthState, CredentialKind, CredentialPolicy};
 use warpgate_common::helpers::ipnet::WarpgateIpNet;
@@ -254,16 +255,6 @@ impl AuthStateStore {
         self.store.contains_key(id)
     }
 
-    /// Returns cloned `Arc` handles to every stored [`AuthState`].
-    ///
-    /// This only clones the handles and never locks the inner states, so the
-    /// store lock is held for the shortest possible time. Callers can then
-    /// inspect each state (which requires locking it) *after* releasing the
-    /// store lock, avoiding lock convoys on the store under concurrent logins.
-    pub fn snapshot_states(&self) -> Vec<Arc<Mutex<AuthState>>> {
-        self.store.values().map(|auth| auth.0.clone()).collect()
-    }
-
     pub fn get(&self, id: &UserSessionId) -> Option<Arc<Mutex<AuthState>>> {
         self.store.get(id).map(|x| x.0.clone())
     }
@@ -372,6 +363,9 @@ impl AuthStateStore {
             state_change_tx,
         );
         let state_arc = Arc::new(Mutex::new(state));
+        // Expired entries go here as well as in `vacuum`, so what the store
+        // holds does not depend on the cleanup loop running
+        self.vacuum();
         self.store.insert(id, (state_arc.clone(), Instant::now()));
 
         let request_sink = self.request_sink.clone();
@@ -442,10 +436,17 @@ impl AuthStateStore {
         }
     }
 
+    /// Drops every entry older than [`TIMEOUT`]. Runs from the cleanup loop and
+    /// on every [`AuthStateStore::create`].
     pub fn vacuum(&mut self) {
         self.store
-            .retain(|_, (_, started_at)| started_at.elapsed() < *TIMEOUT);
+            .retain(|_, (_, started_at)| !entry_expired(*started_at));
     }
+}
+
+/// Whether an entry stored at `started_at` is past [`TIMEOUT`].
+fn entry_expired(started_at: Instant) -> bool {
+    started_at.elapsed() >= *TIMEOUT
 }
 
 #[cfg(test)]
@@ -542,6 +543,72 @@ mod tests {
 
         store.remove_if_same(&session_id, &second);
         assert!(!store.contains_key(&session_id));
+    }
+
+    // The cleanup loop never runs in these: a new attempt alone drops the
+    // expired entries.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_attempt_drops_expired_entries_and_keeps_live_ones() {
+        let mut store = AuthStateStore::without_request_recording();
+        let user = test_user();
+        let old_id = UserSessionId(Uuid::new_v4());
+        let live_id = UserSessionId(Uuid::new_v4());
+        let new_id = UserSessionId(Uuid::new_v4());
+
+        let _old = create_for(&mut store, &user, &old_id);
+        tokio::time::advance(*TIMEOUT - Duration::from_secs(30)).await;
+        let _live = create_for(&mut store, &user, &live_id);
+        // Still before the old entry's timeout: nothing goes
+        let _probe = create_for(&mut store, &user, &new_id);
+        assert!(store.contains_key(&old_id));
+
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let new = create_for(&mut store, &user, &new_id);
+
+        assert!(!store.contains_key(&old_id));
+        assert!(store.contains_key(&live_id));
+        assert!(Arc::ptr_eq(&store.get(&new_id).unwrap(), &new));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_entry_s_holder_still_sees_its_outcome() {
+        let mut store = AuthStateStore::without_request_recording();
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+
+        let state = create_for(&mut store, &user, &session_id);
+        tokio::time::advance(*TIMEOUT - Duration::from_secs(60)).await;
+        let waiter = {
+            let state = state.clone();
+            tokio::spawn(async move { wait_for_auth_completion(&state).await })
+        };
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let _other = create_for(&mut store, &user, &UserSessionId(Uuid::new_v4()));
+        assert!(!store.contains_key(&session_id));
+
+        state.lock().await.reject();
+        assert!(matches!(waiter.await.unwrap(), AuthResult::Rejected));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_entry_s_state_is_freed_with_its_last_holder() {
+        let mut store = AuthStateStore::without_request_recording();
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+
+        let state = create_for(&mut store, &user, &session_id);
+        let watched = Arc::downgrade(&state);
+        tokio::time::advance(*TIMEOUT).await;
+        let _other = create_for(&mut store, &user, &UserSessionId(Uuid::new_v4()));
+        assert!(!store.contains_key(&session_id));
+
+        // The store no longer keeps the state alive: it goes with the last
+        // handle outside it
+        assert!(watched.upgrade().is_some());
+        drop(state);
+        assert!(watched.upgrade().is_none());
     }
 
     #[tokio::test]
