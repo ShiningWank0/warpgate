@@ -185,6 +185,19 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_background_tasks",
+        permission="config_edit",
+        call=lambda api, r: api.get_background_tasks_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        # Not stopped: nothing to start
+        id="start_background_task",
+        permission="config_edit",
+        call=lambda api, r: api.start_background_task_with_http_info("cleanup"),
+        expected_statuses={409},
+    ),
+    AdminApiTestCase(
         id="get_discord_comments",
         permission="sessions_view",
         call=lambda api, r: api.get_discord_comments_with_http_info(
@@ -1448,6 +1461,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="get_masked_secrets",
         permission="config_edit",
         call=lambda api, r: api.get_masked_secrets_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_masked_secrets_state",
+        permission="config_edit",
+        call=lambda api, r: api.get_masked_secrets_state_with_http_info(),
         expected_statuses={200},
     ),
     AdminApiTestCase(

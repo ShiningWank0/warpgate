@@ -265,16 +265,56 @@ pub async fn reload<C: ConnectionTrait>(db: &C) -> Result<(), WarpgateError> {
     Ok(())
 }
 
+/// How many stored values of existing secrets cannot be decrypted (a key
+/// that is not in force): [`reload`] leaves them out, so they are not
+/// masked. Neither a value nor a secret's name is returned or logged here.
+pub async fn undecryptable_values<C: ConnectionTrait>(db: &C) -> Result<u64, WarpgateError> {
+    let secrets: std::collections::HashSet<Uuid> = MaskedSecret::Entity::find()
+        .select_only()
+        .column(MaskedSecret::Column::Id)
+        .into_tuple()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+    let stored: Vec<(Uuid, String)> = MaskedSecretValue::Entity::find()
+        .select_only()
+        .column(MaskedSecretValue::Column::SecretId)
+        .column(MaskedSecretValue::Column::Value)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(stored
+        .into_iter()
+        .filter(|(secret_id, _)| secrets.contains(secret_id))
+        .filter(|(_, value)| {
+            StoredSecret::new(Secret::new(value.clone()))
+                .reveal()
+                .is_err()
+        })
+        .count() as u64)
+}
+
 /// Reloads the registry every [`RELOAD_INTERVAL`]
 pub fn spawn_reloader(db: sea_orm::DatabaseConnection) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(RELOAD_INTERVAL);
-        loop {
-            interval.tick().await;
-            if let Err(error) = reload(&db).await {
-                warn!("Failed to reload the masked secrets: {error}");
-            }
-        }
+        crate::background_tasks::keep(
+            crate::background_tasks::MASKING_RELOAD,
+            "masked secrets reload",
+            || {
+                let db = db.clone();
+                async move {
+                    let mut interval = tokio::time::interval(RELOAD_INTERVAL);
+                    loop {
+                        interval.tick().await;
+                        if let Err(error) = reload(&db).await {
+                            warn!("Failed to reload the masked secrets: {error}");
+                        }
+                    }
+                }
+            },
+        )
+        .await;
     });
 }
 
@@ -443,6 +483,33 @@ mod tests {
         .unwrap();
     }
 
+    /// Values that cannot be decrypted are counted; readable ones are not
+    #[tokio::test]
+    async fn undecryptable_values_are_counted() {
+        let db = db().await;
+        assert_eq!(undecryptable_values(&db).await.unwrap(), 0);
+        let secret = register(&db, "counted", "counted-value-01").await;
+        assert_eq!(undecryptable_values(&db).await.unwrap(), 0);
+        add_stored(
+            &db,
+            &secret,
+            "wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+        )
+        .await;
+        add_stored(
+            &db,
+            &secret,
+            "wgenc:v1:abcdef12:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into(),
+        )
+        .await;
+        assert_eq!(undecryptable_values(&db).await.unwrap(), 2);
+        MaskedSecret::Entity::delete_by_id(secret.id)
+            .exec(&db)
+            .await
+            .unwrap();
+        assert_eq!(undecryptable_values(&db).await.unwrap(), 0);
+    }
+
     // One test: the registry is global to the process
     #[tokio::test]
     async fn the_registry_follows_the_table_and_streams_follow_the_registry() {
@@ -455,6 +522,10 @@ mod tests {
         // A value registered while a stream is open is masked from then on
         let row = register(&db, "first", VALUE).await;
         reload(&db).await.unwrap();
+        // What the admin interface shows of a stopped background task too
+        assert!(
+            !crate::background_tasks::shown_text(format!("panicked with {VALUE}")).contains(VALUE)
+        );
         let before = generation();
         assert_eq!(
             mask_str(&format!("x {VALUE} y")),

@@ -8,6 +8,7 @@ use warpgate_common::helpers::fs::secure_file;
 use warpgate_common::{
     GlobalParams, WarpgateConfig, WarpgateConfigStore, clear_config_warnings, emit_config_warning,
 };
+use warpgate_core::background_tasks::End;
 
 pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig> {
     clear_config_warnings();
@@ -131,63 +132,108 @@ fn check_and_migrate_config(store: &mut yaml_serde::Value) {
     }
 }
 
+type ConfigEvents = mpsc::Receiver<notify::Result<notify::Event>>;
+
+/// Starts watching the config file. Its events arrive on the returned
+/// receiver while the returned watcher is kept.
+fn watch_file(params: &GlobalParams) -> Result<(notify::RecommendedWatcher, ConfigEvents)> {
+    let (tx, rx) = mpsc::channel(16);
+    let mut watcher = recommended_watcher(move |res| {
+        let _ = tx.blocking_send(res);
+    })?;
+    watcher.watch(params.config_path().as_ref(), RecursiveMode::NonRecursive)?;
+    Ok((watcher, rx))
+}
+
 /// Watch the config file and push each successfully reloaded [`WarpgateConfig`]
 /// onto a [`watch`] channel. The `config` mutex remains the canonical store that
 /// existing readers lock; the returned receiver is the change stream that drives
 /// realtime consumers such as the port-listener supervisors.
+///
+/// Fails when the file cannot be watched at startup. If the watch stops
+/// later, that is recorded as a stopped background task, and an
+/// administrator starts it again.
 pub async fn watch_config(
     params: &GlobalParams,
     config: Arc<Mutex<WarpgateConfig>>,
 ) -> Result<watch::Receiver<WarpgateConfig>> {
     let params = params.clone();
 
-    let (tx, mut rx) = mpsc::channel(16);
-    let mut watcher = recommended_watcher(move |res| {
-        let _ = tx.blocking_send(res);
-    })?;
-    watcher.watch(params.config_path().as_ref(), RecursiveMode::NonRecursive)?;
+    // The first run uses the watch started here, so a file that cannot be
+    // watched still fails startup; a run started again watches anew
+    let first = std::sync::Mutex::new(Some(watch_file(&params)?));
 
     let (tx2, rx2) = watch::channel(config.lock().await.clone());
+    let tx2 = Arc::new(tx2);
     tokio::spawn(async move {
-        let _watcher = watcher; // avoid dropping the watcher
-        loop {
-            // Block until a modify event, then debounce: editors emit several
-            // events per save, so wait for 500ms of quiet before reloading once.
-            match rx.recv().await {
-                Some(Ok(event)) if event.kind.is_modify() => {}
-                Some(Ok(_)) => continue,
-                Some(Err(error)) => {
-                    error!(?error, "Failed to watch config");
-                    continue;
-                }
-                None => {
-                    error!("Config watch failed");
-                    break;
-                }
-            }
-            while let Ok(pending) =
-                tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv()).await
-            {
-                match pending {
-                    Some(Err(error)) => error!(?error, "Failed to watch config"),
-                    None => return,
-                    Some(Ok(_)) => {} // more activity, keep debouncing
-                }
-            }
-
-            match load_config(&params, true) {
-                Ok(new_config) => {
-                    *(config.lock().await) = new_config.clone();
-                    let _ = tx2.send(new_config);
-                    info!("Reloaded config");
-                }
-                Err(error) => error!(?error, "Failed to reload config"),
-            }
-        }
+        warpgate_core::background_tasks::keep(
+            warpgate_core::background_tasks::CONFIG_WATCH,
+            "config file watch",
+            || {
+                let first = first.lock().ok().and_then(|mut first| first.take());
+                let params = params.clone();
+                let config = config.clone();
+                let tx2 = tx2.clone();
+                async move { follow_config(first, params, config, tx2).await }
+            },
+        )
+        .await;
     });
 
     Ok(rx2)
 }
+
+async fn follow_config(
+    first: Option<(notify::RecommendedWatcher, ConfigEvents)>,
+    params: GlobalParams,
+    config: Arc<Mutex<WarpgateConfig>>,
+    tx2: Arc<watch::Sender<WarpgateConfig>>,
+) -> End {
+    let (watcher, mut rx) = match first {
+        Some(first) => first,
+        None => match watch_file(&params) {
+            Ok(started) => started,
+            Err(error) => return End::Failed(format!("could not watch the config file: {error}")),
+        },
+    };
+    let _watcher = watcher; // avoid dropping the watcher
+    loop {
+        // Block until a modify event, then debounce: editors emit several
+        // events per save, so wait for 500ms of quiet before reloading once.
+        match rx.recv().await {
+            Some(Ok(event)) if event.kind.is_modify() => {}
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => {
+                error!(?error, "Failed to watch config");
+                continue;
+            }
+            None => {
+                error!("Config watch failed");
+                return End::Failed(WATCH_ENDED.into());
+            }
+        }
+        while let Ok(pending) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv()).await
+        {
+            match pending {
+                Some(Err(error)) => error!(?error, "Failed to watch config"),
+                None => return End::Failed(WATCH_ENDED.into()),
+                Some(Ok(_)) => {} // more activity, keep debouncing
+            }
+        }
+
+        match load_config(&params, true) {
+            Ok(new_config) => {
+                *(config.lock().await) = new_config.clone();
+                let _ = tx2.send(new_config);
+                info!("Reloaded config");
+            }
+            Err(error) => error!(?error, "Failed to reload config"),
+        }
+    }
+}
+
+const WATCH_ENDED: &str = "the config file watch ended";
 
 #[cfg(test)]
 mod tests {

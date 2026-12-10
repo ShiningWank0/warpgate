@@ -65,6 +65,14 @@ pub struct SlackApi {
     tokens: Tokens,
 }
 
+#[cfg(test)]
+impl SlackApi {
+    /// The bot token this client sends (tests only)
+    pub fn bot_token(&self) -> &str {
+        self.tokens.bot.expose_secret()
+    }
+}
+
 /// An error code from Slack as it may be logged: short, lowercase ASCII.
 fn error_code(value: &Value) -> String {
     match crate::at(value, "/error").as_str() {

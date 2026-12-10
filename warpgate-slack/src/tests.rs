@@ -34,6 +34,7 @@ use warpgate_common::{
     WarpgateConfigStore,
 };
 use warpgate_core::approvals::ApprovalDecision;
+use warpgate_core::background_tasks::{self, Group, SLACK};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
@@ -143,10 +144,10 @@ impl FakeApi {
             body: body.clone(),
         });
         // The tokens the fake workspace knows
-        let bot = [BOT_TOKEN, "xoxb-second-bot-token"]
+        let bot = [BOT_TOKEN, "xoxb-second-bot-token", STOP_BOT_TOKEN]
             .iter()
             .any(|t| auth == format!("Bearer {t}"));
-        let app = [APP_TOKEN, "xapp-second-app-token"]
+        let app = [APP_TOKEN, "xapp-second-app-token", STOP_APP_TOKEN]
             .iter()
             .any(|t| auth == format!("Bearer {t}"));
         match method {
@@ -835,7 +836,7 @@ async fn requests_and_buttons_through_the_proxy() {
     notify::run_once(&bot).await.unwrap();
     assert_eq!(fake.calls("chat.postMessage").await.len(), 3);
 
-    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -1143,7 +1144,7 @@ async fn a_refusing_proxy_leads_to_no_direct_connection() {
     notify::run_once(&bot).await.unwrap();
     let id = request(&db, agent, listed).await;
     notify::run_once(&bot).await.unwrap();
-    let _socket = crate::start_socket(bot.clone(), net);
+    let _socket = crate::start_socket(bot.clone(), net, quiet_group());
     eventually("two refused CONNECTs", || {
         let proxied = proxied.clone();
         async move { proxied.connects.lock().await.len() >= 2 }
@@ -1185,7 +1186,7 @@ async fn direct_connection_and_a_refused_socket_url() {
         "wss://evil.test/link/".to_string(),
     ]);
     let bot = bot_with(&db, &net, slack_config(None));
-    let _socket = crate::start_socket(bot.clone(), net);
+    let _socket = crate::start_socket(bot.clone(), net, quiet_group());
     let _conn = tokio::time::timeout(Duration::from_secs(15), conns.recv())
         .await
         .unwrap()
@@ -1291,7 +1292,7 @@ async fn japanese_posts_updates_and_refusals() {
         "Warpgate の管理画面で承認・却下してください（無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます）。"
     ));
 
-    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -1481,6 +1482,7 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         }
     };
 
+    let _one = SUPERVISOR.lock().await;
     // Tokens saved in the admin interface; the channel from the file
     save(&db, json!({}), BOT_TOKEN, APP_TOKEN).await;
     let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
@@ -1641,6 +1643,114 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(fake.calls("apps.connections.open").await.len(), 3);
     assert_eq!(fake.calls("chat.postMessage").await.len(), before);
+    // Every connection above was replaced or stopped on purpose: none of
+    // that is a stop by an unexpected error
+    assert_eq!(background_tasks::stopped(SLACK), None);
+    supervisor.abort();
+}
+
+/// The tokens of the bot `a_stopped_task_is_shown_and_not_started_again`
+/// makes panic; no other test uses them.
+const STOP_BOT_TOKEN: &str = "xoxb-stop-test-token";
+const STOP_APP_TOKEN: &str = "xapp-stop-test-token";
+
+/// One supervisor at a time: they share the status and the record of stops.
+static SUPERVISOR: Mutex<()> = Mutex::const_new(());
+
+/// A group for tasks started by a test itself: they end with the test,
+/// which is not reported as a stop.
+pub(crate) fn quiet_group() -> Arc<Group> {
+    let group = Group::new(SLACK);
+    group.retire();
+    Arc::new(group)
+}
+
+/// A task of the running app panics: the stop is recorded with where and
+/// what (the token replaced, on one line), the rest of the app is stopped,
+/// nothing starts it again (not a while, not a save), and starting it in
+/// the admin interface does.
+#[tokio::test]
+async fn a_stopped_task_is_shown_and_not_started_again() {
+    let _one = SUPERVISOR.lock().await;
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let test = TestNet {
+        tls: tls.client.clone(),
+        api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+        direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+    };
+    let store = WarpgateConfigStore {
+        slack: slack_config(None),
+        ..Default::default()
+    };
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        secrets: Arc::new(FakeSecrets::default()),
+        services: None,
+        test: Some(test),
+    };
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    save(&db, json!({}), STOP_BOT_TOKEN, STOP_APP_TOKEN).await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    let _conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("running", || async {
+        crate::status() == crate::Status::Running { problem: None }
+    })
+    .await;
+
+    // Only this test's bot takes it: other tests run bots at the same time
+    *crate::TEST_PANIC.lock().unwrap() = Some((
+        STOP_BOT_TOKEN.into(),
+        format!("posting broke with {STOP_BOT_TOKEN}\nand more"),
+    ));
+    eventually("stopped", || async {
+        background_tasks::stopped(SLACK).is_some()
+    })
+    .await;
+    let stopped = background_tasks::stopped(SLACK).unwrap();
+    assert!(
+        stopped
+            .location
+            .as_deref()
+            .is_some_and(|l| l.replace('\\', "/").contains("warpgate-slack/src/lib.rs:")),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.message, "posting broke with [token] and more");
+
+    // Nothing runs: no post, no new connection, not after a while and not
+    // after the settings are saved
+    let posts = fake.calls("chat.postMessage").await.len();
+    request(&db, agent, listed).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    save(&db, json!({}), STOP_BOT_TOKEN, STOP_APP_TOKEN).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(fake.calls("chat.postMessage").await.len(), posts);
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 1);
+    assert_eq!(background_tasks::stopped(SLACK), Some(stopped));
+
+    // Started again by an administrator: a new connection, and the request
+    // waiting meanwhile is posted
+    background_tasks::start(SLACK).unwrap();
+    let _conn2 = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("posted", || async {
+        fake.calls("chat.postMessage").await.len() > posts
+    })
+    .await;
+    assert_eq!(background_tasks::stopped(SLACK), None);
+    assert_eq!(
+        background_tasks::start(SLACK),
+        Err(background_tasks::StartError::NotStopped)
+    );
     supervisor.abort();
 }
 
@@ -1672,7 +1782,7 @@ async fn old_channels_and_retired_connections_decide_nothing() {
     let second = request(&db, agent, listed).await;
     notify::run_once(&bot).await.unwrap();
 
-    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -1729,6 +1839,7 @@ async fn old_channels_and_retired_connections_decide_nothing() {
             proxy: None,
         },
         bot: bot.clone(),
+        group: quiet_group(),
         tasks: vec![],
     });
     assert!(bot.settings().await.is_none());
@@ -2139,7 +2250,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         .to_string();
     assert!(old_value.starts_with(&format!("wg:approve:{id}:0:")));
 
-    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -2753,7 +2864,7 @@ async fn login_approvals_are_posted_and_decided_once() {
     assert!(has_buttons(body));
     assert!(!body.to_string().contains("CD34"));
 
-    let _socket = crate::start_socket(bot.clone(), net.clone());
+    let _socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -3058,7 +3169,7 @@ async fn connected(
     net: &Net,
     conns: &mut mpsc::Receiver<Conn>,
 ) -> (Conn, Vec<tokio::task::JoinHandle<()>>) {
-    let socket = crate::start_socket(bot.clone(), net.clone());
+    let socket = crate::start_socket(bot.clone(), net.clone(), quiet_group());
     let conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
         .unwrap()
@@ -3784,6 +3895,137 @@ async fn a_disabled_account_cannot_cancel_a_login_approval() {
         login_row(&db, login).await.status,
         Sar::ApprovalRequestStatus::Cancelled
     );
+}
+
+/// A request deleted (with its account) after its message was posted: a
+/// press on the message is refused as a request that no longer exists, a
+/// post not yet made is dropped without posting, the scan that shows
+/// decisions passes over the message without calling Slack, and an open
+/// Cancel reply under an approval of the request is rewritten once, without
+/// the button, and not queued again
+#[tokio::test]
+async fn a_deleted_request_is_refused_and_passed_over() {
+    use warpgate_db_entities::SlackOutbox;
+
+    use crate::cancels;
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let bot = bot_with(&db, &net, slack_config(None));
+    *bot.app_id.write().await = Some(APP.into());
+    let s = bot.settings().await.unwrap();
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, TEAM, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role).await;
+    let unposted = request(&db, agent, role).await;
+    let approved = request(&db, agent, role).await;
+
+    let post = |request_id: Uuid, ts: Option<&str>, finished: bool| {
+        let now = OffsetDateTime::now_utc();
+        SlackPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            request_id: Set(request_id),
+            team_id: Set(TEAM.into()),
+            channel_id: Set(CHANNEL.into()),
+            message_ts: Set(ts.map(String::from)),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            attempts: Set(0),
+            finished_at: Set(finished.then_some(now)),
+        }
+    };
+    post(posted, Some("1700000000.000101"), false)
+        .insert(&db)
+        .await
+        .unwrap();
+    post(unposted, None, false).insert(&db).await.unwrap();
+    post(approved, Some("1700000000.000102"), true)
+        .insert(&db)
+        .await
+        .unwrap();
+    SlackApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        thread_ts: Set("1700000000.000102".into()),
+        message_ts: Set("1700000000.000103".into()),
+        shown: Set("open".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    // A press on the posted message
+    let pressed = press(&PressArgs {
+        envelope: "e1",
+        team: TEAM,
+        user: APPROVER,
+        channel: CHANNEL,
+        ts: "1700000000.000101",
+        action: DENY_ACTION,
+        request_id: posted,
+    });
+    crate::press::handle(&bot, &pressed["payload"]).await;
+    let answered = answers(&fake, APPROVER).await;
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].contains("the request no longer exists"));
+
+    // The posting and decision scans, twice: nothing is posted or updated
+    for _ in 0..2 {
+        notify::deliver_due(&bot, &s).await.unwrap();
+        notify::show_decisions(&bot, &s).await.unwrap();
+    }
+    assert!(fake.calls("chat.postMessage").await.is_empty());
+    assert!(fake.calls("chat.update").await.is_empty());
+    let unposted_row = SlackPost::Entity::find()
+        .filter(SlackPost::Column::RequestId.eq(unposted))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unposted_row.message_ts.is_none());
+    assert!(unposted_row.finished_at.is_some());
+
+    // The open Cancel reply: rewritten once, then left alone
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    let reply = cancel_reply(&db, "ticket", approved).await.unwrap();
+    assert_ne!(reply.shown, "open");
+    // The only update so far: the scans above updated nothing
+    let rewritten = fake.calls("chat.update").await;
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].body["ts"], "1700000000.000103");
+    assert!(!rewritten[0].body.to_string().contains("\"wg_"));
+    cancels::watch(&bot).await.unwrap();
+    notices::deliver_due(&bot, &s).await.unwrap();
+    assert_eq!(fake.calls("chat.update").await.len(), 1);
+    let waiting = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::DeliveredAt.is_null())
+        .all(&db)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
 }
 
 /// `MASKED_VALUE` with a zero-width space in the middle: Slack shows it as

@@ -8,6 +8,7 @@
     import {
         api,
         type MaskedSecret,
+        type MaskedSecretsState,
         type MaskedSecretValue,
     } from 'admin/lib/api'
     import PermissionGate from 'admin/lib/PermissionGate.svelte'
@@ -35,6 +36,24 @@
     // each field in place when it moves
     let fields: { key: number; value: string }[] = $state([])
     let nextKey = 0
+
+    // The stored values as a whole; never a value
+    let secretsState: MaskedSecretsState | undefined = $state()
+
+    // Again after every change
+    $effect(() => {
+        void gen
+        if ($adminPermissions.configEdit) {
+            api.getMaskedSecretsState().then(
+                s => {
+                    secretsState = s
+                },
+                async e => {
+                    error = await stringifyError(e)
+                },
+            )
+        }
+    })
 
     // Empty fields are ignored
     const typed = $derived(fields.map(f => f.value).filter(v => v !== ''))
@@ -148,6 +167,20 @@
     perm="configEdit"
     message="You have no permission to manage masked secrets."
 >
+    {#if secretsState}
+        {@const undecryptable = secretsState.undecryptableValues}
+        {#if !secretsState.encryptionKeyInForce}
+            <Alert color="warning">
+                No encryption key is in force: new values are stored
+                unencrypted.
+            </Alert>
+        {/if}
+        {#if undecryptable > 0}
+            <Alert color="danger">
+                Values that cannot be decrypted, so not masked: {undecryptable}
+            </Alert>
+        {/if}
+    {/if}
     {#if editing}
         <form
             class="mb-4"

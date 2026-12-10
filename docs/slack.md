@@ -6,7 +6,6 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 - **Warpgate を外部に公開しません。** Slack の Socket Mode を使い、Warpgate から Slack へ外向きの WebSocket を張るだけです。Slack から Warpgate への受信用 URL(Request URL)は作りません。ボタンの押下も、この外向きの接続で受け取ります。[^socket-mode]
 - **外向きの通信先は Slack だけです。** Web API は `https://slack.com/api/` にだけ送ります。WebSocket は、Slack が返した URL が `wss://`、ポート 443、ホスト名が `.slack.com` で終わる場合にだけ接続します。それ以外の URL は拒否してログに残します。
 - **既定では無効です。** 設定ファイルで `slack.enabled: true` にしたときだけ動きます。Slack が落ちていても、トークンが無くても、Warpgate 本体と管理画面での承認には影響しません(問題はログに出て、連携だけが止まります)。
-- 既存の Incoming Webhook による通知(`WARPGATE_TICKET_APPROVAL_SLACK_WEBHOOK`)はそのまま残ります。この連携とは別物です。
 
 ## 何が投稿されるか
 
@@ -308,6 +307,10 @@ slack:
   - 画面の表示と変更には「Edit configuration」(設定の編集。インスタンス全体の設定の権限)が要ります。
   - 変更は、監査ログに `ChatSettingsChanged1` として、変更した人と、保存した設定・戻した設定の名前(値は含めません)が残ります。
 
+## 予期しないエラーで止まったとき
+
+連携の中のループがパニックで止まると、監査ログに `BackgroundTaskStopped1`(何が起きたか、ソースの場所、呼び出しの経路)を書き、画面の状態を「停止」にして、時刻・場所・メッセージの先頭を表示します。連携の残りのループも止めます。自動では動かし直しません。原因を確かめてから、画面の「Start again」(再開)で動かし直します。詳しくは [background-tasks.md](background-tasks.md) を見てください。
+
 ## 5. Slack アカウントを紐づける
 
 管理画面の「Manage」→「Slack」で、ワークスペース ID、Slack のユーザー ID、Warpgate のユーザーを紐づけます。
@@ -315,6 +318,7 @@ slack:
 - 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
 - 同じユーザー ID でも、ワークスペースが違えば別のアカウントとして扱います。
 - エージェントは紐づけられません。
+- 解除(「Unlink」)は、確認してから行います。
 - 紐づけと解除は、監査ログに `SlackUserLinked1` / `SlackUserUnlinked1` として残ります。
 
 ## 6. プロキシ経由で動かす

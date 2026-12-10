@@ -142,7 +142,10 @@ Model the tiers with targets and roles:
    agent through your secret store. An agent holds at most two usable API
    credentials, so it can rotate: issue a second, switch, revoke the old one.
 6. **Revoke** a key or credential, or delete the agent, at any time. Deleting
-   the agent also closes its sessions.
+   the agent also closes its sessions. Its requests (pending or decided) and
+   its tickets are deleted with it in the same transaction, as for a person;
+   session records stay, but one admitted by such a ticket no longer says
+   which ticket admitted it.
 7. **Disable** the agent to stop it without deleting anything: *Disable* on
    its page, or `PUT /@warpgate/admin/api/agents/<agent id>/disabled` with
    `{"disabled": true}` (the *users edit* permission). Its sessions close at
@@ -188,7 +191,10 @@ Agent events carry `principal_kind = "agent"`.
 
 | Event | When |
 | --- | --- |
-| `AgentCreated1`, `AgentDeleted1` | An administrator created or deleted an agent |
+| `AgentCreated1` | An administrator created an agent |
+| `AgentDeletionStarted1` | An administrator's deletion of an agent passed the checks that refuse it; `AgentDeleted1` or `AgentDeletionFailed1` follows |
+| `AgentDeleted1` | The deletion was committed: the agent, its roles and its credentials are gone |
+| `AgentDeletionFailed1` | The deletion failed after it started (`reason`: the error's text, one line, at most 500 characters) and was rolled back: the agent, its roles and its credentials are all still there |
 | `AgentCredentialCreated1` | A credential was issued (with its expiry and whether it is source-restricted) |
 | `AgentCredentialRevoked1` | A credential was revoked |
 | `AgentCredentialExpired1` | An expired credential was presented |
@@ -196,6 +202,7 @@ Agent events carry `principal_kind = "agent"`.
 | `AgentRequestRefused1` | A valid credential called an endpoint outside the agent API |
 | `AgentReportSubmitted1` | An agent filed a report (its id, kind, severity, target and body size; not its title or body) |
 | `AgentReportsPurged1` | Reports past `agents.reports.retention` were deleted |
+| `UserDeletionStarted1`, `UserDeleted1`, `UserDeletionFailed1` | The same three steps when an administrator deletes a person (`DELETE /users/{id}`); these carry no `principal_kind` |
 | `AccountDisabled1`, `AccountEnabled1` | An administrator disabled or enabled the account (also for people, with `is_agent = false`) |
 | `EntryPointRefused1` with `account_disabled = true` | A disabled account was refused (`via` says how it came, for example `agent credential`) |
 

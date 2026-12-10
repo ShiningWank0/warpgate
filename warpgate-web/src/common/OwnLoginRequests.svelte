@@ -1,5 +1,6 @@
 <script lang="ts">
     import { faArrowRight } from '@fortawesome/free-solid-svg-icons'
+    import { Alert } from '@sveltestrap/sveltestrap'
     import EmptyState from 'common/EmptyState.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
     import { type AuthStateResponseInternal, api } from 'gateway/lib/api'
@@ -16,12 +17,17 @@
 
     let requests: AuthStateResponseInternal[] = $state([])
     let loaded = $state(false)
+    // The last load failed; cleared by the next one that succeeds. Shown
+    // even with hideWhenEmpty: a failure is not an empty list
+    let failed = $state(false)
 
     async function reload() {
         try {
             requests = await api.getWebAuthRequests()
+            failed = false
         } catch {
             // Keeps the last list: a failed refresh is not an empty list
+            failed = true
         }
         loaded = true
     }
@@ -38,9 +44,12 @@
     })
 </script>
 
-{#if loaded && (requests.length || !hideWhenEmpty)}
+{#if loaded && (requests.length || failed || !hideWhenEmpty)}
     <div class="mb-4">
         <h4>Your logins awaiting approval</h4>
+        {#if failed}
+            <Alert color="danger">Could not load the list</Alert>
+        {/if}
         {#if requests.length}
             <div class="list-group list-group-flush">
                 {#each requests as request (request.id)}
@@ -66,7 +75,7 @@
                     </a>
                 {/each}
             </div>
-        {:else}
+        {:else if !failed}
             <EmptyState title="Nothing is waiting" />
         {/if}
     </div>

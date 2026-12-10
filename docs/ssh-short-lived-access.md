@@ -46,23 +46,11 @@ manager or session cgroup policy when detached processes must also end.
 
 ## Administrator notifications
 
-Set either or both environment variables on Warpgate and restart the service.
-
-| Environment variable | Value |
-| --- | --- |
-| `WARPGATE_TICKET_APPROVAL_SLACK_WEBHOOK` | Incoming webhook URL for the administrators' Slack channel |
-| `WARPGATE_TICKET_APPROVAL_DISCORD_WEBHOOK` | Incoming webhook URL for the administrators' Discord channel |
-| `WARPGATE_TICKET_APPROVALS_URL` | Optional HTTPS link to the review page, such as `https://gateway.example.net/@warpgate/admin#/status/requests` |
-
-Deploy webhook URLs as secrets. Only requests that go to the approval queue
-generate a delivery. Warpgate retries failed deliveries from its database.
-Delivery is at least once, so providers may show a duplicate if a worker
-restarts after a successful send. The request UUID identifies duplicates.
-
-For a bot that also posts decisions, alerts and agent reports, and lets
-administrators decide narrowly allowed requests with buttons, see
-[Discord integration](discord.md) (Japanese). To post requests to one Slack
-channel and decide them there with buttons, see
+Requests waiting for a decision are listed in the admin interface. To have
+them posted to chat as well: for a bot that also posts decisions, alerts and
+agent reports, and lets administrators decide narrowly allowed requests with
+buttons, see [Discord integration](discord.md) (Japanese). To post requests
+to one Slack channel and decide them there with buttons, see
 [Slack integration](slack.md) (Japanese).
 
 ## Role requests

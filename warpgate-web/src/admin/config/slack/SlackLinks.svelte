@@ -46,6 +46,9 @@
     }
 
     async function remove(link: SlackUserLinkView) {
+        if (!confirm(`Unlink the Slack account of ${link.username}?`)) {
+            return
+        }
         error = null
         try {
             await api.deleteSlackUserLink({ id: link.id })
