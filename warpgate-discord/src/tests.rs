@@ -104,11 +104,10 @@ async fn followup(
     Json(body): Json<Value>,
     calls: Data<&Calls>,
 ) -> Json<Value> {
-    calls
-        .lock()
-        .await
-        .push(("POST".into(), format!("webhooks/{app}/{token}"), body));
-    Json(json!({"id": "1"}))
+    let mut calls = calls.lock().await;
+    calls.push(("POST".into(), format!("webhooks/{app}/{token}"), body));
+    // Ids apart from those of channel messages
+    Json(json!({"id": format!("{}", 70000 + calls.len())}))
 }
 
 /// The Gateway URL Discord hands out, as the real one looks
@@ -3571,4 +3570,803 @@ async fn a_ticket_press_counts_only_on_its_message_in_the_approvals_channel() {
     events.send(pressed).await.unwrap();
     assert_eq!(followup_text(&calls, "9511").await, wrong_message);
     assert_eq!(status(second).await, TicketRequestStatus::Pending);
+}
+
+// --- Cancelling an approval -------------------------------------------------
+
+use warpgate_core::approval_cancel::CancelActor;
+use warpgate_db_entities::{
+    DiscordApprovalReply, DiscordCancelConfirm, RoleRequestGrant, UserSession,
+};
+
+use crate::cancels::Approval;
+
+/// The Cancel reply kept for an approval
+async fn cancel_reply(
+    db: &DatabaseConnection,
+    kind: &str,
+    ref_id: Uuid,
+) -> Option<DiscordApprovalReply::Model> {
+    DiscordApprovalReply::Entity::find()
+        .filter(DiscordApprovalReply::Column::Kind.eq(kind))
+        .filter(DiscordApprovalReply::Column::RefId.eq(ref_id))
+        .one(db)
+        .await
+        .unwrap()
+}
+
+/// The messages posted as replies under `message_id`
+async fn replies_under(calls: &Calls, message_id: &str) -> Vec<Value> {
+    calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(m, _, b)| m == "POST" && b["message_reference"]["message_id"] == message_id)
+        .map(|(_, _, b)| b.clone())
+        .collect()
+}
+
+/// Every edit of `message_id`, in order
+async fn edits_of(calls: &Calls, message_id: &str) -> Vec<Value> {
+    calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(m, p, _)| m == "PATCH" && p.ends_with(&format!("/messages/{message_id}")))
+        .map(|(_, _, b)| b.clone())
+        .collect()
+}
+
+async fn edit_count(calls: &Calls) -> usize {
+    calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(m, _, _)| m == "PATCH")
+        .count()
+}
+
+/// The answer to an interaction, as sent
+async fn followup_body(calls: &Calls, interaction: &str) -> Value {
+    for _ in 0..100 {
+        if let Some((_, _, body)) = calls
+            .lock()
+            .await
+            .iter()
+            .find(|(_, path, _)| path == &format!("webhooks/777/tok{interaction}"))
+        {
+            return body.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no answer to interaction {interaction}");
+}
+
+/// A press in the server, as Discord delivers it; its whole answer
+async fn press_in(
+    bot: &Bot,
+    calls: &Calls,
+    interaction: &str,
+    presser: &str,
+    channel: &str,
+    message_id: &str,
+    custom_id: &str,
+) -> Value {
+    let d = login_payload(
+        interaction,
+        Some(presser),
+        Some(GUILD),
+        channel,
+        message_id,
+        custom_id,
+    );
+    crate::interactions::handle(bot, &d).await;
+    followup_body(calls, interaction).await
+}
+
+/// The confirmation a first press answered with: its button's custom id and
+/// the message it was shown in
+async fn confirmation(db: &DatabaseConnection, answer: &Value) -> (String, String) {
+    assert_eq!(answer["flags"], json!(64), "{answer:#}");
+    let custom_id = answer["components"][0]["components"][0]["custom_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = Uuid::parse_str(custom_id.strip_prefix("wg:cancel:confirm:").unwrap()).unwrap();
+    let message_id = DiscordCancelConfirm::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id
+        .unwrap();
+    (custom_id, message_id)
+}
+
+/// Both presses: Cancel approval on the reply, then the confirmation's
+/// button. The answer to the second, or to the first if it was refused.
+#[allow(clippy::too_many_arguments)]
+async fn cancel_twice(
+    bot: &Bot,
+    calls: &Calls,
+    interaction: &str,
+    presser: &str,
+    channel: &str,
+    reply: &DiscordApprovalReply::Model,
+    approval: Approval,
+) -> String {
+    let first = press_in(
+        bot,
+        calls,
+        interaction,
+        presser,
+        channel,
+        &reply.message_id,
+        &approval.custom_id(),
+    )
+    .await;
+    if first["components"].as_array().is_none_or(Vec::is_empty) {
+        return first["content"].as_str().unwrap().to_string();
+    }
+    let (confirm, message_id) = confirmation(&bot.db, &first).await;
+    let second = format!("{interaction}9");
+    press_in(bot, calls, &second, presser, channel, &message_id, &confirm).await["content"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn outbox_once(bot: &Bot) {
+    crate::cancels::watch(bot).await.unwrap();
+    notify::deliver_due(bot).await.unwrap();
+}
+
+async fn ticket_status(db: &DatabaseConnection, id: Uuid) -> TicketRequestStatus {
+    TicketRequest::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+async fn decision_message(db: &DatabaseConnection, request_id: Uuid) -> Option<String> {
+    DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(notify::KIND_DECISION))
+        .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+        .one(db)
+        .await
+        .unwrap()
+        .map(|p| p.message_id)
+}
+
+/// Once a request posted to Discord is approved (here, in the admin
+/// interface, anywhere), one reply under its decision message offers Cancel
+/// approval; an approval without a decision message gets none. A cancel
+/// takes two presses: the first only answers the presser with a
+/// confirmation, the second cancels, each checked in full: in a server, in
+/// the approvals channel, on the very reply (then the very confirmation, by
+/// the same person, before it lapses), for a linked enabled account allowed
+/// to decide requests, once. The reply and the decision message then say
+/// who cancelled it and when; the request's message is not touched. When
+/// the granted time runs out, the button goes and a late press changes
+/// nothing.
+#[tokio::test]
+async fn an_approved_request_can_be_cancelled_under_its_decision() {
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    // May approve sessions, not decide requests
+    let bystander = user(&db, "carol", false).await;
+    grant_session_approval(&db, bystander).await;
+    link(&db, BYSTANDER, bystander).await;
+    let bob = user(&db, "bob", false).await;
+    let ops = target(&db, "ops").await;
+    let dev = target(&db, "dev").await;
+    let web = target(&db, "web").await;
+    let misc = target(&db, "misc").await;
+
+    notify::scan(&bot).await.unwrap();
+    let cancelled = request(&db, bob, ops, 600, false).await;
+    let expiring = request(&db, bob, dev, 600, false).await;
+    let elsewhere = request(&db, bob, web, 600, false).await;
+    let undecided_post = request(&db, bob, misc, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    // Pending: no reply
+    assert!(cancel_reply(&db, "ticket", cancelled).await.is_none());
+    for (n, id) in [("9601", cancelled), ("9602", expiring), ("9603", elsewhere)] {
+        let pressed = press(&db, n, APPROVER, "approve", id).await;
+        crate::interactions::handle(&bot, &pressed["d"]).await;
+        assert!(followup_text(&calls, n).await.starts_with("Approved"));
+    }
+    // Approved in the admin interface, its decision message never posted
+    warpgate_core::ticket_requests::approve_ticket_request(
+        &db,
+        undecided_post,
+        Some(approver),
+        warpgate_common::request_weight::RequestWeight::ALL,
+        None,
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    notify::scan(&bot).await.unwrap();
+    DiscordOutbox::Entity::update_many()
+        .col_expr(
+            DiscordOutbox::Column::DeliveredAt,
+            sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc()),
+        )
+        .filter(DiscordOutbox::Column::Kind.eq(notify::KIND_DECISION))
+        .filter(DiscordOutbox::Column::RefId.eq(undecided_post.to_string()))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    outbox_once(&bot).await;
+    // Again: still one reply each
+    crate::cancels::queue(&db, Approval::Ticket(cancelled))
+        .await
+        .unwrap();
+    crate::cancels::queue(&db, Approval::Ticket(undecided_post))
+        .await
+        .unwrap();
+    outbox_once(&bot).await;
+
+    let decision = decision_message(&db, cancelled).await.unwrap();
+    let posted = replies_under(&calls, &decision).await;
+    assert_eq!(posted.len(), 1, "{posted:#?}");
+    assert!(decision_message(&db, undecided_post).await.is_none());
+    assert!(cancel_reply(&db, "ticket", undecided_post).await.is_none());
+    let body = &posted[0];
+    assert_eq!(
+        body["allowed_mentions"],
+        json!({"parse": [], "replied_user": false})
+    );
+    assert!(
+        body["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Approved. Cancelling ends the role")
+    );
+    let button = &body["components"][0]["components"][0];
+    assert_eq!(button["custom_id"], format!("wg:cancel:{cancelled}"));
+    assert_eq!(button["label"], "Cancel approval");
+    let reply = cancel_reply(&db, "ticket", cancelled).await.unwrap();
+    assert_eq!(reply.shown, "open");
+    assert_eq!(reply.channel_id, CHANNEL);
+    assert_eq!(reply.reply_to_id, decision);
+    let approval = Approval::Ticket(cancelled);
+    let first = |n: &'static str, presser: &'static str, channel: &'static str, message: String| {
+        let (bot, calls) = (bot.clone(), calls.clone());
+        async move {
+            press_in(
+                &bot,
+                &calls,
+                n,
+                presser,
+                channel,
+                &message,
+                &approval.custom_id(),
+            )
+            .await["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    // Refused before any confirmation
+    assert_eq!(
+        first("9611", OUTSIDER, CHANNEL, reply.message_id.clone()).await,
+        "Not done: your Discord account is not linked to a Warpgate user."
+    );
+    assert_eq!(
+        first("9612", BYSTANDER, CHANNEL, reply.message_id.clone()).await,
+        "Not done: your Warpgate user may not decide requests."
+    );
+    assert_eq!(
+        first("9613", APPROVER, "101", reply.message_id.clone()).await,
+        "Not done: approvals are cancelled in another channel."
+    );
+    let wrong_message = "Not done: this is not the message posted for the approval.";
+    // On the decision message itself, the request's message, another reply
+    assert_eq!(
+        first("9614", APPROVER, CHANNEL, decision.clone()).await,
+        wrong_message
+    );
+    let request_message = DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(cancelled.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id;
+    assert_eq!(
+        first("9615", APPROVER, CHANNEL, request_message.clone()).await,
+        wrong_message
+    );
+    let other = cancel_reply(&db, "ticket", expiring).await.unwrap();
+    assert_eq!(
+        first("9616", APPROVER, CHANNEL, other.message_id.clone()).await,
+        wrong_message
+    );
+    // Not in a server
+    let d = login_payload(
+        "9617",
+        Some(APPROVER),
+        None,
+        CHANNEL,
+        &reply.message_id,
+        &approval.custom_id(),
+    );
+    crate::interactions::handle(&bot, &d).await;
+    assert_eq!(
+        followup_text(&calls, "9617").await,
+        "Not done: the button was not pressed in a server."
+    );
+    // A disabled account presses like an unlinked one
+    set_account_disabled(&db, approver, true).await;
+    assert_eq!(
+        first("9618", APPROVER, CHANNEL, reply.message_id.clone()).await,
+        "Not done: your Discord account is not linked to a Warpgate user."
+    );
+    set_account_disabled(&db, approver, false).await;
+    assert_eq!(
+        ticket_status(&db, cancelled).await,
+        TicketRequestStatus::Approved
+    );
+
+    // The first press changes nothing: it asks the presser only
+    let asked = press_in(
+        &bot,
+        &calls,
+        "9620",
+        APPROVER,
+        CHANNEL,
+        &reply.message_id,
+        &approval.custom_id(),
+    )
+    .await;
+    let content = asked["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("**Cancel this approval?**"),
+        "{content}"
+    );
+    assert!(content.contains("within 2 minutes"), "{content}");
+    assert_eq!(asked["allowed_mentions"], json!({"parse": []}));
+    let (confirm, confirm_message) = confirmation(&db, &asked).await;
+    assert_eq!(
+        ticket_status(&db, cancelled).await,
+        TicketRequestStatus::Approved
+    );
+    let second =
+        |n: &'static str, presser: &'static str, channel: &'static str, message: String| {
+            let (bot, calls, confirm) = (bot.clone(), calls.clone(), confirm.clone());
+            async move {
+                press_in(&bot, &calls, n, presser, channel, &message, &confirm).await["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+        };
+    // Someone else, another message, another channel
+    assert_eq!(
+        second("9621", BYSTANDER, CHANNEL, confirm_message.clone()).await,
+        "Not done: this confirmation was shown to someone else."
+    );
+    assert_eq!(
+        second("9622", APPROVER, CHANNEL, reply.message_id.clone()).await,
+        wrong_message
+    );
+    assert_eq!(
+        second("9623", APPROVER, "101", confirm_message.clone()).await,
+        "Not done: approvals are cancelled in another channel."
+    );
+    // Disabled meanwhile: checked again
+    set_account_disabled(&db, approver, true).await;
+    assert_eq!(
+        second("9624", APPROVER, CHANNEL, confirm_message.clone()).await,
+        "Not done: your Discord account is not linked to a Warpgate user."
+    );
+    set_account_disabled(&db, approver, false).await;
+    assert_eq!(
+        ticket_status(&db, cancelled).await,
+        TicketRequestStatus::Approved
+    );
+
+    // Two presses of the confirmation at once cancel once
+    let (a, b) = tokio::join!(
+        second("9625", APPROVER, CHANNEL, confirm_message.clone()),
+        second("9626", APPROVER, CHANNEL, confirm_message.clone()),
+    );
+    let done = format!("Cancelled the approval of request {cancelled}.");
+    let answers = [a, b];
+    assert_eq!(
+        answers.iter().filter(|a| **a == done).count(),
+        1,
+        "{answers:?}"
+    );
+    assert!(
+        answers
+            .iter()
+            .any(|a| a == "Not done: the confirmation has lapsed; press Cancel approval again."),
+        "{answers:?}"
+    );
+    assert_eq!(
+        ticket_status(&db, cancelled).await,
+        TicketRequestStatus::Cancelled
+    );
+    // Used: a third press of it changes nothing
+    assert_eq!(
+        second("9627", APPROVER, CHANNEL, confirm_message.clone()).await,
+        "Not done: the confirmation has lapsed; press Cancel approval again."
+    );
+    // The button again: already cancelled
+    assert_eq!(
+        first("9628", APPROVER, CHANNEL, reply.message_id.clone()).await,
+        "Not done: the approval was already cancelled."
+    );
+
+    let reply = cancel_reply(&db, "ticket", cancelled).await.unwrap();
+    assert_eq!(reply.shown, "cancelled");
+    let shown = edits_of(&calls, &reply.message_id).await.pop().unwrap();
+    assert!(!has_buttons(&shown), "{shown:#}");
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Cancelled by alice at "),
+        "{shown:#}"
+    );
+    let marked = edits_of(&calls, &decision).await.pop().unwrap();
+    let marked = marked["content"].as_str().unwrap();
+    assert!(
+        marked.starts_with("**Request approval cancelled**"),
+        "{marked}"
+    );
+    assert!(marked.contains("Decided by alice"), "{marked}");
+    assert!(marked.contains("Cancelled by alice at "), "{marked}");
+    // The request's message is not touched by the cancel
+    assert!(
+        edits_of(&calls, &request_message)
+            .await
+            .iter()
+            .all(|e| !e.to_string().contains("cancelled")),
+    );
+    assert_eq!(replies_under(&calls, &decision).await.len(), 1);
+
+    // A confirmation lapses
+    let other_approval = Approval::Ticket(expiring);
+    let asked = press_in(
+        &bot,
+        &calls,
+        "9630",
+        APPROVER,
+        CHANNEL,
+        &other.message_id,
+        &other_approval.custom_id(),
+    )
+    .await;
+    let (late, late_message) = confirmation(&db, &asked).await;
+    DiscordCancelConfirm::Entity::update_many()
+        .col_expr(
+            DiscordCancelConfirm::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc() - time::Duration::seconds(1)),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    let answer = press_in(
+        &bot,
+        &calls,
+        "9631",
+        APPROVER,
+        CHANNEL,
+        &late_message,
+        &late,
+    )
+    .await;
+    assert_eq!(
+        answer["content"],
+        "Not done: the confirmation has lapsed; press Cancel approval again."
+    );
+    assert!(
+        DiscordCancelConfirm::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ticket_status(&db, expiring).await,
+        TicketRequestStatus::Approved
+    );
+
+    // Cancelled elsewhere (the admin interface): the reply and the decision
+    // message say so, the button goes
+    let elsewhere_reply = cancel_reply(&db, "ticket", elsewhere).await.unwrap();
+    warpgate_core::approval_cancel::cancel_role_approval_in_db(
+        &db,
+        elsewhere,
+        &CancelActor {
+            user_id: None,
+            username: None,
+        },
+    )
+    .await
+    .unwrap();
+    outbox_once(&bot).await;
+    let elsewhere_reply = cancel_reply(&db, "ticket", elsewhere_reply.ref_id)
+        .await
+        .unwrap();
+    assert_eq!(elsewhere_reply.shown, "cancelled");
+    let shown = edits_of(&calls, &elsewhere_reply.message_id)
+        .await
+        .pop()
+        .unwrap();
+    assert!(!has_buttons(&shown));
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Cancelled by an administrator at ")
+    );
+    let marked = edits_of(&calls, &elsewhere_reply.reply_to_id)
+        .await
+        .pop()
+        .unwrap();
+    assert!(
+        marked["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Request approval cancelled**")
+    );
+
+    // The granted time ran out: the button goes, a late press changes nothing
+    RoleRequestGrant::Entity::update_many()
+        .col_expr(
+            RoleRequestGrant::Column::EndsAt,
+            sea_orm::sea_query::Expr::value(OffsetDateTime::now_utc() - time::Duration::seconds(1)),
+        )
+        .filter(RoleRequestGrant::Column::RequestId.eq(expiring))
+        .exec(&db)
+        .await
+        .unwrap();
+    outbox_once(&bot).await;
+    let ended = cancel_reply(&db, "ticket", expiring).await.unwrap();
+    assert_eq!(ended.shown, "ended");
+    let shown = edits_of(&calls, &ended.message_id).await.pop().unwrap();
+    assert!(!has_buttons(&shown));
+    assert_eq!(shown["content"], "Ended: nothing is left to cancel.");
+    let late = press_in(
+        &bot,
+        &calls,
+        "9640",
+        APPROVER,
+        CHANNEL,
+        &ended.message_id,
+        &other_approval.custom_id(),
+    )
+    .await;
+    assert_eq!(late["content"], "Not done: the approval has already ended.");
+    assert_eq!(
+        ticket_status(&db, expiring).await,
+        TicketRequestStatus::Approved
+    );
+
+    // Rewritten once: later rounds change nothing
+    let edits = edit_count(&calls).await;
+    outbox_once(&bot).await;
+    outbox_once(&bot).await;
+    assert_eq!(edit_count(&calls).await, edits);
+
+    // Cancelling switched off with the approvals channel
+    {
+        let mut config = bot.config.lock().await;
+        config.store.discord.channels.approvals = None;
+    }
+    assert_eq!(
+        first("9641", APPROVER, CHANNEL, reply.message_id.clone()).await,
+        "Not done: chat approval is off."
+    );
+}
+
+/// The same for a login approved from its message: the reply offers Cancel
+/// while its connection is open, to who may approve sessions, in the login
+/// approvals channel; cancelling (two presses) says so on the reply and the
+/// login's message. Cancelled elsewhere, or once the connection ends, the
+/// button goes.
+#[tokio::test]
+async fn an_approved_login_can_be_cancelled_under_its_message() {
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, login_config());
+    save(&db, json!({"posts": {"login_approvals": true}}), TOKEN).await;
+
+    let approver = user(&db, "alice", false).await;
+    grant_session_approval(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    // May decide requests, not approve sessions
+    let bystander = user(&db, "carol", false).await;
+    grant_request_management(&db, bystander).await;
+    link(&db, BYSTANDER, bystander).await;
+    let bob = user(&db, "bob", false).await;
+
+    let open_session = |session_id: UserSessionId| {
+        let db = db.clone();
+        async move {
+            UserSession::ActiveModel {
+                id: Set(session_id),
+                username: Set(Some("bob".into())),
+                user_id: Set(Some(bob)),
+                remote_address: Set("203.0.113.7:50022".into()),
+                started: Set(OffsetDateTime::now_utc()),
+                ended: Set(None),
+                protocol: Set("SSH".into()),
+                node_id: Set(None),
+                auth_state_node_id: Set(None),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+    };
+    let login = login_question(&db, bob, "bob", "db-1", "AB12", true).await;
+    open_session(login).await;
+    let ending = login_question(&db, bob, "bob", "db-2", "CD34", true).await;
+    open_session(ending).await;
+    let elsewhere = login_question(&db, bob, "bob", "db-3", "EF56", true).await;
+    open_session(elsewhere).await;
+    logins_once(&bot).await;
+
+    let mut posts = vec![];
+    for (n, session) in [("9701", login), ("9702", ending), ("9703", elsewhere)] {
+        let post = login_post(&db, session).await.unwrap();
+        let answer = press_in(
+            &bot,
+            &calls,
+            n,
+            APPROVER,
+            LOGINS,
+            post.message_id.as_ref().unwrap(),
+            &login_custom_id(LoginAction::Approve, post.id),
+        )
+        .await;
+        assert_eq!(answer["content"], "Login approved.");
+        posts.push(post);
+    }
+    logins_once(&bot).await;
+    outbox_once(&bot).await;
+    outbox_once(&bot).await;
+
+    let post = &posts[0];
+    let message_id = post.message_id.clone().unwrap();
+    let posted = replies_under(&calls, &message_id).await;
+    assert_eq!(posted.len(), 1, "{posted:#?}");
+    assert!(
+        posted[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Approved. Cancelling closes this connection")
+    );
+    let button = &posted[0]["components"][0]["components"][0];
+    assert_eq!(button["custom_id"], format!("wg:login:cancel:{}", post.id));
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    assert_eq!(reply.channel_id, LOGINS);
+    let approval = Approval::Login(post.id);
+
+    assert_eq!(
+        cancel_twice(&bot, &calls, "9711", BYSTANDER, LOGINS, &reply, approval).await,
+        "Not done: your Warpgate user may not approve sessions."
+    );
+    assert_eq!(
+        cancel_twice(&bot, &calls, "9712", OUTSIDER, LOGINS, &reply, approval).await,
+        "Not done: your Discord account is not linked to a Warpgate user."
+    );
+    assert_eq!(
+        cancel_twice(&bot, &calls, "9713", APPROVER, CHANNEL, &reply, approval).await,
+        "Not done: approvals are cancelled in another channel."
+    );
+    assert_eq!(
+        login_row(&db, login).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
+
+    assert_eq!(
+        cancel_twice(&bot, &calls, "9714", APPROVER, LOGINS, &reply, approval).await,
+        "Cancelled the login approval."
+    );
+    let row = login_row(&db, login).await;
+    assert_eq!(row.status, Sar::ApprovalRequestStatus::Cancelled);
+    assert_eq!(row.cancelled_by_user_id, Some(approver));
+    assert_eq!(
+        cancel_twice(&bot, &calls, "9715", APPROVER, LOGINS, &reply, approval).await,
+        "Not done: the approval was already cancelled."
+    );
+    let reply = cancel_reply(&db, "login", post.id).await.unwrap();
+    assert_eq!(reply.shown, "cancelled");
+    let shown = edits_of(&calls, &reply.message_id).await.pop().unwrap();
+    assert!(!has_buttons(&shown));
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Cancelled by alice at ")
+    );
+    let marked = last_login_edit(&calls, &message_id).await.unwrap();
+    let content = marked["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("**Login approval cancelled**"),
+        "{content}"
+    );
+    assert!(content.contains("Decided by alice"), "{content}");
+    assert!(content.contains("Cancelled by alice at "), "{content}");
+    assert!(!has_buttons(&marked));
+
+    // Cancelled elsewhere: the reply and the message say so
+    let other = &posts[2];
+    let row = login_row(&db, elsewhere).await;
+    warpgate_core::approval_cancel::cancel_login_approval_in_db(
+        &db,
+        elsewhere,
+        &row.target,
+        Some(row.started),
+        &CancelActor {
+            user_id: None,
+            username: None,
+        },
+    )
+    .await
+    .unwrap();
+    outbox_once(&bot).await;
+    let other_reply = cancel_reply(&db, "login", other.id).await.unwrap();
+    assert_eq!(other_reply.shown, "cancelled");
+    let marked = last_login_edit(&calls, other.message_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        marked["content"]
+            .as_str()
+            .unwrap()
+            .contains("Cancelled by an administrator at ")
+    );
+
+    // The other connection ended: nothing is left to cancel
+    UserSession::Entity::update_many()
+        .col_expr(
+            UserSession::Column::Ended,
+            sea_orm::sea_query::Expr::value(Some(OffsetDateTime::now_utc())),
+        )
+        .filter(UserSession::Column::Id.eq(ending))
+        .exec(&db)
+        .await
+        .unwrap();
+    outbox_once(&bot).await;
+    let ended = cancel_reply(&db, "login", posts[1].id).await.unwrap();
+    assert_eq!(ended.shown, "ended");
+    assert_eq!(
+        cancel_twice(
+            &bot,
+            &calls,
+            "9716",
+            APPROVER,
+            LOGINS,
+            &ended,
+            Approval::Login(posts[1].id)
+        )
+        .await,
+        "Not done: the approval has already ended."
+    );
+    assert_eq!(
+        login_row(&db, ending).await.status,
+        Sar::ApprovalRequestStatus::Approved
+    );
 }

@@ -209,7 +209,7 @@ SSH などのログインでブラウザー承認(端末に表示されるセキ
 
 ### 監査ログ
 
-- `TicketApprovalCancelled1`: 取り消した人、申請、ロール、場所(`via` は `slack` または `admin`)、ロールが終わったか(`role_ended`)、残った場合はいつまでか(`kept_until`)
+- `TicketApprovalCancelled1`: 取り消した人、申請、ロール、場所(`via` は `slack`、`discord` または `admin`)、ロールが終わったか(`role_ended`)、残った場合はいつまでか(`kept_until`)
 - `LoginApprovalCancelled1`: 取り消した人、ログインのセッションとユーザー、ターゲット、場所、接続を閉じたか(`connection_closed`)、使い回しを止めたか(`reuse_ended`)
 - `SlackApprovalCancel1`: 押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
 - `SlackApprovalCancelRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`disabled`、`already_cancelled`、`ended`、`unlinked`、`no_permission` など)

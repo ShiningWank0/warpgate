@@ -18,6 +18,7 @@ use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_approval_policy::check_chat_request;
 use warpgate_common::chat_text::fill;
 use warpgate_common::request_weight::RequestWeight;
+use warpgate_core::approval_cancel::role_approval_state;
 use warpgate_core::secret_masking::mask_str;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
@@ -854,12 +855,9 @@ pub(crate) async fn compose(
                 }
                 KIND_DECISION => {
                     let title = match request.status {
-                        // The decision was an approval; cancelling from
-                        // Discord is not offered, and the post records the
-                        // decision
-                        TicketRequestStatus::Approved | TicketRequestStatus::Cancelled => {
-                            Msg::ApprovedTitle
-                        }
+                        TicketRequestStatus::Approved => Msg::ApprovedTitle,
+                        // Approved, then the approval was cancelled
+                        TicketRequestStatus::Cancelled => Msg::CancelledTitle,
                         TicketRequestStatus::Denied => Msg::DeniedTitle,
                         TicketRequestStatus::Pending => return Ok(None),
                     };
@@ -878,6 +876,12 @@ pub(crate) async fn compose(
                         &[("who", &who), ("target", &target), ("duration", &duration)],
                     ));
                     lines.push(fill(Msg::DecidedBy.text(l), &[("by", &by)]));
+                    if request.status == TicketRequestStatus::Cancelled {
+                        lines.extend(crate::cancels::cancelled_lines(
+                            l,
+                            &role_approval_state(&bot.db, &request).await?,
+                        ));
+                    }
                     if let Some(reason) = &request.deny_reason {
                         lines.push(fill(
                             Msg::ReasonLine.text(l),
@@ -1030,11 +1034,30 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
         if claim.rows_affected != 1 {
             continue;
         }
-        let done = match deliver(bot, &settings, &item).await {
-            Ok(()) => true,
-            Err(e) => {
-                warn!(kind = %item.kind, error = %e, "Discord notification will be retried");
-                item.attempts + 1 >= MAX_ATTEMPTS
+        let done = if let Some(approval) =
+            crate::cancels::Approval::from_outbox(&item.kind, &item.ref_id)
+        {
+            match crate::cancels::sync(bot, &settings, approval).await {
+                Ok(()) => true,
+                Err(e) => {
+                    warn!(error = %e, "Discord Cancel reply will be retried");
+                    let over =
+                        crate::cancels::is_permanent(&e) || item.attempts + 1 >= MAX_ATTEMPTS;
+                    if over {
+                        // The reply stays as it is; a press on it is checked
+                        // again and changes nothing that ended
+                        crate::cancels::give_up(&bot.db, approval).await?;
+                    }
+                    over
+                }
+            }
+        } else {
+            match deliver(bot, &settings, &item).await {
+                Ok(()) => true,
+                Err(e) => {
+                    warn!(kind = %item.kind, error = %e, "Discord notification will be retried");
+                    item.attempts + 1 >= MAX_ATTEMPTS
+                }
             }
         };
         if done {
@@ -1119,8 +1142,16 @@ async fn deliver(
         warn!(error = %e, "Could not queue the reply under a Discord request message");
     }
 
-    // A decision takes the buttons off the request's message
+    // A decision takes the buttons off the request's message, and an
+    // approval gets its Cancel reply under the decision message (posted only
+    // if it can be cancelled)
     if item.kind == KIND_DECISION {
+        if let Ok(request_id) = Uuid::parse_str(&item.ref_id)
+            && let Err(e) =
+                crate::cancels::queue(&bot.db, crate::cancels::Approval::Ticket(request_id)).await
+        {
+            warn!(error = %e, "Could not queue the Cancel reply under a Discord decision message");
+        }
         let posts = DiscordPost::Entity::find()
             .filter(DiscordPost::Column::Kind.eq(KIND_REQUEST))
             .filter(DiscordPost::Column::RefId.eq(item.ref_id.clone()))

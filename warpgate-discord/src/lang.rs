@@ -3,7 +3,7 @@
 //! request's deny reason) and button custom IDs are not here: they stay in
 //! English.
 
-use warpgate_common::chat_approval_policy::{ChatRefusal, LoginRefusal};
+use warpgate_common::chat_approval_policy::{CancelRefusal, ChatRefusal, LoginRefusal};
 use warpgate_common::chat_messages;
 
 chat_messages! {
@@ -61,6 +61,32 @@ chat_messages! {
     DeniedTitle => "**Request denied**: {who} → {target} ({duration})",
         "**申請が却下されました**：{who} → {target}（{duration}）";
     DecidedBy => "Decided by {by}", "決定した人：{by}";
+    CancelledTitle => "**Request approval cancelled**: {who} → {target} ({duration})",
+        "**申請の承認が取り消されました**：{who} → {target}（{duration}）";
+
+    // The reply with the Cancel button under an approved request or login,
+    // and the confirmation a press of it asks for
+    CancelOpen => "Approved. Cancelling ends the role this approval granted now and closes the sessions that need it.",
+        "承認済みです。取り消すと、この承認で付与したロールをすぐに終了し、それが必要なセッションを閉じます。";
+    LoginCancelOpen => "Approved. Cancelling closes this connection and ends any reuse of this approval.",
+        "承認済みです。取り消すと、この接続を閉じ、この承認の再利用も止めます。";
+    CancelButton => "Cancel approval", "承認を取り消す";
+    CancelConfirmTitle => "**Cancel this approval?**", "**この承認を取り消しますか？**";
+    CancelConfirmText => "The role this approval granted ends now, and the sessions that need it close.",
+        "この承認で付与したロールはすぐに終了し、それが必要なセッションは閉じます。";
+    LoginCancelConfirmText => "This connection closes now, and the approval is not reused.",
+        "この接続はすぐに閉じ、承認は再利用されなくなります。";
+    CancelConfirmHint => "Press below within {minutes} minutes to cancel. To keep it, do nothing.",
+        "取り消すには {minutes} 分以内に下のボタンを押してください。取り消さないときは何もしなくてかまいません。";
+    CancelConfirmYes => "Cancel approval", "取り消す";
+    CancelledLine => "Cancelled by {by} at {time}", "{by} が {time} に取り消しました";
+    CancelledByAdmin => "an administrator", "管理者";
+    RoleKeptLine => "The role stays in force another way.", "ロールは別の付与によって引き続き有効です。";
+    CancelEnded => "Ended: nothing is left to cancel.", "終了しました。取り消すものはありません。";
+    CancelDone => "Cancelled the approval of request {id}.", "申請 {id} の承認を取り消しました。";
+    CancelDoneKept => "Cancelled the approval of request {id}; the role stays in force another way.",
+        "申請 {id} の承認を取り消しました。ロールは別の付与によって引き続き有効です。";
+    LoginCancelDone => "Cancelled the login approval.", "ログインの承認を取り消しました。";
     ExpiredTitle => "**Ticket expired**: {who} → {target}", "**チケットの期限切れ**：{who} → {target}";
 
     // A login waiting for its browser approval
@@ -141,6 +167,30 @@ chat_messages! {
         "エージェントのログインは Discord では承認できません";
     RefusedNoSessionPermission => "your Warpgate user may not approve sessions",
         "Warpgate ユーザーにセッションを承認する権限がありません";
+    RefusedCancelWrongChannel => "approvals are cancelled in another channel",
+        "承認の取り消しは別のチャンネルで行います";
+    RefusedCancelWrongMessage => "this is not the message posted for the approval",
+        "この承認のために投稿したメッセージではありません";
+    RefusedAlreadyCancelled => "the approval was already cancelled", "承認はすでに取り消されています";
+    RefusedApprovalEnded => "the approval has already ended", "承認はすでに終了しています";
+    RefusedNoSuchApproval => "the approval no longer exists", "承認はもう存在しません";
+    RefusedConfirmLapsed => "the confirmation has lapsed; press Cancel approval again",
+        "確認の期限が切れました。もう一度「承認を取り消す」を押してください";
+    RefusedNotYourConfirm => "this confirmation was shown to someone else",
+        "この確認は別の人に表示したものです";
+}
+
+/// A Cancel press refused by the policy; `login` for a login's approval
+pub const fn cancel_refusal(refusal: CancelRefusal, login: bool) -> Msg {
+    match refusal {
+        CancelRefusal::Disabled if login => Msg::RefusedLoginDisabled,
+        CancelRefusal::Disabled => Msg::RefusedDisabled,
+        CancelRefusal::NotApproved => Msg::RefusedAlreadyCancelled,
+        CancelRefusal::Ended => Msg::RefusedApprovalEnded,
+        CancelRefusal::UnlinkedDecider => Msg::RefusedUnlinked,
+        CancelRefusal::NoPermission if login => Msg::RefusedNoSessionPermission,
+        CancelRefusal::NoPermission => Msg::RefusedNoPermission,
+    }
 }
 
 pub const fn refusal(refusal: ChatRefusal) -> Msg {

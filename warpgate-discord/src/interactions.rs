@@ -7,7 +7,8 @@
 //! while it is still pending: two presses at once decide it once.
 //!
 //! The Approve and Reject buttons of logins are handled in
-//! [`crate::logins`], with checks of their own.
+//! [`crate::logins`], and the Cancel approval buttons (and their
+//! confirmations) in [`crate::cancels`], with checks of their own.
 //!
 //! Interactions: <https://docs.discord.com/developers/interactions/receiving-and-responding>
 
@@ -30,7 +31,7 @@ use warpgate_db_entities::{DiscordPost, DiscordUserLink, TicketRequest};
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
 use crate::logins::Place;
-use crate::{Bot, Settings, logins, notify};
+use crate::{Bot, Settings, cancels, logins, notify};
 
 /// MESSAGE_COMPONENT
 const INTERACTION_COMPONENT: u64 = 3;
@@ -193,6 +194,7 @@ pub fn clicker_id(data: &Value) -> Option<String> {
 enum Button {
     Ticket(Action, Uuid, Shown),
     Login(logins::LoginAction, Uuid),
+    Cancel(cancels::Button),
     NotOurs,
 }
 
@@ -225,10 +227,18 @@ pub async fn handle(bot: &Bot, data: &Value) {
                 .and_then(logins::parse_login_custom_id)
         })
         .flatten();
-    let button = match (parsed, login) {
-        (Some((action, request_id, shown)), _) => Button::Ticket(action, request_id, shown),
-        (None, Some((action, post_id))) => Button::Login(action, post_id),
-        (None, None) => Button::NotOurs,
+    let cancel = (crate::at(data, "/type").as_u64() == Some(INTERACTION_COMPONENT))
+        .then(|| {
+            crate::at(data, "/data/custom_id")
+                .as_str()
+                .and_then(cancels::parse_custom_id)
+        })
+        .flatten();
+    let button = match (parsed, login, cancel) {
+        (Some((action, request_id, shown)), _, _) => Button::Ticket(action, request_id, shown),
+        (None, Some((action, post_id)), _) => Button::Login(action, post_id),
+        (None, None, Some(button)) => Button::Cancel(button),
+        (None, None, None) => Button::NotOurs,
     };
     if matches!(button, Button::NotOurs) {
         let _ = bot
@@ -253,34 +263,42 @@ pub async fn handle(bot: &Bot, data: &Value) {
     }
     let decided = match button {
         Button::Ticket(action, request_id, shown) => {
-            decide(bot, data, settings.as_ref(), action, request_id, shown).await
+            decide(bot, data, settings.as_ref(), action, request_id, shown)
+                .await
+                .map(cancels::Answer::Text)
         }
         Button::Login(action, post_id) => {
-            logins::decide(bot, data, settings.as_ref(), action, post_id).await
+            logins::decide(bot, data, settings.as_ref(), action, post_id)
+                .await
+                .map(cancels::Answer::Text)
         }
+        Button::Cancel(button) => cancels::press(bot, data, settings.as_ref(), button).await,
         Button::NotOurs => return,
     };
-    let answer = match decided {
-        Ok(answer) => answer,
+    let text = |answer: &str| json!({"content": answer, "flags": EPHEMERAL, "allowed_mentions": {"parse": []}});
+    let (answer, confirm) = match decided {
+        Ok(cancels::Answer::Text(answer)) => (text(&answer), None),
+        Ok(cancels::Answer::Confirm { body, confirm_id }) => (body, Some(confirm_id)),
         Err(e) => {
             warn!(error = %e, "Discord button press failed");
-            Msg::CouldNotProcess.text(l).to_string()
+            (text(Msg::CouldNotProcess.text(l)), None)
         }
     };
-    if let Some(application_id) = crate::at(data, "/application_id")
+    let Some(application_id) = crate::at(data, "/application_id")
         .as_str()
         .filter(|a| is_snowflake(a))
-        && bot
-            .http
-            .followup(
-                application_id,
-                token,
-                &json!({"content": answer, "flags": EPHEMERAL, "allowed_mentions": {"parse": []}}),
-            )
-            .await
-            .is_err()
-    {
+    else {
+        return;
+    };
+    let Ok(shown) = bot.http.followup(application_id, token, &answer).await else {
         warn!("Could not answer a Discord button press");
+        return;
+    };
+    // A confirmation counts only on the message it was shown in
+    if let (Some(confirm_id), Some(message_id)) = (confirm, shown)
+        && let Err(e) = cancels::confirm_shown(&bot.db, confirm_id, &message_id).await
+    {
+        warn!(error = %e, "Could not record a Discord confirmation");
     }
 }
 
