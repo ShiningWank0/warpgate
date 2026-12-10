@@ -24,9 +24,13 @@ use warpgate_core::agents::{
     credential_source_ranges, revoke_agent_credential,
 };
 use warpgate_core::logging::AuditEvent;
-use warpgate_db_entities::{AgentCredential, User, UserAdminRoleAssignment, UserRoleAssignment};
+use warpgate_db_entities::{AgentCredential, User};
 
+use super::account_deletion::{AccountKind, delete_account};
 use super::account_disable::{self, AccountDisabledRequest};
+use super::admin_self_guard::{
+    acting_user, deleting_user_removes_last_full_admin, refuse_own_user,
+};
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
@@ -389,29 +393,25 @@ impl Api {
         let Some(user) = find_agent(db, id.0).await? else {
             return Ok(DeleteAgentResponse::NotFound);
         };
-        admin
-            .services()
-            .close_sessions(SessionsFilter::User { user_id: user.id })
-            .await?;
-        UserRoleAssignment::Entity::delete_many()
-            .filter(UserRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        UserAdminRoleAssignment::Entity::delete_many()
-            .filter(UserAdminRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        AgentCredential::Entity::delete_many()
-            .filter(AgentCredential::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        AuditEvent::AgentDeleted {
-            user_id: user.id,
-            username: user.username.clone(),
-            actor_user_id: admin.auth.user_id(),
+        // The same checks as deleting a person. An agent holds no admin
+        // role, so neither refuses in practice; the transaction in
+        // `delete_account` still checks at commit.
+        refuse_own_user(acting_user(&admin), user.id)?;
+        if deleting_user_removes_last_full_admin(db, user.id).await? {
+            return Err(WarpgateError::LastFullAdministrator);
         }
-        .emit();
-        user.delete(db).await?;
+        // Records the start, then the deletion or the failure
+        delete_account(
+            db,
+            &user,
+            AccountKind::Agent,
+            admin.auth.user_id(),
+            admin
+                .services()
+                .close_sessions(SessionsFilter::User { user_id: user.id }),
+            &mut |event| event.emit(),
+        )
+        .await?;
         Ok(DeleteAgentResponse::Deleted)
     }
 

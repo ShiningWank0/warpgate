@@ -30,6 +30,21 @@ fn requested_name(name: Option<&str>) -> String {
     })
 }
 
+/// Longest reason a failed account deletion logs
+pub const MAX_DELETION_FAILURE_REASON_CHARS: usize = 500;
+
+/// Why an account deletion failed, made fit for the audit log: the error's
+/// text, at most [`MAX_DELETION_FAILURE_REASON_CHARS`] characters, on one
+/// line
+fn deletion_failure_reason(reason: &str) -> String {
+    warpgate_common::fork_names::one_line(
+        &reason
+            .chars()
+            .take(MAX_DELETION_FAILURE_REASON_CHARS)
+            .collect::<String>(),
+    )
+}
+
 /// What happened to a session's request for an administrator's approval
 #[derive(Clone, Copy)]
 pub enum SessionApprovalStep {
@@ -91,10 +106,27 @@ pub enum AuditEvent {
         username: String,
         actor_user_id: UserId,
     },
+    /// An administrator's deletion of a user passed the checks that refuse
+    /// it; [`Self::UserDeleted`] or [`Self::UserDeletionFailed`] follows
+    UserDeletionStarted {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+    },
+    /// The deletion was committed
     UserDeleted {
         user_id: UserId,
         username: String,
         actor_user_id: UserId,
+    },
+    /// The deletion failed after it started and was rolled back: the user
+    /// is still there
+    UserDeletionFailed {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+        /// The error's text
+        reason: String,
     },
     /// An administrator disabled a whole account (a person or an agent)
     AccountDisabled {
@@ -385,10 +417,23 @@ pub enum AuditEvent {
         username: String,
         actor_user_id: UserId,
     },
+    /// As [`Self::UserDeletionStarted`], for an agent
+    AgentDeletionStarted {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+    },
     AgentDeleted {
         user_id: UserId,
         username: String,
         actor_user_id: UserId,
+    },
+    /// As [`Self::UserDeletionFailed`], for an agent
+    AgentDeletionFailed {
+        user_id: UserId,
+        username: String,
+        actor_user_id: UserId,
+        reason: String,
     },
     AgentCredentialCreated {
         credential_id: Uuid,
@@ -829,6 +874,38 @@ impl AuditEvent {
                     username = %username,
                         related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created user"
+                );
+            }
+            Self::UserDeletionStarted {
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "UserDeletionStarted1",
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Started deleting user"
+                );
+            }
+            Self::UserDeletionFailed {
+                user_id,
+                username,
+                actor_user_id,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "UserDeletionFailed1",
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = %actor_user_id,
+                    reason = %deletion_failure_reason(reason),
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Deleting user failed; nothing was deleted"
                 );
             }
             Self::UserDeleted {
@@ -1562,6 +1639,40 @@ impl AuditEvent {
                     username = %username,
                     related_users = %format_related_ids(&[*user_id, *actor_user_id]),
                     "Created agent account"
+                );
+            }
+            Self::AgentDeletionStarted {
+                user_id,
+                username,
+                actor_user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentDeletionStarted1",
+                    principal_kind = "agent",
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = %actor_user_id,
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Started deleting agent account"
+                );
+            }
+            Self::AgentDeletionFailed {
+                user_id,
+                username,
+                actor_user_id,
+                reason,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "AgentDeletionFailed1",
+                    principal_kind = "agent",
+                    user_id = %user_id,
+                    username = %username,
+                    actor_user_id = %actor_user_id,
+                    reason = %deletion_failure_reason(reason),
+                    related_users = %format_related_ids(&[*user_id, *actor_user_id]),
+                    "Deleting agent account failed; nothing was deleted"
                 );
             }
             Self::AgentDeleted {
@@ -2383,6 +2494,23 @@ impl AuditEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deletion_failure_reason_is_logged_on_one_line_and_bounded() {
+        assert_eq!(
+            deletion_failure_reason("database error: FOREIGN KEY constraint failed"),
+            "database error: FOREIGN KEY constraint failed"
+        );
+        assert_eq!(
+            deletion_failure_reason("a\nUserDeleted1 forged"),
+            "a UserDeleted1 forged"
+        );
+        let long = "x".repeat(MAX_DELETION_FAILURE_REASON_CHARS + 50);
+        assert_eq!(
+            deletion_failure_reason(&long).chars().count(),
+            MAX_DELETION_FAILURE_REASON_CHARS
+        );
+    }
 
     #[test]
     fn a_requested_name_is_logged_on_one_line_and_bounded() {
