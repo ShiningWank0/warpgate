@@ -191,6 +191,8 @@ pub enum Refusal {
     /// requester no longer meets its requirement, or the request is for a
     /// target
     CannotApprove,
+    /// The request stayed pending longer than the limit in force
+    Expired,
     /// The role allows more now than the pressed message showed; the
     /// message is updated to show it
     HeavierThanShown,
@@ -221,6 +223,7 @@ impl Refusal {
             Self::WrongMessage => "wrong_message",
             Self::NoSuchRequest => "no_such_request",
             Self::CannotApprove => "cannot_approve",
+            Self::Expired => "expired",
             Self::HeavierThanShown => "heavier_than_shown",
             Self::ChangedSinceShown => "changed_since_shown",
             Self::Policy(r) => match r {
@@ -625,6 +628,9 @@ async fn decide(
                 }
                 Err(WarpgateError::InvalidRequest(_)) => {
                     return refuse(Refusal::CannotApprove, Some(request_id), Some(user_id));
+                }
+                Err(WarpgateError::RequestExpired) => {
+                    return refuse(Refusal::Expired, Some(request_id), Some(user_id));
                 }
                 Err(e) => return Err(e),
             }

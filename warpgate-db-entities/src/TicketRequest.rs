@@ -36,6 +36,9 @@ pub enum TicketRequestDeniedVia {
     /// A button in Discord
     #[sea_orm(string_value = "discord")]
     Discord,
+    /// Nobody decided it before the pending-request limit in force
+    #[sea_orm(string_value = "expiry")]
+    Expiry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Object)]

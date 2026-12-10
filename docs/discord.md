@@ -111,14 +111,14 @@ Discord のボタンで決定できるのは、次の **すべて** を満たす
 
 1 と、4 から 7 の判定は I/O のない関数 `warpgate_common::chat_approval_policy::check_chat_decision` にまとめてあります。Kani がすべての入力について性質を確認し、変異テストで証明が空振りしていないことも確かめています(`security/kani/chat_approval.rs`、`security/kani/mutations.tsv`)。
 
-決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。承認では、管理画面と同じく設定を読み直します(ロールがまだ申請できるか、申請者が条件を満たすか、期間を最大期間で切り詰める)。通らなければ承認せず、押した人に「この申請はもう承認できません」と返します(監査ログの理由は `cannot_approve`)。ロールの申請になる前のターゲットへの申請も、無効にされたアカウントの申請も、同じく承認できません(却下はできます)。
+決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。承認では、管理画面と同じく設定を読み直します(ロールがまだ申請できるか、申請者が条件を満たすか、期間を最大期間で切り詰める)。通らなければ承認せず、押した人に「この申請はもう承認できません」と返します(監査ログの理由は `cannot_approve`)。保留中の申請の有効期限(「Pending requests expire after」)を過ぎた申請も承認せず、「この申請は期限切れです」と返します(理由は `expired`)。期限内に判断されず自動で却下された申請では、決定した人の欄が「automatic expiry (not decided in time)」(`ja` では「期限切れによる自動却下（期限内に判断されませんでした）」)になります。ロールの申請になる前のターゲットへの申請も、無効にされたアカウントの申請も、同じく承認できません(却下はできます)。
 
 監査ログには次の 2 つが残ります。
 
 - `TicketApprovalDecided1`: 決定した Warpgate ユーザー、決定した場所(`via` は `discord`)、承認では表示されていた重さ
 - `ChatTicketDecision1`: 押した Discord ユーザー ID と、対応する Warpgate ユーザー
 
-断った押下は、押した人にだけ見えるメッセージで理由を返し、すべて理由付きで `ChatTicketDecisionRefused1` として残ります(`unknown_presser`、`wrong_channel`、`wrong_message`、`no_such_request`、`disabled`、`permanent`、`no_duration`、`not_pending`、`unlinked`、`no_permission`、`cannot_approve`、`heavier_than_shown`、`changed_since_shown`)。`unknown_presser` は押した人の Discord ユーザー ID を読み取れなかった押下で、その記録には Discord ユーザー ID(`discord_user_id`)が入りません。`no_such_request` は申請がもうない押下です。
+断った押下は、押した人にだけ見えるメッセージで理由を返し、すべて理由付きで `ChatTicketDecisionRefused1` として残ります(`unknown_presser`、`wrong_channel`、`wrong_message`、`no_such_request`、`disabled`、`permanent`、`no_duration`、`not_pending`、`unlinked`、`no_permission`、`cannot_approve`、`expired`、`heavier_than_shown`、`changed_since_shown`)。`unknown_presser` は押した人の Discord ユーザー ID を読み取れなかった押下で、その記録には Discord ユーザー ID(`discord_user_id`)が入りません。`no_such_request` は申請がもうない押下です。
 
 ## ログインの承認
 

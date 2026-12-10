@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate HTTP proxy",
-    "version": "v0.31.0-fork.2-25-ge9f0af81-modified"
+    "version": "v0.31.1-fork.4-22-g5a10efb8-modified"
   },
   "servers": [
     {
@@ -2027,11 +2027,12 @@
       },
       "AgentDeniedVia": {
         "type": "string",
-        "description": "Where a human denied a request.",
+        "description": "Where a request was denied.",
         "enum": [
           "admin",
           "slack",
-          "discord"
+          "discord",
+          "expiry"
         ]
       },
       "AgentIdentity": {
@@ -3518,7 +3519,8 @@
         "enum": [
           "admin",
           "slack",
-          "discord"
+          "discord",
+          "expiry"
         ]
       },
       "TicketRequestModel": {

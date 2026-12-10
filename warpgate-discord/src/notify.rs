@@ -22,7 +22,7 @@ use warpgate_core::approval_cancel::role_approval_state;
 use warpgate_core::secret_masking::mask_str;
 use warpgate_core::shown_role::{self, POST_TARGETS, ReplyItem, ShownRole};
 use warpgate_core::ticket_requests::{RequestSubject, request_subject, request_weight};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{
     AgentReport, DiscordCursor, DiscordOutbox, DiscordPost, LogEntry, Role, Ticket, TicketRequest,
     User,
@@ -875,6 +875,9 @@ pub(crate) async fn compose(
                                 || Msg::DeletedDecider.text(l).into(),
                                 |u| shown_text(&u.username, 100),
                             ),
+                        None if request.denied_via == Some(TicketRequestDeniedVia::Expiry) => {
+                            Msg::AutomaticExpiry.text(l).into()
+                        }
                         None => Msg::AutomaticApproval.text(l).into(),
                     };
                     lines.push(fill(

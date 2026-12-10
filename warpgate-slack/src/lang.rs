@@ -15,6 +15,7 @@ chat_messages! {
     DeletedRole => "deleted role", "削除済みロール";
     DeletedDecider => "a deleted user", "削除済みユーザー";
     AutomaticApproval => "automatic approval", "自動承認";
+    AutomaticExpiry => "automatic expiry (not decided in time)", "期限切れによる自動却下（期限内に判断されませんでした）";
     Agent => "{user} (agent)", "{user}（エージェント）";
 
     // Durations
@@ -157,6 +158,8 @@ chat_messages! {
     RefusedNoDuration => "the request has no time limit", "申請に期間の指定がありません";
     RefusedCannotApprove => "the request can no longer be approved (the role is not requestable, the requester no longer qualifies, or it is for a target)",
         "この申請はもう承認できません（ロールが申請の対象外になった、申請者が条件を満たさなくなった、またはターゲットへの申請です）";
+    RefusedExpired => "the request has expired: it was not decided in time",
+        "この申請は期限切れです。期限内に判断されませんでした";
     RefusedHeavierThanShown => "the request changed: its role now allows more than the message showed; look at the updated message and press again",
         "申請の内容が変わりました。ロールが表示より強い権限になっています。更新されたメッセージを確認して、もう一度押してください";
     RefusedChangedSinceShown => "the request changed: the role is not what the message showed; look at the updated message and press again",
@@ -226,6 +229,7 @@ pub const fn refusal(refusal: Refusal) -> Msg {
         Refusal::WrongMessage => Msg::RefusedWrongMessage,
         Refusal::NoSuchRequest => Msg::RefusedNoSuchRequest,
         Refusal::CannotApprove => Msg::RefusedCannotApprove,
+        Refusal::Expired => Msg::RefusedExpired,
         Refusal::HeavierThanShown => Msg::RefusedHeavierThanShown,
         Refusal::ChangedSinceShown => Msg::RefusedChangedSinceShown,
         Refusal::Policy(r) => policy_refusal(r),

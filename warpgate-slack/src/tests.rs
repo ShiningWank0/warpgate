@@ -3919,3 +3919,61 @@ async fn posts_that_reach_the_limit_are_given_up_and_counted() {
     assert!(delivered.delivered_at.is_some() && delivered.gave_up_at.is_none());
     assert_eq!(crate::given_up_recently(&db).await.unwrap(), 0);
 }
+
+/// A request nobody decided in time reads as an automatic expiry, not an
+/// automatic approval, in each language; an approve press on it is refused
+/// with its own reason
+#[tokio::test]
+async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
+    let tls = tls();
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role).await;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        id,
+        None,
+        Some(warpgate_core::ticket_requests::EXPIRED_REASON.into()),
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Expiry,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Nothing is sent: the client only has to exist
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse("https://slack.com:9/api/").unwrap(),
+            direct: vec![],
+        }),
+    };
+
+    let mut ja = slack_config(None);
+    ja.language = ChatLanguage::Ja;
+    for (config, expected) in [
+        (
+            slack_config(None),
+            "Decided by: automatic expiry (not decided in time)",
+        ),
+        (
+            ja,
+            "決定した人：期限切れによる自動却下（期限内に判断されませんでした）",
+        ),
+    ] {
+        let bot = bot_with(&db, &net, config);
+        let s = bot.settings().await.unwrap();
+        let body = notify::compose(&bot, &s, id).await.unwrap().unwrap().0;
+        let text = body.to_string();
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("automatic approval"), "{text}");
+        assert!(!text.contains("自動承認"), "{text}");
+    }
+
+    assert_eq!(crate::press::Refusal::Expired.code(), "expired");
+    assert_eq!(
+        crate::lang::refusal(crate::press::Refusal::Expired).text(ChatLanguage::En),
+        "the request has expired: it was not decided in time"
+    );
+}

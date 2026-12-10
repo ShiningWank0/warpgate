@@ -152,6 +152,7 @@ mod mfork00030_approval_cancel;
 mod mfork00031_discord_login_approvals;
 mod mfork00032_discord_approval_cancel;
 mod mfork00033_chat_delivery_gave_up;
+mod mfork00034_ticket_request_expiry;
 
 pub(crate) mod helpers;
 
@@ -301,6 +302,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00031_discord_login_approvals::Migration),
             Box::new(mfork00032_discord_approval_cancel::Migration),
             Box::new(mfork00033_chat_delivery_gave_up::Migration),
+            Box::new(mfork00034_ticket_request_expiry::Migration),
         ]
     }
 }
@@ -542,7 +544,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 23] = [
+    const FORK_AFTER_V0311: [&str; 24] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -566,6 +568,7 @@ mod tests {
         "mfork00031_discord_login_approvals",
         "mfork00032_discord_approval_cancel",
         "mfork00033_chat_delivery_gave_up",
+        "mfork00034_ticket_request_expiry",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:

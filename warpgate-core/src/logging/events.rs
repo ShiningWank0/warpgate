@@ -781,6 +781,7 @@ const fn via_name(via: TicketRequestDeniedVia) -> &'static str {
         TicketRequestDeniedVia::Admin => "admin",
         TicketRequestDeniedVia::Slack => "slack",
         TicketRequestDeniedVia::Discord => "discord",
+        TicketRequestDeniedVia::Expiry => "expiry",
     }
 }
 
@@ -1774,6 +1775,7 @@ impl AuditEvent {
                         TicketRequestDeniedVia::Admin => "admin",
                         TicketRequestDeniedVia::Slack => "slack",
                         TicketRequestDeniedVia::Discord => "discord",
+                        TicketRequestDeniedVia::Expiry => "expiry",
                     },
                     deny_reason = deny_reason.as_deref(),
                     shown_any_command = shown.map(|w| w.any_command),

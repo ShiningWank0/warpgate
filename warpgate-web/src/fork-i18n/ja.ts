@@ -592,6 +592,10 @@ const ja: Record<string, string> = {
         'チケットのデフォルトの期間（空欄 = なし）',
     'Prefilled in the request form. Capped by the max duration.':
         '申請フォームの初期値です。最大期間を超える場合は最大期間になります。',
+    'Pending requests expire after (blank = never)':
+        '保留中の申請の有効期限（空欄 = なし）',
+    'Requests not decided by then are denied automatically. At least 1 minute.':
+        'それまでに承認・却下されなかった申請は自動で却下されます。1 分以上で指定します。',
     'API tokens': 'API トークン',
     'Maximum API token duration (blank = unlimited)':
         'API トークンの最大期間（空欄 = 無制限）',

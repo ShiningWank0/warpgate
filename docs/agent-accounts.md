@@ -254,7 +254,7 @@ Every command accepts `--json`.
 | `roles` | Lists the roles the agent may request, with their longest duration |
 | `requests` | Lists the agent's recent requests |
 | `request <role> [--duration <d>] --reason <text>` | Asks for a role for a limited time (the gateway's default duration when none is given) |
-| `status <id>` | Shows a request's status (`pending`, `approved` with the end of the grant, `denied`; `activated` only for old ticket requests); for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`) |
+| `status <id>` | Shows a request's status (`pending`, `approved` with the end of the grant, `denied`; `activated` only for old ticket requests); for a denied one, `denied_via` says where a human denied it (`admin`, `slack` or `discord`), or `expiry` when nobody decided it in time |
 | `wait <id> [--timeout 15m]` | Polls (2 s, growing to 30 s) until a human decides |
 | `report --kind <kind> --severity <s> --title <text> --body-file <path\|-> [--target <t>] [--request <id>] [--session <id>]` | Files a report; the body comes from a file or stdin (`-`), never from the command line, is checked against both size limits before sending, and is not printed back |
 | `reports` | Lists the agent's recent reports, without bodies |
@@ -349,6 +349,7 @@ objects carry the same as `denied_via`.
 | `denied_by_admin` | `admin` | In the Warpgate admin interface, or with the admin API |
 | `denied_in_slack` | `slack` | With the Deny button in Slack |
 | `denied_in_discord` | `discord` | With the Deny button in Discord |
+| `denied` | `expiry` | Automatically: nobody decided it within the pending-request limit (`deny_reason` is `Expired: not decided in time`) |
 | `denied` | absent | Before the gateway recorded where (older requests) |
 
 `deny_reason` is the free text an administrator may enter in the admin
