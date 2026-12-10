@@ -891,7 +891,13 @@ pub(crate) async fn compose(
                             &role_approval_state(&bot.db, &request).await?,
                         ));
                     }
-                    if let Some(reason) = &request.deny_reason {
+                    // An expiry's fixed reason repeats the decider line,
+                    // untranslated
+                    if let Some(reason) = request
+                        .deny_reason
+                        .as_ref()
+                        .filter(|_| request.denied_via != Some(TicketRequestDeniedVia::Expiry))
+                    {
                         lines.push(fill(
                             Msg::ReasonLine.text(l),
                             &[("reason", &shown_text(reason, 300))],

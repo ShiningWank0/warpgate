@@ -3969,6 +3969,8 @@ async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
         assert!(text.contains(expected), "{text}");
         assert!(!text.contains("automatic approval"), "{text}");
         assert!(!text.contains("自動承認"), "{text}");
+        // The stored English reason is not repeated
+        assert!(!text.contains("Expired: not decided in time"), "{text}");
     }
 
     assert_eq!(crate::press::Refusal::Expired.code(), "expired");

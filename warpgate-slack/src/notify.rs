@@ -421,7 +421,12 @@ pub async fn compose(
             None => Msg::AutomaticApproval.text(l).into(),
         };
         lines.push(fill(Msg::DecidedByLine.text(l), &[("by", &by)]));
-        if let Some(reason) = &request.deny_reason {
+        // An expiry's fixed reason repeats the decider line, untranslated
+        if let Some(reason) = request
+            .deny_reason
+            .as_ref()
+            .filter(|_| request.denied_via != Some(TicketRequestDeniedVia::Expiry))
+        {
             lines.push(fill(
                 Msg::DenyReasonLine.text(l),
                 &[("reason", &shown_text(reason, 300))],

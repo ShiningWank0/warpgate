@@ -5040,5 +5040,10 @@ async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
         assert!(content.contains(expected), "{content}");
         assert!(!content.contains("automatic approval"), "{content}");
         assert!(!content.contains("自動承認"), "{content}");
+        // The stored English reason is not repeated
+        assert!(
+            !content.contains("Expired: not decided in time"),
+            "{content}"
+        );
     }
 }
