@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.4-22-g5a10efb8-modified"
+    "version": "v0.31.1-fork.4-24-ge300d966-modified"
   },
   "servers": [
     {
@@ -13970,6 +13970,9 @@
           "deny_reason": {
             "type": "string"
           },
+          "denied_via": {
+            "$ref": "#/components/schemas/TicketRequestDeniedVia"
+          },
           "cancellable": {
             "type": "boolean",
             "description": "The approval is in force and can be cancelled now"
@@ -13988,6 +13991,16 @@
             "description": "After a cancel: the role stayed in force another way (assigned by\nan administrator, or through another approved request)"
           }
         }
+      },
+      "TicketRequestDeniedVia": {
+        "type": "string",
+        "description": "Where a request was denied",
+        "enum": [
+          "admin",
+          "slack",
+          "discord",
+          "expiry"
+        ]
       },
       "TicketRequestStatus": {
         "type": "string",

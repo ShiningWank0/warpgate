@@ -592,6 +592,7 @@ const ja: Record<string, string> = {
         'チケットのデフォルトの期間（空欄 = なし）',
     'Prefilled in the request form. Capped by the max duration.':
         '申請フォームの初期値です。最大期間を超える場合は最大期間になります。',
+    'Expired: not decided in time': '期限切れ：期限内に判断されませんでした',
     'Pending requests expire after (blank = never)':
         '保留中の申請の有効期限（空欄 = なし）',
     'Requests not decided by then are denied automatically. At least 1 minute.':

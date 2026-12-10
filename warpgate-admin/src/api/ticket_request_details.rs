@@ -8,7 +8,7 @@ use uuid::Uuid;
 use warpgate_common::{RoleId, TargetId, UserId, WarpgateError};
 use warpgate_core::approval_cancel::{grants_of, role_grant_in_force};
 use warpgate_core::ticket_requests::{grant_ends_at, request_subject, request_weight};
-use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{Target, TicketRequest, User};
 
 /// ticket request with resolved username and role (or target) name
@@ -47,6 +47,11 @@ pub struct TicketRequestDetails {
     pub created: OffsetDateTime,
     pub resolved_at: Option<OffsetDateTime>,
     pub deny_reason: Option<String>,
+    // Where the request was denied (`expiry`: nobody decided it in time);
+    // none for other statuses and for requests denied before this was
+    // recorded. A plain comment: a doc comment would wrap the enum in
+    // `allOf` in the API schema
+    pub denied_via: Option<TicketRequestDeniedVia>,
     /// The approval is in force and can be cancelled now
     pub cancellable: bool,
     /// When the approval was cancelled
@@ -138,6 +143,7 @@ pub async fn batch_resolve_ticket_request_names(
                 .and_then(|id| usernames.get(&id).cloned()),
             role_kept: cancelled.and_then(|g| g.role_kept),
             deny_reason: r.deny_reason,
+            denied_via: r.denied_via,
             description: r.description,
         });
     }
@@ -247,5 +253,89 @@ mod tests {
                 ("root-prod", true, false, true)
             ]
         );
+    }
+
+    /// The view says where a request was denied, `expiry` for one nobody
+    /// decided in time, and nothing for a pending one
+    #[tokio::test]
+    async fn the_view_says_where_a_request_was_denied() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let user_id = UserId(Uuid::new_v4());
+        User::ActiveModel {
+            id: Set(user_id),
+            username: Set("bob".into()),
+            description: Set(String::new()),
+            credential_policy: Set(json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            ldap_server_id: Set(None),
+            ldap_object_uuid: Set(None),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let mut ids = vec![];
+        for name in ["pending", "expired"] {
+            let role_id = RoleId(Uuid::new_v4());
+            Role::ActiveModel {
+                id: Set(role_id),
+                name: Set(name.into()),
+                description: Set(String::new()),
+                is_default: Set(false),
+                provider: Set(None),
+                any_command: Set(false),
+                secrets_unmasked: Set(false),
+                marked_heavy: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            let id = Uuid::new_v4();
+            TicketRequest::ActiveModel {
+                id: Set(id),
+                user_id: Set(user_id),
+                target_id: Set(None),
+                role_id: Set(Some(role_id)),
+                requested_duration_seconds: Set(Some(600)),
+                permanent: Set(false),
+                description: Set(String::new()),
+                status: Set(TicketRequestStatus::Pending),
+                resolved_by_user_id: Set(None),
+                ticket_id: Set(None),
+                created: Set(OffsetDateTime::now_utc()),
+                resolved_at: Set(None),
+                deny_reason: Set(None),
+                denied_via: Set(None),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        warpgate_core::ticket_requests::deny_ticket_request(
+            &db,
+            ids[1],
+            None,
+            Some(warpgate_core::ticket_requests::EXPIRED_REASON.into()),
+            TicketRequestDeniedVia::Expiry,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let requests = TicketRequest::Entity::find()
+            .filter(TicketRequest::Column::Id.is_in(ids.clone()))
+            .all(&db)
+            .await
+            .unwrap();
+        let rows = batch_resolve_ticket_request_names(&db, requests)
+            .await
+            .unwrap();
+        let via = |id: Uuid| rows.iter().find(|r| r.id == id).unwrap().denied_via;
+        assert_eq!(via(ids[0]), None);
+        assert_eq!(via(ids[1]), Some(TicketRequestDeniedVia::Expiry));
     }
 }
