@@ -591,6 +591,60 @@ class TestTicketRequests:
                     )
                 )
 
+    def test_no_request_asks_for_longer_than_the_audit_retention(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """The audit log retention in force caps every request: the list shows
+        it as the maximum when nothing smaller is configured, and a longer
+        request is refused like one above the maximum."""
+        url = f"https://localhost:{shared_wg.http_port}"
+
+        def settings(body):
+            resp = requests.put(
+                f"{url}/@warpgate/admin/api/operational-settings",
+                headers={"X-Warpgate-Token": "token-value"},
+                json=body,
+                verify=False,
+            )
+            assert resp.status_code == 200, resp.text
+
+        with admin_client(url) as api:
+            user, role = self._setup_user_and_role(api)
+            api.update_parameters(_default_params(ticket_self_service_enabled=True))
+        settings({"values": {"log.audit_retention": "2d"}})
+
+        try:
+            session = self._login(url, user.username)
+            resp = session.get(f"{url}/@warpgate/api/ticket-request-roles")
+            assert resp.status_code == 200
+            listed = {item["id"]: item for item in resp.json()}
+            assert listed[str(role.id)]["max_duration_seconds"] == 2 * 86400
+
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "description": "test",
+                    "duration_seconds": 2 * 86400 + 1,
+                },
+            )
+            assert resp.status_code == 400, resp.text
+            assert "exceeds maximum of 172800 seconds" in resp.text
+
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "description": "test",
+                    "duration_seconds": 2 * 86400,
+                },
+            )
+            assert resp.status_code == 201, resp.text
+        finally:
+            settings({"reset": ["log.audit_retention"]})
+            _disable_self_service(url)
+
     def test_default_duration_fills_an_omitted_one(
         self,
         shared_wg: WarpgateProcess,

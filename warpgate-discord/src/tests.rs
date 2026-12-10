@@ -4027,6 +4027,7 @@ async fn an_approved_request_can_be_cancelled_under_its_decision() {
     // Approved in the admin interface, its decision message never posted
     warpgate_core::ticket_requests::approve_ticket_request(
         &db,
+        &file_config(),
         undecided_post,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
@@ -5410,4 +5411,12 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
         content.contains("found \\[REPLY\\-TEST\\] in a file"),
         "{content}"
     );
+}
+
+/// A configuration file with every default, for approvals made directly
+/// through `warpgate_core`
+fn file_config() -> tokio::sync::Mutex<warpgate_common::WarpgateConfig> {
+    tokio::sync::Mutex::new(warpgate_common::WarpgateConfig {
+        store: warpgate_common::WarpgateConfigStore::default(),
+    })
 }

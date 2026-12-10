@@ -17,7 +17,7 @@ use warpgate_db_entities::{RequestableRole, TargetRoleAssignment, TargetSession}
 use super::*;
 use crate::approvals::{ApprovalDecision, approval_is_remembered, record_decision};
 use crate::resources::roles::{self, RoleDataRequest};
-use crate::resources::tests::{db, target};
+use crate::resources::tests::{db, file_config, target};
 use crate::resources::{Actor, targets};
 use crate::ticket_requests::approve_ticket_request;
 use crate::{ConfigProvider, DatabaseConfigProvider};
@@ -138,6 +138,7 @@ async fn approved(db: &DatabaseConnection, user: UserId, role: RoleId, seconds: 
     .unwrap();
     approve_ticket_request(
         db,
+        file_config(),
         id,
         None,
         RequestWeight::ALL,

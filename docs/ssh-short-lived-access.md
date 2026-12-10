@@ -77,7 +77,7 @@ Under **Config → Parameters → Authentication → Tickets**:
 | --- | --- | --- |
 | Allow users and agents to request roles | `ticket_self_service_enabled` | Master switch. Off: listing requestable roles answers 403 and filing a request 400 |
 | Require description on ticket requests | `ticket_require_description` | A request without a reason is refused |
-| Max request duration | `ticket_max_duration_seconds` | Cap for every role. With a role's own maximum, the smaller applies |
+| Max request duration | `ticket_max_duration_seconds` | Cap for every role. With a role's own maximum, the smaller applies; never longer than the audit log retention (`log.audit_retention`) |
 | Default ticket duration | `ticket_default_duration_seconds` | Used when a request names no duration, capped by the maximum (at least 60 s) |
 | Pending requests expire after | `ticket_request_expiry_seconds` | Off when blank (the default). A request still pending this long after it was filed is denied automatically (at least 60 s) |
 | Roles that can be requested | `GET /requestable-roles`, `GET/PUT /role/{id}/requests` | Per role: requestable or not, its maximum, and the role a requester must hold (anyone when unset) |
@@ -108,10 +108,12 @@ Administrators with the ticket-request permission decide in
 **Status → Requests**, or with the Slack or Discord buttons. Approval reads
 the settings again: a role that is no longer requestable, or a requester
 who no longer meets its requirement, is refused, and the duration is capped
-by the maximum in force at that moment. A request filed by an account an
-administrator has since disabled stays pending and is not approved, here or
-in chat, until the account is enabled again; it can be denied. The grant
-starts at approval.
+by the maximum in force at that moment. The grant also ends no later than
+the audit log retention after the request was filed, when the request may
+be deleted; with less than a minute left, the approval is refused. A
+request filed by an account an administrator has since disabled stays
+pending and is not approved, here or in chat, until the account is enabled
+again; it can be denied. The grant starts at approval.
 Approval never shortens a grant the requester already has and never turns a
 standing assignment into a time-limited one. Each decision is audited
 (`TicketApprovalDecided1`, and `TicketRoleGranted1` for the grant).

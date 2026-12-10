@@ -146,6 +146,7 @@ impl Api {
         };
         let approved = match approve_ticket_request(
             &admin.services().db,
+            &admin.services().config,
             id.0,
             uid,
             shown,

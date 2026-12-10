@@ -39,7 +39,9 @@ is deleted for good:
   have any session recorded under them.
 - `log.audit_retention`: audit log entries, session approval requests,
   provider sync records, and ticket requests other than those of tickets
-  still in use.
+  still in use and those whose approval is still in force. A ticket request
+  cannot ask for longer than this retention, and an approval's grant ends
+  before the request is deleted.
 - `agents.reports.retention`: agent reports.
 
 Shortening a retention therefore deletes everything older than the new value

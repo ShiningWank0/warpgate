@@ -158,9 +158,7 @@ pub async fn cleanup_db(
     retention: &Duration,
     audit_retention: &Duration,
 ) -> Result<()> {
-    use warpgate_db_entities::{
-        LogEntry, ProviderSync, Recording, SessionApprovalRequest, Ticket, TicketRequest,
-    };
+    use warpgate_db_entities::{LogEntry, ProviderSync, Recording, SessionApprovalRequest};
     let audit_cutoff = OffsetDateTime::now_utc() - time::Duration::try_from(*audit_retention)?;
     let recording_cutoff = OffsetDateTime::now_utc() - time::Duration::try_from(*retention)?;
 
@@ -183,34 +181,7 @@ pub async fn cleanup_db(
         .exec(db)
         .await?;
 
-    {
-        let active_ticket_ids = Ticket::Entity::find()
-            .select()
-            .column(Ticket::Column::Id)
-            .filter(
-                Expr::col(Ticket::Column::Expiry)
-                    .is_null()
-                    .or(Expr::col(Ticket::Column::Expiry).gt(OffsetDateTime::now_utc())),
-            )
-            .all(db)
-            .await?
-            .into_iter()
-            .map(|x| x.id)
-            .collect::<Vec<_>>();
-
-        let mut request_deletion = TicketRequest::Entity::delete_many()
-            .filter(Expr::col(TicketRequest::Column::Created).lt(audit_cutoff));
-
-        if !active_ticket_ids.is_empty() {
-            request_deletion = request_deletion.filter(
-                Expr::col(TicketRequest::Column::TicketId)
-                    .is_null()
-                    .or(Expr::col(TicketRequest::Column::TicketId).is_not_in(active_ticket_ids)),
-            );
-        }
-
-        request_deletion.exec(db).await?;
-    }
+    delete_old_ticket_requests(db, audit_cutoff).await?;
 
     // Recordings are cleaned up by their parent session's `ended`, not their
     // own: a session ended abnormally (inactivity reaper, node shutdown, admin
@@ -274,6 +245,60 @@ pub async fn cleanup_db(
         .exec(db)
         .await?;
 
+    Ok(())
+}
+
+/// Deletes the ticket requests filed before `cutoff` (the audit log
+/// retention), except one whose ticket is still valid and one whose
+/// approval is still in force
+pub(crate) async fn delete_old_ticket_requests(
+    db: &DatabaseConnection,
+    cutoff: OffsetDateTime,
+) -> Result<(), DbErr> {
+    use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+    use warpgate_db_entities::{RoleRequestGrant, Ticket, TicketRequest};
+
+    let active_ticket_ids = Ticket::Entity::find()
+        .select()
+        .column(Ticket::Column::Id)
+        .filter(
+            Expr::col(Ticket::Column::Expiry)
+                .is_null()
+                .or(Expr::col(Ticket::Column::Expiry).gt(OffsetDateTime::now_utc())),
+        )
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|x| x.id)
+        .collect::<Vec<_>>();
+
+    // A request whose approval is still in force is kept, whatever its
+    // age: its grant needs it (a retention shortened after the
+    // approval). Same filter as `approval_cancel::role_approvals_in_force`
+    let now = OffsetDateTime::now_utc();
+    let in_force = sea_orm::sea_query::Query::select()
+        .column(RoleRequestGrant::Column::RequestId)
+        .from(RoleRequestGrant::Entity)
+        .and_where(Expr::col(RoleRequestGrant::Column::EndsAt).gt(now))
+        .and_where(Expr::col(RoleRequestGrant::Column::CancelledAt).is_null())
+        .to_owned();
+    let mut request_deletion = TicketRequest::Entity::delete_many()
+        .filter(Expr::col(TicketRequest::Column::Created).lt(cutoff))
+        .filter(
+            sea_orm::Condition::any()
+                .add(TicketRequest::Column::Status.ne(TicketRequestStatus::Approved))
+                .add(TicketRequest::Column::Id.not_in_subquery(in_force)),
+        );
+
+    if !active_ticket_ids.is_empty() {
+        request_deletion = request_deletion.filter(
+            Expr::col(TicketRequest::Column::TicketId)
+                .is_null()
+                .or(Expr::col(TicketRequest::Column::TicketId).is_not_in(active_ticket_ids)),
+        );
+    }
+
+    request_deletion.exec(db).await?;
     Ok(())
 }
 
