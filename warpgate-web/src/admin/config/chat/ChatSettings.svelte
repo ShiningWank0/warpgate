@@ -38,8 +38,6 @@
     let typed: Record<string, string> = $state({})
     let error: string | null = $state(null)
     let saved = $state(false)
-    /** Posts not tried again after a permanent error or too many attempts */
-    let givenUp = $derived(view?.givenUpRecently ?? 0)
 
     /** Whether a kind is posted, as the server decides it */
     function postInForce(
@@ -196,8 +194,10 @@
     {:else}
         <Alert color="secondary">Off</Alert>
     {/if}
-    {#if givenUp > 0}
-        <Alert color="warning">Posts given up (last 7 days): {givenUp}</Alert>
+    {#if view.givenUpRecently > 0}
+        <Alert color="warning">
+            Posts given up (last 7 days): {view.givenUpRecently}
+        </Alert>
     {/if}
 
     <form
