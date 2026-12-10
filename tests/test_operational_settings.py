@@ -143,7 +143,7 @@ class TestOperationalSettings:
         wg = _start(processes)
         call = _caller(wg)
 
-        resp = call("POST", "/admin/api/agents", json={"username": "settings-agent"})
+        resp = call("POST", "/admin/api/agents", json={"username": "agent-settings-e2e"})
         assert resp.status_code == 201, resp.text
         agent = resp.json()
 
