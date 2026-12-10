@@ -30,6 +30,8 @@
         switch (name) {
             case 'cleanup':
                 return __t('Database cleanup')
+            case 'log_writer':
+                return __t('Log storage')
             case 'node_reaper':
                 return __t('Dead node cleanup')
             case 'heartbeat':
@@ -132,6 +134,16 @@
                             {/if}
                             <strong>{label(task.name)}</strong>
                         </div>
+                        {#if task.notStored}
+                            <div
+                                class="text-danger small"
+                                class:mb-2={task.stopped}
+                            >
+                                {task.notStored.count}
+                                entries not stored since
+                                {task.notStored.first.toLocaleString()}
+                            </div>
+                        {/if}
                         {#if task.stopped}
                             <BackgroundTaskStopped
                                 task={task.name}

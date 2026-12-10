@@ -1244,12 +1244,15 @@ pub(crate) fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>
     let events = EVENTS.get_or_init(|| Mutex::new(Vec::new()));
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
-        let subscriber =
-            tracing_subscriber::registry().with(ValuesLogLayer::new(|values, _target| {
+        // Also the database layer, for the tests that set a queue of their
+        // own (`logging::database`)
+        let subscriber = tracing_subscriber::registry()
+            .with(ValuesLogLayer::new(|values, _target| {
                 if let Ok(mut events) = events.lock() {
                     events.push(values.into_values());
                 }
-            }));
+            }))
+            .with(crate::logging::test_layer());
         let _ = tracing::subscriber::set_global_default(subscriber);
     });
     events

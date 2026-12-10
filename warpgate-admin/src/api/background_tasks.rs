@@ -11,7 +11,7 @@ use poem_openapi::{ApiResponse, Enum, Object, OpenApi};
 use time::OffsetDateTime;
 use warpgate_common::{AdminPermission, WarpgateError};
 use warpgate_core::background_tasks::{self, StartError, Stopped};
-use warpgate_core::logging::AuditEvent;
+use warpgate_core::logging::{self, AuditEvent, NotStored};
 
 use super::AdminContext;
 
@@ -39,6 +39,25 @@ impl From<Stopped> for BackgroundTaskStop {
     }
 }
 
+/// Log entries that did not fit in the queue to the database since the
+/// last `LogEntriesNotStored1` entry. The other log outputs got them.
+#[derive(Object)]
+pub struct NotStoredLogEntries {
+    pub count: u64,
+    pub first: OffsetDateTime,
+    pub last: OffsetDateTime,
+}
+
+impl From<NotStored> for NotStoredLogEntries {
+    fn from(not_stored: NotStored) -> Self {
+        Self {
+            count: not_stored.count,
+            first: not_stored.first,
+            last: not_stored.last,
+        }
+    }
+}
+
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
 #[oai(rename_all = "snake_case")]
 enum BackgroundTaskState {
@@ -54,6 +73,9 @@ struct BackgroundTask {
     // Not a doc comment: one would wrap the enum's $ref in allOf
     state: BackgroundTaskState,
     stopped: Option<BackgroundTaskStop>,
+    // Only for `log_writer`, while entries were not stored. Not a doc
+    // comment: one would wrap the $ref in allOf
+    not_stored: Option<NotStoredLogEntries>,
 }
 
 fn task(name: &'static str, stopped: Option<Stopped>) -> BackgroundTask {
@@ -65,6 +87,10 @@ fn task(name: &'static str, stopped: Option<Stopped>) -> BackgroundTask {
             BackgroundTaskState::Running
         },
         stopped: stopped.map(Into::into),
+        not_stored: (name == background_tasks::LOG_WRITER)
+            .then(logging::not_stored)
+            .flatten()
+            .map(Into::into),
     }
 }
 
