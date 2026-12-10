@@ -1743,6 +1743,7 @@ const ja: Record<string, string> = {
     'Ticket requests': 'チケット申請',
     'Your logins awaiting approval': '承認を待っているあなたのログイン',
     'Nothing is waiting': '待っているものはありません',
+    'Could not load the list': '一覧を読み込めませんでした',
     // gateway/ProfileApiTokens.svelte
     'User API': 'ユーザー API',
     Playground: 'プレイグラウンド',
