@@ -124,7 +124,6 @@ output "warpgate_runtime_options" {
     }
     log = { format = "json" }
     agents = merge({
-      auto_approve = var.agents_auto_approve
       reports = {
         retention     = var.agent_report_retention
         max_per_agent = var.agent_report_max_per_agent
