@@ -65,8 +65,8 @@ use crate::http::HttpError;
 use crate::interactions::clicker_id;
 use crate::lang::{self, Msg};
 use crate::logins::{Place, check_place_in, shown_time};
-use crate::notify::{DeliverError, KIND_DECISION, shown_text};
-use crate::text::message;
+use crate::notify::{DeliverError, KIND_DECISION};
+use crate::text::{message, shown_text};
 use crate::{Bot, Settings};
 
 const SHOWN_OPEN: &str = "open";

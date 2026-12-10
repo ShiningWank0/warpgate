@@ -4752,3 +4752,137 @@ async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
     })
     .await;
 }
+
+/// `MASKED_VALUE` with a zero-width space in the middle: Discord shows it
+/// as the value itself
+fn split_value() -> String {
+    let (a, b) = MASKED_VALUE.split_at(8);
+    format!("{a}\u{200b}{b}")
+}
+
+/// Invisible characters are removed before masking and the length cut
+/// comes after it: a value split by a zero-width space is masked, a plain
+/// value still is, a value the cut would split shows no part of itself,
+/// and text without secrets is shown as before.
+#[tokio::test]
+async fn shown_text_removes_invisible_characters_then_masks_then_cuts() {
+    use crate::text::{inline, shown_text};
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+
+    assert_eq!(
+        shown_text(&format!("token {} here", split_value()), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    assert_eq!(
+        shown_text(&format!("token {MASKED_VALUE} here"), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    // The limit falls inside the value, written plainly or split
+    for value in [MASKED_VALUE.to_string(), split_value()] {
+        let text = format!("{}{value}", "x".repeat(10));
+        for max in 11..text.chars().count() {
+            let shown = shown_text(&text, max);
+            assert!(!shown.contains("wg\\-"), "{max}: {shown}");
+            assert!(!shown.contains(tail), "{max}: {shown}");
+        }
+    }
+    for plain in [
+        "disk usage on db1",
+        "ログを確認",
+        "a\u{200b}b\u{202e}c",
+        "check @everyone **now** https://example.invalid",
+    ] {
+        assert_eq!(shown_text(plain, 100), inline(plain, 100), "{plain}");
+    }
+    assert_eq!(shown_text("abcdef", 3), "abc…");
+}
+
+/// A request's reason, an alert's text and an agent report's title each
+/// hide a registered value written with a zero-width space in it.
+#[tokio::test]
+async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_character() {
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let split = split_value();
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, Url::parse("http://127.0.0.1:9/").unwrap(), discord);
+    let s = bot.settings().await.unwrap();
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role, 600, false).await;
+    let mut model: TicketRequest::ActiveModel = TicketRequest::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("need {split} now"));
+    model.update(&db).await.unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("need \\[REPLY\\-TEST\\] now"), "{content}");
+
+    let alert = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(alert),
+        text: Set(format!("refused {split}")),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_ALERT, &alert.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("refused \\[REPLY\\-TEST\\]"), "{content}");
+
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set(format!("found {split} in a file")),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(
+        content.contains("found \\[REPLY\\-TEST\\] in a file"),
+        "{content}"
+    );
+}
