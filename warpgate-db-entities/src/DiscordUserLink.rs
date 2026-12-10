@@ -5,8 +5,8 @@ use uuid::Uuid;
 use warpgate_common::UserId;
 
 /// A Discord account an administrator linked to a Warpgate user. Only linked
-/// accounts can decide requests from Discord, and only with the linked user's
-/// permissions. People cannot link themselves.
+/// accounts can decide requests, approve logins and cancel approvals from
+/// Discord, and only with the linked user's permissions. People cannot link themselves.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "discord_user_links")]
 pub struct Model {

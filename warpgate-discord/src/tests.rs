@@ -4370,3 +4370,385 @@ async fn an_approved_login_can_be_cancelled_under_its_message() {
         Sar::ApprovalRequestStatus::Approved
     );
 }
+
+/// Audit events go through the same database layer as in the gateway; an
+/// entry waits until the test stores it with `flush_database_logger`.
+/// Installed once and globally, as in warpgate-core's audit tests.
+fn audit_to_database() {
+    use tracing_subscriber::layer::SubscriberExt;
+    static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::registry()
+            .with(warpgate_core::logging::make_database_logger_layer());
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+}
+
+/// The refused ticket presses recorded for a request so far
+async fn ticket_refusals(db: &DatabaseConnection, request_id: Uuid) -> Vec<LogEntry::Model> {
+    warpgate_core::logging::flush_database_logger(db)
+        .await
+        .unwrap();
+    LogEntry::Entity::find()
+        .filter(LogEntry::Column::Target.eq("audit"))
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            crate::at(&e.values, "/_type") == "ChatTicketDecisionRefused1"
+                && crate::at(&e.values, "/request_id") == request_id.to_string().as_str()
+        })
+        .collect()
+}
+
+/// What a refused press must leave as it was: the requests, any ticket or
+/// role grant, the links, the cancel records and what is queued for Discord
+/// (alerts aside, which a refusal may add)
+async fn decision_state(db: &DatabaseConnection) -> Value {
+    use sea_orm::PaginatorTrait;
+    use warpgate_db_entities::{
+        DiscordApprovalReply, DiscordCancelConfirm, Ticket, UserRoleAssignment,
+    };
+    let requests: Vec<Value> = TicketRequest::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            json!([
+                r.id,
+                format!("{:?}", r.status),
+                r.resolved_by_user_id,
+                r.resolved_at.map(|t| t.unix_timestamp()),
+                r.ticket_id,
+                r.deny_reason,
+            ])
+        })
+        .collect();
+    let links: Vec<Value> = DiscordUserLink::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| json!([l.discord_user_id, l.user_id]))
+        .collect();
+    let mut queued: Vec<String> = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::Kind.ne(notify::KIND_ALERT))
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| format!("{}:{}", o.kind, o.ref_id))
+        .collect();
+    queued.sort();
+    json!({
+        "requests": requests,
+        "tickets": Ticket::Entity::find().count(db).await.unwrap(),
+        "grants": UserRoleAssignment::Entity::find().count(db).await.unwrap(),
+        "links": links,
+        "replies": DiscordApprovalReply::Entity::find().count(db).await.unwrap(),
+        "confirms": DiscordCancelConfirm::Entity::find().count(db).await.unwrap(),
+        "queued": queued,
+    })
+}
+
+/// A press that names no valid presser is refused before anything is looked
+/// up, even when all else about it is right and links exist for the very
+/// values it carries; a press for a request that is gone is refused too.
+/// Both are recorded with only what Warpgate checked or produced, nothing
+/// from the press is echoed back, and the records alert like any other
+/// refusal once an administrator lists the event (it is not a default).
+#[tokio::test]
+async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    audit_to_database();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    // Listed by an administrator: refused presses are not a default alert
+    assert!(
+        !DiscordConfig::default()
+            .alert_events
+            .contains(&"ChatTicketDecisionRefused1".to_string())
+    );
+    discord.alert_events = vec!["ChatTicketDecisionRefused1".into()];
+    let bot = bot_with(&db, rest, discord);
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    const JUNK: &str = "wg-junk-presser";
+    const TOO_LONG: &str = "111111111111111111111";
+    const OVER_U64: &str = "18446744073709551616";
+    const NUMBER: u64 = 98_765_432_109_876_543;
+    // Were any of these looked up, the approver's permission would decide
+    for odd in ["", JUNK, TOO_LONG, OVER_U64, " 98765432109876543"] {
+        link(&db, odd, approver).await;
+    }
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+
+    notify::scan(&bot).await.unwrap();
+    let first = request(&db, agent, listed, 600, false).await;
+    let gone = request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(gateway_url),
+        Net::default(),
+    );
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = decision_state(&db).await;
+    let unknown = "Could not tell who pressed the button.";
+
+    // (what the press carries, a value that must not show up anywhere)
+    let presses: Vec<(&str, Value, Option<&str>)> = vec![
+        ("no member or user", json!(null), None),
+        ("member without user", json!({}), None),
+        ("user without id", json!({"user": {}}), None),
+        ("empty", json!({"user": {"id": ""}}), None),
+        (
+            "number",
+            json!({"user": {"id": NUMBER}}),
+            Some("98765432109876543"),
+        ),
+        (
+            "array",
+            json!({"user": {"id": ["98765432109876543"]}}),
+            Some("98765432109876543"),
+        ),
+        (
+            "object",
+            json!({"user": {"id": {"id": "98765432109876543"}}}),
+            Some("98765432109876543"),
+        ),
+        ("null", json!({"user": {"id": null}}), None),
+        ("not digits", json!({"user": {"id": JUNK}}), Some(JUNK)),
+        (
+            "leading space",
+            json!({"user": {"id": " 98765432109876543"}}),
+            Some(" 98765432109876543"),
+        ),
+        (
+            "trailing newline",
+            json!({"user": {"id": "98765432109876543\n"}}),
+            Some("98765432109876543\n"),
+        ),
+        (
+            "sign",
+            json!({"user": {"id": "+98765432109876543"}}),
+            Some("+98765432109876543"),
+        ),
+        (
+            "negative",
+            json!({"user": {"id": "-98765432109876543"}}),
+            Some("-98765432109876543"),
+        ),
+        (
+            "full-width digits",
+            json!({"user": {"id": "９８７６５４３２１"}}),
+            Some("９８７６５４３２１"),
+        ),
+        (
+            "too long",
+            json!({"user": {"id": TOO_LONG}}),
+            Some(TOO_LONG),
+        ),
+        (
+            "over a snowflake",
+            json!({"user": {"id": OVER_U64}}),
+            Some(OVER_U64),
+        ),
+    ];
+    let mut n = 9700;
+    let mut send = |member: Value, user: Option<Value>| {
+        n += 1;
+        let interaction = n.to_string();
+        let db = db.clone();
+        let events = events.clone();
+        async move {
+            let mut pressed = press(&db, &interaction, APPROVER, "approve", first).await;
+            let d = pressed["d"].as_object_mut().unwrap();
+            if member.is_null() {
+                d.remove("member");
+            } else {
+                d.insert("member".into(), member);
+            }
+            if let Some(user) = user {
+                d.insert("user".into(), user);
+            }
+            events.send(pressed).await.unwrap();
+            interaction
+        }
+    };
+    let mut refused = Vec::new();
+    for (what, member, marker) in &presses {
+        // As a server press, and (for the ids) as a press naming only `user`
+        let mut shapes = vec![(member.clone(), None)];
+        if let Some(user) = member.get("user").filter(|u| u.get("id").is_some()) {
+            shapes.push((json!(null), Some(user.clone())));
+        }
+        for (member, user) in shapes {
+            let interaction = send(member, user).await;
+            assert_eq!(followup_text(&calls, &interaction).await, unknown, "{what}");
+            refused.push((*what, interaction, *marker));
+        }
+    }
+    // A server press whose member id is a string, valid or not, is final:
+    // a valid `user` beside it is not used
+    for (what, member_id) in [
+        ("member junk, user valid", json!(JUNK)),
+        ("member empty, user valid", json!("")),
+    ] {
+        let interaction = send(
+            json!({"user": {"id": member_id}}),
+            Some(json!({"id": APPROVER})),
+        )
+        .await;
+        assert_eq!(followup_text(&calls, &interaction).await, unknown, "{what}");
+        refused.push((what, interaction, None));
+    }
+    assert_eq!(
+        decision_state(&db).await,
+        before,
+        "a refused press changed something"
+    );
+    assert_eq!(
+        TicketRequest::Entity::find_by_id(first)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TicketRequestStatus::Pending
+    );
+
+    // Every one recorded, with only the request id, a fixed reason and no
+    // presser; nothing the press carried is in the record or the answer
+    let recorded = ticket_refusals(&db, first).await;
+    assert_eq!(recorded.len(), refused.len(), "{recorded:?}");
+    for entry in &recorded {
+        let mut keys: Vec<&str> = entry
+            .values
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["_type", "reason", "request_id", "via"], "{entry:?}");
+        assert_eq!(entry.values["reason"], "unknown_presser");
+        assert_eq!(entry.values["via"], "discord");
+        assert_eq!(entry.text, "Discord button press refused");
+        assert_eq!(entry.related_users.as_deref(), Some("$"));
+        assert_eq!(entry.session_id, None);
+        assert_eq!(entry.username, None);
+    }
+    let answers = calls.lock().await.clone();
+    for (what, interaction, marker) in &refused {
+        let Some(marker) = marker else { continue };
+        for entry in &recorded {
+            assert!(!entry.values.to_string().contains(marker), "{what} logged");
+        }
+        let answer = answers
+            .iter()
+            .find(|(_, path, _)| path == &format!("webhooks/777/tok{interaction}"))
+            .unwrap();
+        assert!(!answer.2.to_string().contains(marker), "{what} echoed");
+    }
+
+    // A server press whose member id is not a string falls back to `user`;
+    // with a valid member id, `user` is not used. Neither is linked here.
+    for (what, member_id, user_id) in [
+        ("member number, user valid", json!(NUMBER), OUTSIDER),
+        ("member valid, user other", json!(OUTSIDER), APPROVER),
+    ] {
+        let interaction = send(
+            json!({"user": {"id": member_id}}),
+            Some(json!({"id": user_id})),
+        )
+        .await;
+        assert_eq!(
+            followup_text(&calls, &interaction).await,
+            "Not done: your Discord account is not linked to a Warpgate user.",
+            "{what}"
+        );
+    }
+    let recorded = ticket_refusals(&db, first).await;
+    let unlinked: Vec<_> = recorded
+        .iter()
+        .filter(|e| e.values["reason"] == "unlinked")
+        .collect();
+    assert_eq!(unlinked.len(), 2);
+    assert!(
+        unlinked
+            .iter()
+            .all(|e| e.values["discord_user_id"] == OUTSIDER)
+    );
+    assert_eq!(decision_state(&db).await, before);
+
+    // A request that is gone, pressed on its own message by a linked
+    // approver: refused, recorded with the presser and no Warpgate user
+    let pressed = press(&db, "9800", APPROVER, "deny", gone).await;
+    TicketRequest::Entity::delete_by_id(gone)
+        .exec(&db)
+        .await
+        .unwrap();
+    let before = decision_state(&db).await;
+    events.send(pressed).await.unwrap();
+    assert_eq!(
+        followup_text(&calls, "9800").await,
+        "This request no longer exists."
+    );
+    assert_eq!(decision_state(&db).await, before);
+    let recorded = ticket_refusals(&db, gone).await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let mut keys: Vec<&str> = recorded[0]
+        .values
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["_type", "discord_user_id", "reason", "request_id", "via"]
+    );
+    assert_eq!(recorded[0].values["reason"], "no_such_request");
+    assert_eq!(recorded[0].values["discord_user_id"], APPROVER);
+
+    // Listed, they alert like any other refusal
+    let mut ids: Vec<String> = ticket_refusals(&db, first)
+        .await
+        .into_iter()
+        .chain(recorded)
+        .map(|e| e.id.to_string())
+        .collect();
+    ids.sort();
+    eventually("an alert for every refused press", || {
+        let calls = calls.clone();
+        let ids = ids.clone();
+        async move {
+            let calls = calls.lock().await;
+            ids.iter().all(|id| {
+                calls.iter().any(|(_, path, body)| {
+                    path == "channels/200/messages"
+                        && body.to_string().contains(id)
+                        && body.to_string().contains("ChatTicketDecisionRefused1")
+                })
+            })
+        }
+    })
+    .await;
+}

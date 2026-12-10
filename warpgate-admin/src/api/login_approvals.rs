@@ -1,6 +1,6 @@
-//! Login approvals given in the browser (or from Slack) that are in force
-//! now, and cancelling one: its connection is closed if still open, and an
-//! approval for a target or all targets is not reused any more.
+//! Login approvals given in the browser (or from Slack or Discord) that are
+//! in force now, and cancelling one: its connection is closed if still open,
+//! and an approval for a target or all targets is not reused any more.
 
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;

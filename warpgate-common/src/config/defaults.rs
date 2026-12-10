@@ -149,20 +149,22 @@ pub const fn _default_chat_approval_max_duration() -> Duration {
     Duration::from_secs(60 * 60)
 }
 
-/// Audit events posted to Discord's alerts channel by default: refusals that
-/// point at a misbehaving agent or a policy being probed.
-/// The same refused attempts as for Discord
+/// Audit events posted to Slack's alerts channel by default: the same as for
+/// Discord
 pub fn _default_slack_alert_events() -> Vec<String> {
     _default_discord_alert_events()
 }
 
+/// Audit events posted to Discord's alerts channel by default: refusals that
+/// point at a misbehaving agent or a policy being probed. Refused chat button
+/// presses are not among them; they are audited, and alert only when an
+/// administrator lists them.
 pub fn _default_discord_alert_events() -> Vec<String> {
     [
         "SshChannelDenied1",
         "AgentRequestRefused1",
         "AgentCredentialSourceRejected1",
         "AgentCredentialExpired1",
-        "ChatTicketDecisionRefused1",
     ]
     .map(String::from)
     .to_vec()

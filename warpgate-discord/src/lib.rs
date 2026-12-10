@@ -209,7 +209,8 @@ pub(crate) struct Bot {
     /// The bot's own user id, once READY arrived; its messages are not comments.
     pub bot_user_id: RwLock<Option<String>>,
     /// The application's id Discord named in this connection's READY. Until
-    /// it is known, every press of a login button is refused.
+    /// it is known, every press of a login button or of a Cancel approval
+    /// button (or its confirmation) is refused.
     pub application_id: RwLock<Option<String>>,
     /// Whether a configuration that does not validate was already reported.
     pub reported_invalid: std::sync::atomic::AtomicBool,

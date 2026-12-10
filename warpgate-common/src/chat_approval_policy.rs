@@ -1,7 +1,7 @@
 //! Whether a ticket request, or a login waiting for its browser approval,
 //! may be decided (approved or denied) from chat (the Slack and Discord
-//! buttons; logins in Slack only) rather than in Warpgate, and whether an
-//! approval may be cancelled from chat (Slack only). Kept free of I/O and of
+//! buttons) rather than in Warpgate, and whether an approval may be
+//! cancelled from chat (Slack and Discord). Kept free of I/O and of
 //! dependencies outside `std`, with booleans and small integers only, so
 //! that the Kani harnesses in `security/kani/chat_approval.rs`,
 //! `security/kani/chat_login_approval.rs` and `security/kani/chat_cancel.rs`

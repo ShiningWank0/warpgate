@@ -1,5 +1,5 @@
 //! Cancelling an approval: of a role request (from the admin interface or
-//! a Slack button), or of a login's browser approval.
+//! a Slack or Discord button), or of a login's browser approval.
 //!
 //! A role request's approval takes back only what it granted. Each approval
 //! records (`role_request_grants`) when its grant ends, whether it set the
