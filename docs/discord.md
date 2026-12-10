@@ -357,6 +357,7 @@ discord:
 
 - 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
 - エージェントは紐づけられません。
+- 解除(「Unlink」)は、確認してから行います。
 - 紐づけと解除は、監査ログに `DiscordUserLinked1` / `DiscordUserUnlinked1` として残ります。
 
 ## 7. スレッドの発言の記録

@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.3-8-gffa8593b-modified"
+    "version": "v0.31.1-fork.4-20-g6aa96424-modified"
   },
   "servers": [
     {
@@ -6872,6 +6872,31 @@
         "operationId": "create_masked_secret"
       }
     },
+    "/masked-secrets/state": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaskedSecretsState"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_masked_secrets_state"
+      }
+    },
     "/masked-secrets/{id}": {
       "put": {
         "parameters": [
@@ -10485,6 +10510,26 @@
           "created": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "MaskedSecretsState": {
+        "type": "object",
+        "title": "MaskedSecretsState",
+        "description": "What the admin interface tells about the stored values as a whole;\nnever a value",
+        "required": [
+          "undecryptable_values",
+          "encryption_key_in_force"
+        ],
+        "properties": {
+          "undecryptable_values": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Stored values that cannot be decrypted with the keys in force: they\nare not masked"
+          },
+          "encryption_key_in_force": {
+            "type": "boolean",
+            "description": "Whether `WARPGATE_ENCRYPTION_KEY` is in force. Without it, new\nvalues are stored as they are"
           }
         }
       },

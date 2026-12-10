@@ -88,6 +88,35 @@ pub struct UpdateMaskedSecretRequest {
     pub remove_values: Vec<Uuid>,
 }
 
+/// What the admin interface tells about the stored values as a whole;
+/// never a value
+#[derive(Object, Debug, PartialEq, Eq)]
+pub struct MaskedSecretsState {
+    /// Stored values that cannot be decrypted with the keys in force: they
+    /// are not masked
+    pub undecryptable_values: u64,
+    /// Whether `WARPGATE_ENCRYPTION_KEY` is in force. Without it, new
+    /// values are stored as they are
+    pub encryption_key_in_force: bool,
+}
+
+/// The state shown on the page
+async fn state<C: ConnectionTrait>(
+    db: &C,
+    encryption_key_in_force: bool,
+) -> Result<MaskedSecretsState, WarpgateError> {
+    Ok(MaskedSecretsState {
+        undecryptable_values: secret_masking::undecryptable_values(db).await?,
+        encryption_key_in_force,
+    })
+}
+
+#[derive(ApiResponse)]
+enum StateResponse {
+    #[oai(status = 200)]
+    Ok(Json<MaskedSecretsState>),
+}
+
 #[derive(ApiResponse)]
 enum ListResponse {
     #[oai(status = 200)]
@@ -424,6 +453,24 @@ impl Api {
     }
 
     #[oai(
+        path = "/masked-secrets/state",
+        method = "get",
+        operation_id = "get_masked_secrets_state"
+    )]
+    async fn api_get_masked_secrets_state(
+        &self,
+        admin: AdminContext,
+    ) -> Result<StateResponse, WarpgateError> {
+        admin.require(AdminPermission::ConfigEdit)?;
+        let key = warpgate_common::encryption::env_keyring()
+            .primary()
+            .is_some();
+        Ok(StateResponse::Ok(Json(
+            state(&admin.services().db, key).await?,
+        )))
+    }
+
+    #[oai(
         path = "/masked-secrets",
         method = "post",
         operation_id = "create_masked_secret"
@@ -683,6 +730,43 @@ mod tests {
         check_secret(db, id, name, replacement, add, remove)
             .await
             .unwrap()
+    }
+
+    /// The page's state counts the values that cannot be decrypted and says
+    /// whether a key is in force; it carries no value
+    #[tokio::test]
+    async fn the_state_counts_undecryptable_values() {
+        let db = db().await;
+        assert_eq!(
+            state(&db, true).await.unwrap(),
+            MaskedSecretsState {
+                undecryptable_values: 0,
+                encryption_key_in_force: true,
+            }
+        );
+        let (id, _) = register(&db, "state-value-0001", None).await;
+        // Encrypted to a key that is not in force
+        MaskedSecretValue::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            secret_id: Set(id),
+            value: Set("wgenc:v1:abcdef12:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            created: Set(OffsetDateTime::now_utc()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let shown = state(&db, false).await.unwrap();
+        assert_eq!(
+            shown,
+            MaskedSecretsState {
+                undecryptable_values: 1,
+                encryption_key_in_force: false,
+            }
+        );
+        let json = poem_openapi::types::ToJSON::to_json(&shown)
+            .unwrap()
+            .to_string();
+        assert!(!json.contains("state-value-0001") && !json.contains("wgenc"));
     }
 
     #[test]

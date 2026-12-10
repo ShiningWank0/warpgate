@@ -1451,6 +1451,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_masked_secrets_state",
+        permission="config_edit",
+        call=lambda api, r: api.get_masked_secrets_state_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         # A value under the minimum length: refused after the permission
         # check, so nothing is registered on the shared server
         id="create_masked_secret",

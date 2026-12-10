@@ -79,6 +79,7 @@ ADMIN_READS = {
     ("GET", "/login-protection/status"): ANY_ADMIN,
     ("POST", "/logs"): ANY_ADMIN,
     ("GET", "/masked-secrets"): "config_edit",
+    ("GET", "/masked-secrets/state"): "config_edit",
     ("GET", "/network/ip-echo"): "config_edit",
     ("GET", "/network/listeners"): "config_edit",
     ("GET", "/parameters"): ANY_ADMIN,
