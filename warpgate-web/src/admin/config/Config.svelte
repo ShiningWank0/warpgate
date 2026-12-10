@@ -31,6 +31,9 @@
         '/parameters/recordings': wrap({
             asyncComponent: () => import('./parameters/Recordings.svelte'),
         }),
+        '/parameters/agents': wrap({
+            asyncComponent: () => import('./parameters/Agents.svelte'),
+        }),
         '/gitops': wrap({
             asyncComponent: () => import('./GitopsSettings.svelte'),
         }),
@@ -95,6 +98,10 @@
         {
             title: 'Network',
             href: '/config/parameters/network',
+        },
+        {
+            title: 'Agents',
+            href: '/config/parameters/agents',
         },
         {
             title: 'GitOps',

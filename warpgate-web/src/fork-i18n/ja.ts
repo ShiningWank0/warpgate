@@ -744,6 +744,39 @@ const ja: Record<string, string> = {
     'Trust and remember the key': '鍵を信頼して記憶',
     'Refuse to connect': '接続を拒否',
     "Don't check host keys at all": 'ホスト鍵を一切確認しない',
+    'Session limits': 'セッションの制限',
+    'Session open timeout': 'セッション開始のタイムアウト',
+    'From connection until target login. New connections only.':
+        '接続からターゲットへのログイン完了までの時間です。新しい接続にのみ適用されます。',
+    'Maximum session age': 'セッションの最長時間',
+    'Counted from target login. New connections only.':
+        'ターゲットへのログインから数えます。新しい接続にのみ適用されます。',
+    'Log shell commands': 'シェルコマンドを記録',
+    'Inferred from the terminal. New sessions only.':
+        '端末の表示から推定します。新しいセッションにのみ適用されます。',
+    // admin/config/parameters/Recordings.svelte (retention)
+    Retention: '保存期間',
+    'Log retention': 'ログの保存期間',
+    'Older logs, ended sessions and their recordings are deleted at the next cleanup.':
+        'これより古いログ、終了したセッションとその録画は、次回のクリーンアップで削除されます。',
+    'Audit log retention': '監査ログの保存期間',
+    'Older audit logs and requests are deleted at the next cleanup.':
+        'これより古い監査ログと申請は、次回のクリーンアップで削除されます。',
+    // admin/config/parameters/Agents.svelte
+    'Maximum credential lifetime': '認証情報の最長有効期間',
+    'New credentials only. Unlimited: expiry optional.':
+        '新しい認証情報にのみ適用されます。無制限のときは有効期限は任意です。',
+    'Report retention': 'レポートの保存期間',
+    'Older reports are deleted at the next cleanup.':
+        'これより古いレポートは、次回のクリーンアップで削除されます。',
+    'Maximum reports per agent': 'エージェントあたりの最大レポート数',
+    'New reports are refused at this number.':
+        'この数に達すると新しいレポートは拒否されます。',
+    // admin/config/parameters/OperationalSettings.svelte
+    'e.g. 30m, 12h, 7d': '例：30m、12h、7d',
+    'Not a duration. Example: 30m, 12h, 7d':
+        '期間として読めません。例：30m、12h、7d',
+    'Must be between {0} and {1}.': '{0} から {1} の範囲で指定してください。',
     // admin/config/parameters/Ui.svelte
     'Custom logo': 'カスタムロゴ',
     'Web clients': 'Web クライアント',

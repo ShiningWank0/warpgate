@@ -62,9 +62,28 @@ async fn spawn_supervisor(
 /// and again.
 async fn cleanup_loop(services: Services) {
     loop {
-        let retention = { services.config.lock().await.store.log.retention };
-        let audit_retention = { services.config.lock().await.store.log.audit_retention };
-        let report_retention = { services.config.lock().await.store.agents.reports.retention };
+        // The file's values, with what an administrator saved over them,
+        // read on each pass. Unreadable saved values skip the pass (logged,
+        // like a failed cleanup) rather than fall back to the file, which
+        // could delete more.
+        let (log, agents) = match (
+            warpgate_core::setting_overrides::log(&services).await,
+            warpgate_core::setting_overrides::agents(&services).await,
+        ) {
+            (Ok(log), Ok(agents)) => (log, agents),
+            (Err(error), _) | (_, Err(error)) => {
+                error!(
+                    ?error,
+                    "Failed to read the retention settings; cleanup skipped"
+                );
+                let log = services.config.lock().await.store.log.clone();
+                tokio::time::sleep(std::cmp::min(log.retention, log.audit_retention) / 10).await;
+                continue;
+            }
+        };
+        let retention = log.retention;
+        let audit_retention = log.audit_retention;
+        let report_retention = agents.reports.retention;
         let interval = std::cmp::min(retention, audit_retention) / 10;
         if let Err(error) =
             warpgate_core::agent_reports::purge_expired_reports(&services.db, report_retention)

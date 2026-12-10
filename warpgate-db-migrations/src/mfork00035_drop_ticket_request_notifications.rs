@@ -81,9 +81,10 @@ impl MigrationTrait for Migration {
 mod tests {
     use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use sea_orm::{ConnectionTrait, DbBackend, SqlxSqliteConnector};
+    use sea_orm_migration::MigratorTrait;
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 
-    use crate::{migrate_database, migrate_database_down, migrate_database_up};
+    use crate::{Migrator, migrate_database, migrate_database_down, migrate_database_up};
 
     async fn table_exists(db: &impl ConnectionTrait) -> bool {
         db.query_one_raw(sea_orm::Statement::from_string(
@@ -117,7 +118,15 @@ mod tests {
         migrate_database(&db).await.unwrap();
         assert!(!table_exists(&db).await);
 
-        migrate_database_down(&db, 1).await.unwrap();
+        // This migration and every one added after it
+        let steps = Migrator::migrations()
+            .iter()
+            .rev()
+            .position(|m| m.name() == "mfork00035_drop_ticket_request_notifications")
+            .unwrap()
+            + 1;
+        let steps = u32::try_from(steps).unwrap();
+        migrate_database_down(&db, steps).await.unwrap();
         assert!(table_exists(&db).await);
         db.execute_unprepared(
             "SELECT request_id, destination, next_attempt_at, delivered_at \
@@ -126,7 +135,7 @@ mod tests {
         .await
         .unwrap();
 
-        migrate_database_up(&db, 1).await.unwrap();
+        migrate_database_up(&db, steps).await.unwrap();
         assert!(!table_exists(&db).await);
         db.close().await.unwrap();
     }
