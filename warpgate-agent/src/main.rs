@@ -215,6 +215,8 @@ enum Command {
                             to your roles)\n  \
                             unknown_argument, duplicate_argument, missing_argument, invalid_value\n  \
                             \x20                         fix the command's arguments\n\
+                            Lines `warpgate: notice: <code>: <sentence>` on stderr (when the access \
+                            ends, or that it expired) are information only and do not change the exit code.\n\
                             Exit 12 (ssh) means ssh could not log in to the gateway or the shared \
                             connection went away.")]
     Ssh {
@@ -846,6 +848,7 @@ mod tests {
         for reason in ssh::GATEWAY_REASONS {
             assert!(help.contains(reason), "{reason} missing from:\n{help}");
         }
+        assert!(help.contains("warpgate: notice: "), "{help}");
         let help = help_of(&["wait"]);
         for reason in ["denied_by_admin", "denied_in_slack", "denied_in_discord"] {
             assert!(help.contains(reason), "{reason} missing from:\n{help}");

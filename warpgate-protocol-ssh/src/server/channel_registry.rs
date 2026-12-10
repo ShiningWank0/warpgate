@@ -99,6 +99,11 @@ pub struct Channel {
     /// Set for shell and exec channels (not SCP, SFTP or port forwards):
     /// registered secret values are masked in their output and recording
     pub mask: Option<ChannelMask>,
+    /// An exec or shell request on it passed the command gate
+    pub runs: bool,
+    /// The service message stating when the access ends, held for a
+    /// terminal until the target is connected
+    pub pending_notice: Option<String>,
 }
 
 impl Channel {
@@ -121,6 +126,8 @@ impl Channel {
             awaits_exit,
             held_eof: false,
             mask: None,
+            runs: false,
+            pending_notice: None,
         }
     }
 
@@ -433,6 +440,10 @@ impl ChannelRegistry {
 
     pub fn values(&self) -> impl Iterator<Item = &Channel> {
         self.channels.values()
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Channel> {
+        self.channels.values_mut()
     }
 
     /// Number of target-initiated opens the client has not answered

@@ -626,6 +626,19 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_is_passed_on_and_is_no_refusal() {
+        let input = b"warpgate: notice: access_ends: Access to this target ends at 2026-12-06T12:00:00Z unless changed.\nwarpgate: notice: access_expired: Session closed: access to this target expired.\n";
+        let mut copied = Vec::new();
+        let found = relay_stderr(&input[..], &mut copied);
+        assert_eq!(found, None);
+        assert_eq!(copied, input);
+        // The exit code is the remote command's, or the plain ssh failure
+        assert_eq!(outcome(Some(0), found.clone()).unwrap(), 0);
+        assert_eq!(outcome(Some(3), found.clone()).unwrap(), 3);
+        assert_eq!(outcome(Some(255), found).unwrap_err().kind, ErrorKind::Ssh);
+    }
+
+    #[test]
     fn only_a_well_formed_code_is_taken() {
         for line in [
             &b"warpgate: refused: "[..],

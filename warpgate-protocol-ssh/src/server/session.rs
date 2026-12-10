@@ -35,6 +35,7 @@ use warpgate_common::{
     UserSessionId, WarpgateError,
 };
 use warpgate_common_http::ext::construct_external_url;
+use warpgate_core::access_end::{access_ends_at, access_expired};
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::auth::submit_credential;
 use warpgate_core::command_access::{CommandPermission, effective_access};
@@ -52,6 +53,7 @@ use warpgate_db_entities::Parameters::SshHostKeyVerificationMode;
 use warpgate_db_entities::{Parameters, RegisteredCommand};
 use warpgate_named_ops::{Command, decide};
 
+use super::access_notice;
 use super::channel_policy::{ChannelPolicyState, Refused};
 use super::channel_registry::{Channel, ChannelRegistry, DeferredEvent};
 use super::channel_writer::ChannelWriter;
@@ -79,6 +81,12 @@ mod output_masking;
 
 const EVENT_QUEUE_CAPACITY: usize = 128;
 
+/// How long the lookup of the access's end may hold an exec or shell request.
+/// Past it the request goes on without the notice
+const ACCESS_END_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long working out why the session is being closed may hold the close.
+/// Past it the close goes on with the administrator's text
+const CLOSE_REASON_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a teardown waits for the channel writer's own queue to drain —
 /// i.e. for `Handle::close` to have been *sent* — before giving up on it, and
 /// how long a reading client then gets to receive what was sent.
@@ -227,6 +235,11 @@ struct CommandGate {
     target: String,
     target_id: TargetId,
     user_id: UserId,
+    /// The ticket the session was opened with
+    ticket_id: Option<Uuid>,
+    /// When the access was checked for this session: losses of access
+    /// before it did not end it
+    since: time::OffsetDateTime,
     /// Opened with a ticket. A ticket for a target on which the user holds
     /// no role gives any command, as tickets did before roles carried
     /// commands
@@ -1009,6 +1022,139 @@ impl ServerSession {
         self.emit_pty_output(output.as_bytes())
     }
 
+    /// A service message on one terminal channel
+    fn emit_service_message_to(&self, channel: ServerChannelId, msg: &str) -> Result<()> {
+        let output = format!("{} {msg}\r\n", paint_fg(Color::Blue, false, "● Warpgate:"));
+        if let Some(session) = self.session_handle.clone() {
+            self.channel_writer
+                .write(session, channel.0, output.as_bytes(), None)?;
+        }
+        Ok(())
+    }
+
+    /// A line on the stderr of every open channel without a terminal that
+    /// runs an exec or shell request. The terminals get service messages
+    fn emit_to_commands(&self, line: &str) {
+        let Some(session) = self.session_handle.clone() else {
+            return;
+        };
+        for channel in self
+            .channels
+            .values()
+            .filter(|c| c.runs && c.is_open() && !c.has_pty())
+            .filter_map(Channel::server_id)
+        {
+            if let Err(error) =
+                self.channel_writer
+                    .write_extended(session.clone(), channel.0, 1, line, None)
+            {
+                warn!(?error, "Failed to send a notice to the client");
+            }
+        }
+    }
+
+    /// Tells an exec or shell request that passed the gate when the access
+    /// it runs on ends: on stderr without a terminal, as a service message
+    /// on one (after the target is connected). Nothing for access without an
+    /// end, and nothing at all when the end cannot be looked up in time: the
+    /// request goes on exactly as it would without the notice
+    async fn announce_access_end(&mut self, server_channel: ServerChannelId) {
+        let Some(channel_id) = self.channels.uuid_for(server_channel) else {
+            return;
+        };
+        if let Some(channel) = self.channels.get_mut(&channel_id) {
+            channel.runs = true;
+        }
+        let Some((user_id, target_id, ticket_id)) = self
+            .command_gate
+            .as_ref()
+            .map(|gate| (gate.user_id, gate.target_id, gate.ticket_id))
+        else {
+            return;
+        };
+        let lookup = access_ends_at(&self.services.db, user_id, target_id, ticket_id);
+        let end = match tokio::time::timeout(ACCESS_END_LOOKUP_TIMEOUT, lookup).await {
+            Ok(Ok(end)) => end,
+            Ok(Err(error)) => {
+                warn!(%error, "Could not look up when the access to the target ends");
+                return;
+            }
+            Err(_) => {
+                warn!("Looking up when the access to the target ends took too long");
+                return;
+            }
+        };
+        let Some((line, message)) = end.and_then(access_notice::ends) else {
+            return;
+        };
+        let connected = self.rc_state == RCState::Connected;
+        let Some(channel) = self.channels.get_mut(&channel_id) else {
+            return;
+        };
+        let Some(server_id) = channel.server_id() else {
+            return;
+        };
+        if channel.has_pty() {
+            if !connected {
+                channel.pending_notice = Some(message);
+                return;
+            }
+            if let Err(error) = self.emit_service_message_to(server_id, &message) {
+                warn!(?error, "Failed to send a notice to the client");
+            }
+        } else if let Some(session) = self.session_handle.clone()
+            && let Err(error) =
+                self.channel_writer
+                    .write_extended(session, server_id.0, 1, line, None)
+        {
+            warn!(?error, "Failed to send a notice to the client");
+        }
+    }
+
+    /// The notices held for terminals until the target was connected
+    fn emit_pending_notices(&mut self) {
+        let pending: Vec<(ServerChannelId, String)> = self
+            .channels
+            .values_mut()
+            .filter_map(|channel| {
+                let message = channel.pending_notice.take()?;
+                Some((channel.server_id()?, message))
+            })
+            .collect();
+        for (channel, message) in pending {
+            if let Err(error) = self.emit_service_message_to(channel, &message) {
+                warn!(?error, "Failed to send a notice to the client");
+            }
+        }
+    }
+
+    /// Whether the session is being closed because its access reached its
+    /// recorded end. The lookup holds the close for at most
+    /// [`CLOSE_REASON_LOOKUP_TIMEOUT`]; past it, or on an error, it is not
+    async fn access_expired(&self) -> bool {
+        let Some(gate) = self.command_gate.as_ref() else {
+            return false;
+        };
+        let lookup = access_expired(
+            &self.services.db,
+            gate.user_id,
+            gate.target_id,
+            gate.ticket_id,
+            gate.since,
+        );
+        match tokio::time::timeout(CLOSE_REASON_LOOKUP_TIMEOUT, lookup).await {
+            Ok(Ok(expired)) => expired,
+            Ok(Err(error)) => {
+                warn!(%error, "Could not look up why the session is closed");
+                false
+            }
+            Err(_) => {
+                warn!("Looking up why the session is closed took too long");
+                false
+            }
+        }
+    }
+
     pub fn emit_pty_error(&self, msg: &str) -> Result<()> {
         if self.service_output.progress_visible() {
             self.service_output.stop_progress();
@@ -1399,6 +1545,8 @@ impl ServerSession {
                     target_id: authorization.target().id,
                     user_id: identity.user_info().id,
                     ticket: false,
+                    ticket_id: None,
+                    since: time::OffsetDateTime::now_utc(),
                 };
                 if !matches!(self.load_access(&gate).await, Ok(GateAccess::Any)) {
                     warn!(
@@ -1444,6 +1592,17 @@ impl ServerSession {
                 }
                 // clear screen ; cursor to 1;1
                 self.emit_pty_output(b"\x1b[2J\x1b[H")?;
+                // The shell the menu ran in goes on to this target: it is
+                // told when the access ends like a shell that named it
+                let shells: Vec<ServerChannelId> = self
+                    .channels
+                    .values()
+                    .filter(|channel| channel.has_pty())
+                    .filter_map(Channel::server_id)
+                    .collect();
+                for shell in shells {
+                    self.announce_access_end(shell).await;
+                }
                 self.maybe_connect_remote().await?;
             }
         }
@@ -1729,6 +1888,9 @@ impl ServerSession {
                 return Ok(());
             }
         }
+        // An exec or shell request that passed the gate is told when the
+        // access ends
+        let mut runs = None;
         // The user's roles for the target decide what goes on, at every
         // request. Without "any command" only an exec of a registered
         // command does, rewritten to the command line Warpgate builds
@@ -1741,9 +1903,16 @@ impl ServerSession {
                 .check_command_gate(event.existing_channel(), kind, exec.as_deref())
                 .await
             {
-                None | Some(GateDecision::Pass) => event,
+                None => event,
+                Some(GateDecision::Pass) => {
+                    if matches!(kind, SshChannelKind::Exec | SshChannelKind::Shell) {
+                        runs = event.existing_channel();
+                    }
+                    event
+                }
                 Some(GateDecision::Command { line, .. }) => match event {
                     ServerHandlerEvent::ExecRequest(channel, _, reply) => {
+                        runs = Some(channel);
                         ServerHandlerEvent::ExecRequest(channel, Bytes::from(line), reply)
                     }
                     // Only an exec request is ever accepted as a command
@@ -1803,6 +1972,9 @@ impl ServerSession {
             }
             event => event,
         };
+        if let Some(channel) = runs {
+            self.announce_access_end(channel).await;
+        }
 
         match event {
             ServerHandlerEvent::Authenticated(handle) => {
@@ -1974,8 +2146,14 @@ impl ServerSession {
     pub async fn handle_session_control(&mut self, command: SessionHandleCommand) -> Result<()> {
         match command {
             SessionHandleCommand::Close => {
-                let _ = self.emit_service_message("Session closed by admin");
-                info!("Session closed by admin");
+                if self.access_expired().await {
+                    let _ = self.emit_service_message(access_notice::EXPIRED_MESSAGE);
+                    self.emit_to_commands(access_notice::EXPIRED_LINE);
+                    info!("Session closed: access to the target expired");
+                } else {
+                    let _ = self.emit_service_message("Session closed by admin");
+                    info!("Session closed by admin");
+                }
                 self.request_disconnect();
                 self.disconnect_server().await;
             }
@@ -1997,6 +2175,7 @@ impl ServerSession {
                             .render_final_success_static_frame()
                             .await;
                         let _ = self.emit_pty_output(msg.as_bytes());
+                        self.emit_pending_notices();
                     }
                     RCState::Disconnected => {
                         self.service_output.stop_progress();
@@ -3307,6 +3486,8 @@ impl ServerSession {
             target_id: authorization.target().id,
             user_id: user_info.id,
             ticket: self.ticket_session,
+            ticket_id: authorization.ticket_id(),
+            since: time::OffsetDateTime::now_utc(),
         });
         self.channel_policy = ChannelPolicyState::Known {
             target: target_name,

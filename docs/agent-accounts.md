@@ -411,6 +411,25 @@ client. Exit 255 without such a line stays `ssh` (exit 12): ssh could not
 log in (the gateway gives no reason at the SSH listener), or the shared
 connection went away.
 
+#### When the access ends
+
+When the access an `ssh` command runs on has an end (a granted role
+request, a role assigned until a date, a ticket with an expiry), the gateway
+writes one line to the command's standard error before anything from the
+target, and nothing on standard output:
+
+```text
+warpgate: notice: access_ends: Access to this target ends at 2026-12-06T12:00:00Z unless changed.
+```
+
+The time is UTC, written like `grant_expires_at`. It is the end recorded when
+the command starts; an administrator or a cancelled approval can still move
+it. When the gateway closes the session because the access reached that end,
+running commands get `warpgate: notice: access_expired: Session closed:
+access to this target expired.` on standard error. `warpgate: notice:` lines
+are information only: `warpgate-agent ssh` passes them on and they do not
+change its exit code.
+
 ### Example
 
 ```sh
