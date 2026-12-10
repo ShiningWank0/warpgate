@@ -1,9 +1,10 @@
 //! Approve and Deny buttons. A press is checked again in full when it
 //! arrives (the request, the configuration and the presser's link and
-//! permissions may have changed since the message was posted) with
-//! `check_chat_decision`, then decided through the same functions the admin
-//! interface uses, which change a request only while it is still pending:
-//! two presses at once decide it once.
+//! permissions may have changed since the message was posted): it must be
+//! in the approvals channel in force now, on the very message posted for
+//! the request, and pass `check_chat_decision`. It is then decided through
+//! the same functions the admin interface uses, which change a request only
+//! while it is still pending: two presses at once decide it once.
 //!
 //! The Approve and Reject buttons of logins are handled in
 //! [`crate::logins`], with checks of their own.
@@ -24,10 +25,11 @@ use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::logging::AuditEvent;
 use warpgate_core::ticket_requests::{approve_ticket_request, deny_ticket_request};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
-use warpgate_db_entities::{DiscordUserLink, TicketRequest};
+use warpgate_db_entities::{DiscordPost, DiscordUserLink, TicketRequest};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
+use crate::logins::Place;
 use crate::{Bot, Settings, logins, notify};
 
 /// MESSAGE_COMPONENT
@@ -118,6 +120,63 @@ pub fn chat_request(settings: Option<&Settings>, request: &TicketRequest::Model)
             None => None,
         },
         pending: matches!(request.status, TicketRequestStatus::Pending),
+    }
+}
+
+/// Why a ticket button was refused for where it was pressed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceRefusal {
+    /// Not in the approvals channel in force now
+    WrongChannel,
+    /// Not on a message posted for the request, in the channel recorded
+    /// with it
+    WrongMessage,
+}
+
+impl PlaceRefusal {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::WrongChannel => "wrong_channel",
+            Self::WrongMessage => "wrong_message",
+        }
+    }
+
+    pub const fn message(self) -> Msg {
+        match self {
+            Self::WrongChannel => Msg::RefusedWrongChannel,
+            Self::WrongMessage => Msg::RefusedWrongMessage,
+        }
+    }
+}
+
+/// Whether a ticket button was pressed in the approvals channel: every
+/// channel the interaction names is that one.
+pub fn check_channel(place: &Place, channel: &str) -> Result<(), PlaceRefusal> {
+    let named = [
+        place.channel_id.as_deref(),
+        place.other_channel_id.as_deref(),
+        place.message_channel_id.as_deref(),
+    ];
+    if place.channel().map(String::as_str) != Some(channel)
+        || named.iter().flatten().any(|c| *c != channel)
+    {
+        return Err(PlaceRefusal::WrongChannel);
+    }
+    Ok(())
+}
+
+/// Whether a ticket button was on a message posted for the request, in the
+/// channel recorded with it. `posts` are the request's posted messages.
+pub fn check_message(place: &Place, posts: &[DiscordPost::Model]) -> Result<(), PlaceRefusal> {
+    let on_one = place.message_id.as_ref().is_some_and(|message| {
+        posts
+            .iter()
+            .any(|p| &p.message_id == message && place.channel() == Some(&p.channel_id))
+    });
+    if on_one {
+        Ok(())
+    } else {
+        Err(PlaceRefusal::WrongMessage)
     }
 }
 
@@ -250,6 +309,32 @@ async fn decide(
             &[("reason", lang::refusal(refusal).text(l))],
         ))
     };
+
+    // Where it was pressed: in the approvals channel in force now, on the
+    // very message posted for the request. With no approvals channel the
+    // policy below refuses it as disabled.
+    if let Some(channel) = settings.and_then(|s| s.approvals_channel.as_ref()) {
+        let place = Place::of(data);
+        let posts = DiscordPost::Entity::find()
+            .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+            .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+            .all(&bot.db)
+            .await?;
+        let checked = check_channel(&place, channel).and_then(|()| check_message(&place, &posts));
+        if let Err(refusal) = checked {
+            AuditEvent::ChatTicketDecisionRefused {
+                request_id,
+                discord_user_id: discord_user_id.clone(),
+                user_id: None,
+                reason: refusal.code().into(),
+            }
+            .emit();
+            return Ok(fill(
+                Msg::NotDone.text(l),
+                &[("reason", refusal.message().text(l))],
+            ));
+        }
+    }
 
     let Some(request) = TicketRequest::Entity::find_by_id(request_id)
         .one(&bot.db)
@@ -468,6 +553,72 @@ mod tests {
         }
         // Within Discord's 100-character limit
         assert!(approve_custom_id(uuid, RequestWeight::ALL, digest).len() <= 100);
+    }
+
+    #[test]
+    fn places() {
+        let place = |channel: Option<&str>,
+                     other: Option<&str>,
+                     of_message: Option<&str>,
+                     message: Option<&str>| Place {
+            channel_id: channel.map(String::from),
+            other_channel_id: other.map(String::from),
+            message_channel_id: of_message.map(String::from),
+            message_id: message.map(String::from),
+            ..Place::default()
+        };
+        let here = place(Some("100"), Some("100"), Some("100"), Some("5000"));
+        assert_eq!(check_channel(&here, "100"), Ok(()));
+        // The channel object alone names it
+        assert_eq!(
+            check_channel(&place(None, Some("100"), None, None), "100"),
+            Ok(())
+        );
+        for elsewhere in [
+            place(Some("101"), None, None, None),
+            place(Some("100"), Some("101"), None, None),
+            place(Some("100"), None, Some("101"), None),
+            place(None, None, Some("100"), None),
+            place(None, None, None, None),
+        ] {
+            assert_eq!(
+                check_channel(&elsewhere, "100"),
+                Err(PlaceRefusal::WrongChannel),
+                "{elsewhere:?}"
+            );
+        }
+
+        let post = |channel: &str, message: &str| DiscordPost::Model {
+            id: Uuid::new_v4(),
+            kind: notify::KIND_REQUEST.into(),
+            ref_id: Uuid::new_v4().to_string(),
+            channel_id: channel.into(),
+            message_id: message.into(),
+            thread_id: None,
+            created: time::OffsetDateTime::now_utc(),
+        };
+        assert_eq!(check_message(&here, &[post("100", "5000")]), Ok(()));
+        // Any of the request's messages
+        assert_eq!(
+            check_message(&here, &[post("100", "5001"), post("100", "5000")]),
+            Ok(())
+        );
+        for posts in [vec![], vec![post("100", "5001")], vec![post("101", "5000")]] {
+            assert_eq!(
+                check_message(&here, &posts),
+                Err(PlaceRefusal::WrongMessage),
+                "{posts:?}"
+            );
+        }
+        assert_eq!(
+            check_message(
+                &place(Some("100"), None, None, None),
+                &[post("100", "5000")]
+            ),
+            Err(PlaceRefusal::WrongMessage)
+        );
+        assert_eq!(PlaceRefusal::WrongChannel.code(), "wrong_channel");
+        assert_eq!(PlaceRefusal::WrongMessage.code(), "wrong_message");
     }
 
     #[test]

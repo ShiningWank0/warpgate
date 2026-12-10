@@ -121,6 +121,10 @@ chat_messages! {
     // Why a login button press is refused
     RefusedWrongApp => "this button belongs to another app", "別のアプリのボタンです";
     RefusedNotInGuild => "the button was not pressed in a server", "サーバー内で押されたボタンではありません";
+    RefusedWrongChannel => "requests are decided in another channel",
+        "申請の承認・却下は別のチャンネルで行います";
+    RefusedWrongMessage => "this is not the message posted for the request",
+        "この申請のために投稿したメッセージではありません";
     RefusedLoginWrongChannel => "logins are decided in another channel",
         "ログインの承認・拒否は別のチャンネルで行います";
     RefusedLoginWrongMessage => "this is not the message posted for the login",
