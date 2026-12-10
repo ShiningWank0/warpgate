@@ -3,7 +3,7 @@ use std::net::IpAddr;
 
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::helpers::logging::format_related_ids;
@@ -789,6 +789,14 @@ pub enum AuditEvent {
         /// Function names of the call path (with file and line where the
         /// build has line tables)
         backtrace: String,
+    },
+    /// Log entries that did not fit in the queue to the database were not
+    /// stored; written once the queue has been worked off. The other log
+    /// outputs got them.
+    LogEntriesNotStored {
+        count: u64,
+        first: OffsetDateTime,
+        last: OffsetDateTime,
     },
     /// An administrator started a stopped background task again
     BackgroundTaskStarted {
@@ -2435,6 +2443,16 @@ impl AuditEvent {
                     error = %message,
                     backtrace = %backtrace,
                     "A background task stopped; it is not started again until an administrator does"
+                );
+            }
+            Self::LogEntriesNotStored { count, first, last } => {
+                warn!(
+                    target: "audit",
+                    _type = "LogEntriesNotStored1",
+                    count = *count,
+                    first = %rfc3339(*first),
+                    last = %rfc3339(*last),
+                    "Log entries did not fit in the queue and were not stored in the database"
                 );
             }
             Self::BackgroundTaskStarted {

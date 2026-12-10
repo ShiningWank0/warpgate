@@ -7,7 +7,8 @@ mod socket;
 mod values;
 
 pub use database::{
-    flush_database_logger, format_related_ids, install_database_logger, make_database_logger_layer,
+    NotStored, QUEUE_CAPACITY, flush_database_logger, format_related_ids, install_database_logger,
+    make_database_logger_layer, not_stored,
 };
 pub use events::{
     AuditEvent, CredentialChange, CredentialChangedVia, KubernetesAuditSubject, SessionApprovalStep,

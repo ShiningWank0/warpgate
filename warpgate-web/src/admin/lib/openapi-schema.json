@@ -9025,6 +9025,9 @@
           },
           "stopped": {
             "$ref": "#/components/schemas/BackgroundTaskStop"
+          },
+          "not_stored": {
+            "$ref": "#/components/schemas/NotStoredLogEntries"
           }
         }
       },
@@ -10791,6 +10794,30 @@
             "type": "string",
             "maxLength": 255,
             "minLength": 1
+          }
+        }
+      },
+      "NotStoredLogEntries": {
+        "type": "object",
+        "title": "NotStoredLogEntries",
+        "description": "Log entries that did not fit in the queue to the database since the\nlast `LogEntriesNotStored1` entry. The other log outputs got them.",
+        "required": [
+          "count",
+          "first",
+          "last"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "first": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

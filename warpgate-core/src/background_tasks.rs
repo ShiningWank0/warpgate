@@ -41,6 +41,8 @@ pub const SLACK: &str = "slack";
 pub const DISCORD: &str = "discord";
 /// The loop that deletes logs, recordings and agent reports past retention
 pub const CLEANUP: &str = "cleanup";
+/// The writer of the log the admin interface shows
+pub const LOG_WRITER: &str = "log_writer";
 /// The removal of cluster nodes that stopped beating, and of their sessions
 pub const NODE_REAPER: &str = "node_reaper";
 /// This node's cluster heartbeat
@@ -234,7 +236,7 @@ pub fn list() -> Vec<(&'static str, Option<Stopped>)> {
 
 /// Drops everything recorded for `task`, so a test starts from nothing.
 #[cfg(test)]
-fn forget(task: &str) {
+pub(crate) fn forget(task: &str) {
     entries().retain(|(name, _)| *name != task);
 }
 
