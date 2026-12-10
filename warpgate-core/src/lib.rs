@@ -31,7 +31,6 @@ pub mod secret_masking;
 mod services;
 pub mod shown_role;
 mod state;
-pub mod ticket_notifications;
 pub mod ticket_requests;
 pub mod ui_language;
 pub mod user_sessions;

@@ -362,13 +362,15 @@ mod tests {
             .unwrap();
         }
 
-        migrate_database(&db).await.unwrap();
-
-        assert_eq!(count(&db, "SELECT COUNT(*) FROM ticket_requests").await, 2);
+        // This migration alone first: a later one drops the notifications
+        migrate_database_up(&db, 1).await.unwrap();
         assert_eq!(
             count(&db, "SELECT COUNT(*) FROM ticket_request_notifications").await,
             2
         );
+        migrate_database(&db).await.unwrap();
+
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM ticket_requests").await, 2);
         assert_eq!(
             count(
                 &db,
