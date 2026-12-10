@@ -21,6 +21,7 @@
         type ChatSettingsUpdate,
         type ChatSettingsView,
     } from 'admin/lib/api'
+    import BackgroundTaskStopped from 'admin/lib/BackgroundTaskStopped.svelte'
     import { stringifyError } from 'common/errors'
 
     interface Props {
@@ -189,10 +190,21 @@
         {:else}
             <Alert color="success">Running</Alert>
         {/if}
+    {:else if view.state === 'stopped' && view.stopped}
+        <BackgroundTaskStopped
+            task={integration}
+            stopped={view.stopped}
+            onstarted={load}
+        />
     {:else if view.state === 'failed'}
         <Alert color="danger">Not running: {view.reason}</Alert>
     {:else}
         <Alert color="secondary">Off</Alert>
+    {/if}
+    {#if view.givenUpRecently > 0}
+        <Alert color="warning">
+            Posts given up (last 7 days): {view.givenUpRecently}
+        </Alert>
     {/if}
 
     <form

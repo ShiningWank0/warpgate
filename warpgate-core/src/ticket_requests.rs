@@ -360,7 +360,6 @@ async fn file_request(
     }
     .insert(&txn)
     .await?;
-    crate::ticket_notifications::enqueue(&txn, request_id).await?;
     txn.commit().await?;
 
     AuditEvent::TicketRequestFiled {
@@ -491,6 +490,14 @@ pub async fn approve_ticket_request(
     else {
         return Ok(None);
     };
+    // Refused before anything else: the expiry sweep denies it
+    let expiry = Parameters::Entity::find()
+        .one(&txn)
+        .await?
+        .and_then(|p| p.ticket_request_expiry_seconds);
+    if expired(request.created, expiry, OffsetDateTime::now_utc()) {
+        return Err(WarpgateError::RequestExpired);
+    }
     let Some(role_id) = request.role_id else {
         return Err(WarpgateError::InvalidRequest(
             "This request asks for a target; requests for a target can no longer be approved"
@@ -828,6 +835,65 @@ pub async fn deny_ticket_request(
     )
     .await;
     Ok(Some(request))
+}
+
+/// The reason recorded on a request denied because nobody decided it in
+/// time. Kept in English, like every recorded value
+pub const EXPIRED_REASON: &str = "Expired: not decided in time";
+
+/// Whether a request filed at `created` has been pending for the limit
+/// (`limit_seconds`) or longer at `now`. No limit, a limit that is not
+/// positive or one that reaches past the representable range: never
+pub fn expired(created: OffsetDateTime, limit_seconds: Option<i64>, now: OffsetDateTime) -> bool {
+    limit_seconds
+        .filter(|limit| *limit > 0)
+        .and_then(|limit| created.checked_add(Duration::seconds(limit)))
+        .is_some_and(|end| end <= now)
+}
+
+/// Denies the pending requests that have been pending for the limit in
+/// force or longer, each the way [`deny_ticket_request`] denies one: with
+/// no deciding user, [`EXPIRED_REASON`] and
+/// [`TicketRequestDeniedVia::Expiry`], audited. Nothing without a limit.
+/// Returns how many were denied
+pub async fn deny_expired_ticket_requests(
+    db: &sea_orm::DatabaseConnection,
+) -> Result<usize, WarpgateError> {
+    let Some(limit) = Parameters::Entity::get(db)
+        .await?
+        .ticket_request_expiry_seconds
+        .filter(|limit| *limit > 0)
+    else {
+        return Ok(0);
+    };
+    let Some(cutoff) = OffsetDateTime::now_utc().checked_sub(Duration::seconds(limit)) else {
+        return Ok(0);
+    };
+    let ids: Vec<Uuid> = TicketRequest::Entity::find()
+        .select_only()
+        .column(TicketRequest::Column::Id)
+        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
+        .filter(TicketRequest::Column::Created.lte(cutoff))
+        .into_tuple()
+        .all(db)
+        .await?;
+    let mut denied = 0;
+    for id in ids {
+        // `None`: decided in the meantime
+        if deny_ticket_request(
+            db,
+            id,
+            None,
+            Some(EXPIRED_REASON.into()),
+            TicketRequestDeniedVia::Expiry,
+        )
+        .await?
+        .is_some()
+        {
+            denied += 1;
+        }
+    }
+    Ok(denied)
 }
 
 pub async fn list_ticket_requests(

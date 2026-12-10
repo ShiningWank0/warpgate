@@ -41,7 +41,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::chat_approval_policy::{
@@ -53,7 +53,6 @@ use warpgate_core::admin_permissions::user_admin_permission_set;
 use warpgate_core::approvals::{ApprovalDecision, ApprovalScope, record_decision_on_row};
 use warpgate_core::cluster::ClusterNotification;
 use warpgate_core::logging::AuditEvent;
-use warpgate_core::secret_masking::mask_str;
 use warpgate_db_entities::SessionApprovalRequest::{
     self as Sar, ApprovalActor, ApprovalRequestStatus,
 };
@@ -61,13 +60,12 @@ use warpgate_db_entities::{DiscordLoginPost, DiscordUserLink, User};
 
 use crate::http::is_snowflake;
 use crate::lang::{self, Msg};
-use crate::notify::shown_text;
-use crate::text::{inline, message};
+use crate::text::{inline, masked, message, shown_text};
 use crate::{Bot, Settings};
 
 const SCAN_LIMIT: u64 = 200;
 const BATCH: u64 = 20;
-const MAX_ATTEMPTS: i32 = 20;
+pub(crate) const MAX_ATTEMPTS: i32 = 20;
 
 /// A button on a login's message
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +320,7 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
             next_attempt_at: Set(now),
             attempts: Set(0),
             finished_at: Set(None),
+            gave_up_at: Set(None),
         })
         .on_conflict(
             OnConflict::columns([
@@ -355,7 +354,7 @@ pub fn shown_time(time: OffsetDateTime) -> String {
 /// The security key as the SSH terminal shows it: one character at a time,
 /// separated by spaces
 fn shown_key(key: &str) -> String {
-    let spaced = mask_str(key)
+    let spaced = masked(key)
         .chars()
         .take(32)
         .map(String::from)
@@ -501,6 +500,20 @@ async fn finish(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
     Ok(())
 }
 
+/// Ends a message whose posting or update is not tried again (a permanent
+/// error, or too many attempts), recorded as given up
+async fn give_up(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
+    error!("Gave up on a Discord message of a login approval; it is not retried");
+    let now = OffsetDateTime::now_utc();
+    DiscordLoginPost::Entity::update_many()
+        .col_expr(DiscordLoginPost::Column::FinishedAt, Expr::value(now))
+        .col_expr(DiscordLoginPost::Column::GaveUpAt, Expr::value(now))
+        .filter(DiscordLoginPost::Column::Id.eq(id))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
 /// Whether Discord will refuse the same call again: a retry cannot help.
 fn is_permanent(e: &crate::http::HttpError) -> bool {
     matches!(e, crate::http::HttpError::Refused(status) if status.is_client_error())
@@ -564,7 +577,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
             Err(e) => {
                 warn!(error = %e, "Discord post of a login approval will be retried");
                 if is_permanent(&e) || item.attempts + 1 >= MAX_ATTEMPTS {
-                    finish(bot, item.id).await?;
+                    give_up(bot, item.id).await?;
                 }
             }
         }
@@ -608,7 +621,7 @@ pub async fn show_results(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr>
             }
             Err(e) if is_permanent(&e) => {
                 warn!(error = %e, "Could not show the result on a Discord login message; giving up");
-                finish(bot, post.id).await?;
+                give_up(bot, post.id).await?;
             }
             Err(e) => {
                 warn!(error = %e, "Could not show the result on a Discord login message; will retry");
@@ -904,6 +917,7 @@ mod tests {
             next_attempt_at: now,
             attempts: 1,
             finished_at: None,
+            gave_up_at: None,
         };
         assert_eq!(check_message(&place(), Some(&post)), Ok(()));
         assert_eq!(check_message(&place(), None), Err(Refusal::WrongMessage));

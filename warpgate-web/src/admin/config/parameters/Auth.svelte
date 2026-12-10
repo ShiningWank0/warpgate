@@ -260,6 +260,18 @@
                         Prefilled in the request form. Capped by the max
                         duration.
                     </HelpText>
+
+                    <DurationInput
+                        label="Pending requests expire after (blank = never)"
+                        seconds={parameters.ticketRequestExpirySeconds}
+                        onChange={v => {
+                            parameters.ticketRequestExpirySeconds = v
+                        }}
+                    />
+                    <HelpText>
+                        Requests not decided by then are denied automatically.
+                        At least 1 minute.
+                    </HelpText>
                 </Subsection>
 
                 <Subsection title="Roles that can be requested">

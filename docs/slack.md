@@ -6,7 +6,6 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 - **Warpgate を外部に公開しません。** Slack の Socket Mode を使い、Warpgate から Slack へ外向きの WebSocket を張るだけです。Slack から Warpgate への受信用 URL(Request URL)は作りません。ボタンの押下も、この外向きの接続で受け取ります。[^socket-mode]
 - **外向きの通信先は Slack だけです。** Web API は `https://slack.com/api/` にだけ送ります。WebSocket は、Slack が返した URL が `wss://`、ポート 443、ホスト名が `.slack.com` で終わる場合にだけ接続します。それ以外の URL は拒否してログに残します。
 - **既定では無効です。** 設定ファイルで `slack.enabled: true` にしたときだけ動きます。Slack が落ちていても、トークンが無くても、Warpgate 本体と管理画面での承認には影響しません(問題はログに出て、連携だけが止まります)。
-- 既存の Incoming Webhook による通知(`WARPGATE_TICKET_APPROVAL_SLACK_WEBHOOK`)はそのまま残ります。この連携とは別物です。
 
 ## 何が投稿されるか
 
@@ -114,7 +113,7 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 
 この判定は I/O のない関数 `warpgate_common::chat_approval_policy::check_chat_decision` にまとめてあり、Kani がすべての入力について性質を確認しています(`security/kani/chat_approval.rs`)。Slack 連携はこの関数をそのまま使います。
 
-決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。承認では、管理画面と同じく設定を読み直します(ロールがまだ申請できるか、申請者が条件を満たすか、期間を最大期間で切り詰める)。通らなければ承認せず、押した人に「この申請はもう承認できません」と返します(監査ログの理由は `cannot_approve`)。ロールの申請になる前のターゲットへの申請も、無効にされたアカウントの申請も、同じく承認できません(却下はできます)。
+決定そのものは、管理画面と同じ関数で行います。まだ決まっていない申請だけを更新するので、2 人が同時に押しても 1 回しか効きません。承認では、管理画面と同じく設定を読み直します(ロールがまだ申請できるか、申請者が条件を満たすか、期間を最大期間で切り詰める)。通らなければ承認せず、押した人に「この申請はもう承認できません」と返します(監査ログの理由は `cannot_approve`)。保留中の申請の有効期限(「Pending requests expire after」)を過ぎた申請も承認せず、「この申請は期限切れです」と返します(理由は `expired`)。期限内に判断されず自動で却下された申請では、決定した人の欄が「automatic expiry (not decided in time)」(`ja` では「期限切れによる自動却下（期限内に判断されませんでした）」)になります。記録された英語の却下理由(`Expired: not decided in time`)の行は出しません。ロールの申請になる前のターゲットへの申請も、無効にされたアカウントの申請も、同じく承認できません(却下はできます)。
 
 断った押下は、押した人にだけ見えるメッセージ(`chat.postEphemeral`)で短く理由を返します。[^ephemeral] ただし、別のワークスペースからの押下には返事をしません(このアプリのトークンでは届かないため)。
 
@@ -124,7 +123,7 @@ Warpgate の中で動く Slack アプリが、ロールの申請を Slack の 1 
 
 - `TicketApprovalDecided1`: 決定した Warpgate ユーザー、決定した場所(`via` は `slack`)、承認では表示されていた重さ
 - `SlackTicketDecision1`: 押した Slack のワークスペース ID とユーザー ID、対応する Warpgate ユーザー
-- `SlackTicketDecisionRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`unlinked`、`cannot_approve` など)
+- `SlackTicketDecisionRefused1`: 断った押下と理由(`wrong_app`、`wrong_workspace`、`wrong_channel`、`wrong_message`、`unlinked`、`cannot_approve`、`expired` など)
 - `TicketRoleGranted1`: 承認で付与したロールと、その終わる時刻
 
 ## ログインの承認
@@ -308,6 +307,10 @@ slack:
   - 画面の表示と変更には「Edit configuration」(設定の編集。インスタンス全体の設定の権限)が要ります。
   - 変更は、監査ログに `ChatSettingsChanged1` として、変更した人と、保存した設定・戻した設定の名前(値は含めません)が残ります。
 
+## 予期しないエラーで止まったとき
+
+連携の中のループがパニックで止まると、監査ログに `BackgroundTaskStopped1`(何が起きたか、ソースの場所、呼び出しの経路)を書き、画面の状態を「停止」にして、時刻・場所・メッセージの先頭を表示します。連携の残りのループも止めます。自動では動かし直しません。原因を確かめてから、画面の「Start again」(再開)で動かし直します。詳しくは [background-tasks.md](background-tasks.md) を見てください。
+
 ## 5. Slack アカウントを紐づける
 
 管理画面の「Manage」→「Slack」で、ワークスペース ID、Slack のユーザー ID、Warpgate のユーザーを紐づけます。
@@ -315,6 +318,7 @@ slack:
 - 操作には「Admin roles manage」の権限が要ります。紐づけは、その人に Warpgate の権限で決定させることと同じ意味を持つためです。
 - 同じユーザー ID でも、ワークスペースが違えば別のアカウントとして扱います。
 - エージェントは紐づけられません。
+- 解除(「Unlink」)は、確認してから行います。
 - 紐づけと解除は、監査ログに `SlackUserLinked1` / `SlackUserUnlinked1` として残ります。
 
 ## 6. プロキシ経由で動かす
@@ -359,6 +363,7 @@ WebSocket の URL は固定ではなく、接続のたびに `apps.connections.o
 - **投稿**
   - Warpgate の表(申請、監査ログ、報告)を数秒ごとに走査し、新しい出来事を投稿します。Slack で決定されたときは、すぐにメッセージを更新します。
   - 投稿に失敗したら間隔を空けて再試行し、20 回で諦めます。Slack の速度制限(HTTP 429)には、`Retry-After` の秒数だけ待って従います。[^rate-limits]
+    - 諦めた投稿は、送れた投稿とは別に記録し、ログにエラーとして残します。再試行はしません。直近 7 日間に諦めた件数が 1 件以上あれば、設定画面に「Posts given up (last 7 days): <件数>」(日本語表示では「送信を打ち切った投稿（直近 7 日間）：<件数> 件」)と表示します(全ノードの合計)。
 - **オンにしたとき過去を流さない仕組み**
   - 走査する表ごと(申請、監査ログ、報告)に「どこまで読んだか」の位置をデータベースに保存しています。種類ごとに、最後にオフだった時刻(下限)も保存しています。
   - 種類がオフの間は、走査のたびにその位置と下限を現在の時刻へ進めます。連携全体が無効の間も、数秒ごとにすべての位置と下限を進めます。

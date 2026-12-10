@@ -58,6 +58,58 @@ async fn spawn_supervisor(
     ))
 }
 
+/// Deletes logs, recordings and agent reports past their retention, again
+/// and again.
+async fn cleanup_loop(services: Services) {
+    loop {
+        // The file's values, with what an administrator saved over them,
+        // read on each pass. Unreadable saved values skip the pass (logged,
+        // like a failed cleanup) rather than fall back to the file, which
+        // could delete more.
+        let (log, agents) = match (
+            warpgate_core::setting_overrides::log(&services).await,
+            warpgate_core::setting_overrides::agents(&services).await,
+        ) {
+            (Ok(log), Ok(agents)) => (log, agents),
+            (Err(error), _) | (_, Err(error)) => {
+                error!(
+                    ?error,
+                    "Failed to read the retention settings; cleanup skipped"
+                );
+                let log = services.config.lock().await.store.log.clone();
+                tokio::time::sleep(std::cmp::min(log.retention, log.audit_retention) / 10).await;
+                continue;
+            }
+        };
+        let retention = log.retention;
+        let audit_retention = log.audit_retention;
+        let report_retention = agents.reports.retention;
+        let interval = std::cmp::min(retention, audit_retention) / 10;
+        if let Err(error) =
+            warpgate_core::agent_reports::purge_expired_reports(&services.db, report_retention)
+                .await
+        {
+            error!(?error, "Failed to delete expired agent reports");
+        }
+        match cleanup_db(
+            &services.db,
+            &services.recordings,
+            &retention,
+            &audit_retention,
+        )
+        .await
+        {
+            Err(error) => {
+                error!(?error, "Failed to cleanup the database");
+            }
+            _ => {
+                debug!("Database cleaned up, next in {:?}", interval);
+            }
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
 pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<()> {
     let version = warpgate_version();
     info!(%version, "Warpgate");
@@ -104,14 +156,28 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     {
         let db = services.db.clone();
         tokio::spawn(async move {
-            loop {
-                match warpgate_core::backfill_credential_encryption(&db).await {
-                    Ok(warpgate_core::BackfillOutcome::Settled) => break,
-                    Ok(warpgate_core::BackfillOutcome::AwaitingCluster) => {}
-                    Err(error) => warn!(%error, "Deferred credential encryption failed"),
-                }
-                tokio::time::sleep(Duration::from_secs(rand::random_range(3..7))).await;
-            }
+            warpgate_core::background_tasks::keep(
+                warpgate_core::background_tasks::CREDENTIAL_ENCRYPTION,
+                "deferred credential encryption",
+                || {
+                    let db = db.clone();
+                    async move {
+                        loop {
+                            match warpgate_core::backfill_credential_encryption(&db).await {
+                                Ok(warpgate_core::BackfillOutcome::Settled) => {
+                                    return warpgate_core::background_tasks::End::Done;
+                                }
+                                Ok(warpgate_core::BackfillOutcome::AwaitingCluster) => {}
+                                Err(error) => {
+                                    warn!(%error, "Deferred credential encryption failed");
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_secs(rand::random_range(3..7))).await;
+                        }
+                    }
+                },
+            )
+            .await;
         });
     }
     services.start_gitops_sync();
@@ -238,7 +304,6 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     supervisors.push(tls_listener!("VNC", VncProtocolServer, vnc));
     supervisors.push(tls_listener!("RDP", RdpProtocolServer, rdp));
 
-    warpgate_core::ticket_notifications::spawn(&services.db)?;
     // In its own task, so a slow secret backend cannot hold up startup. It
     // logs and stays off on any problem; it never stops the gateway.
     tokio::spawn({
@@ -251,58 +316,17 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         async move { warpgate_slack::spawn(&services).await }
     });
 
+    // If it stops (a panic), the stop is recorded and shown on the status
+    // page, and it runs again only when an administrator starts it
     tokio::spawn({
         let services = services.clone();
         async move {
-            loop {
-                // The file's values, with what an administrator saved over
-                // them. Unreadable saved values skip the pass rather than
-                // fall back to the file, which could delete more.
-                let (log, agents) = match (
-                    warpgate_core::setting_overrides::log(&services).await,
-                    warpgate_core::setting_overrides::agents(&services).await,
-                ) {
-                    (Ok(log), Ok(agents)) => (log, agents),
-                    (Err(error), _) | (_, Err(error)) => {
-                        error!(
-                            ?error,
-                            "Failed to read the retention settings; cleanup skipped"
-                        );
-                        let log = services.config.lock().await.store.log.clone();
-                        tokio::time::sleep(std::cmp::min(log.retention, log.audit_retention) / 10)
-                            .await;
-                        continue;
-                    }
-                };
-                let retention = log.retention;
-                let audit_retention = log.audit_retention;
-                let report_retention = agents.reports.retention;
-                let interval = std::cmp::min(retention, audit_retention) / 10;
-                if let Err(error) = warpgate_core::agent_reports::purge_expired_reports(
-                    &services.db,
-                    report_retention,
-                )
-                .await
-                {
-                    error!(?error, "Failed to delete expired agent reports");
-                }
-                match cleanup_db(
-                    &services.db,
-                    &services.recordings,
-                    &retention,
-                    &audit_retention,
-                )
-                .await
-                {
-                    Err(error) => {
-                        error!(?error, "Failed to cleanup the database");
-                    }
-                    _ => {
-                        debug!("Database cleaned up, next in {:?}", interval);
-                    }
-                }
-                tokio::time::sleep(interval).await;
-            }
+            warpgate_core::background_tasks::keep(
+                warpgate_core::background_tasks::CLEANUP,
+                "cleanup",
+                || cleanup_loop(services.clone()),
+            )
+            .await;
         }
     });
 

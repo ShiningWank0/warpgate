@@ -67,8 +67,7 @@ tofu output -raw warpgate_runtime_options
 
 Merge the runtime output into the gateway's existing `warpgate.yaml`.
 For the bundled chart, combine the keys with the rest of the
-`overrides_config` value. Reload the gateway configuration and restart the
-gateway when installing webhook environment variables. Configure the SSH
+`overrides_config` value. Reload the gateway configuration. Configure the SSH
 target host fingerprints in Warpgate before enabling ticket-only access.
 
 The module enables MFA, single-use tickets, and the self-service approval
@@ -81,8 +80,7 @@ key.
 
 Optionally pass `recordings_s3` from the [audit archive](../audit/README.md)
 deployment. Warpgate uses credentials from its workload identity or its
-service environment. The webhook variables are described in
-[Short-lived SSH access](../../docs/ssh-short-lived-access.md).
+service environment.
 
 To import existing objects, use the object ID and protect state during the
 operation.

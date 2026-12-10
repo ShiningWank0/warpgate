@@ -25,6 +25,7 @@ use uuid::Uuid;
 use warpgate_common::{
     ChatLanguage, DiscordConfig, RoleId, Secret, UserId, WarpgateConfig, WarpgateConfigStore,
 };
+use warpgate_core::background_tasks::{self, DISCORD, Group};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 use warpgate_db_entities::TicketRequest::TicketRequestStatus;
 use warpgate_db_entities::{
@@ -623,6 +624,7 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -958,6 +960,7 @@ async fn japanese_posts_and_refusals() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -1265,6 +1268,7 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
         async move { identify.lock().await.clone() }
     };
 
+    let _one = SUPERVISOR.lock().await;
     // A token saved in the admin interface; the channel from the file
     save(&db, json!({}), "first-token").await;
     let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
@@ -1396,6 +1400,106 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(identified().await.is_none());
+    // Every connection above was replaced or stopped on purpose: none of
+    // that is a stop by an unexpected error
+    assert_eq!(background_tasks::stopped(DISCORD), None);
+    supervisor.abort();
+}
+
+/// One supervisor at a time: they share the status and the record of stops.
+static SUPERVISOR: Mutex<()> = Mutex::const_new(());
+
+/// A group for tasks started by a test itself: they end with the test,
+/// which is not reported as a stop.
+pub(crate) fn quiet_group() -> Arc<Group> {
+    let group = Group::new(DISCORD);
+    group.retire();
+    Arc::new(group)
+}
+
+/// A task of the running bot panics: the stop is recorded with where and
+/// what (the token replaced, on one line), the rest of the bot is stopped,
+/// nothing starts it again (not a while, not a save), and starting it in
+/// the admin interface does.
+#[tokio::test]
+async fn a_stopped_task_is_shown_and_not_started_again() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _one = SUPERVISOR.lock().await;
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let (gateway_url, identify, _events) = mock_gateway().await;
+    let store = WarpgateConfigStore {
+        discord: discord_config(),
+        ..Default::default()
+    };
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        secrets: Arc::new(FakeSecrets::default()),
+        services: None,
+        test: Some((rest, gateway_url)),
+    };
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    let posts = || {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, _)| m == "POST" && p.ends_with("/messages"))
+                .count()
+        }
+    };
+    save(&db, json!({}), "stop-test-token").await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    eventually("identify", || async { identify.lock().await.is_some() }).await;
+
+    // Only this test's bot takes it (its token is used nowhere else):
+    // other tests run bots at the same time
+    *crate::TEST_PANIC.lock().unwrap() = Some((
+        "stop-test-token".into(),
+        "notifications broke with stop-test-token\nand more".into(),
+    ));
+    eventually("stopped", || async {
+        background_tasks::stopped(DISCORD).is_some()
+    })
+    .await;
+    let stopped = background_tasks::stopped(DISCORD).unwrap();
+    assert!(
+        stopped.location.as_deref().is_some_and(|l| l
+            .replace('\\', "/")
+            .contains("warpgate-discord/src/lib.rs:")),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.message, "notifications broke with [token] and more");
+
+    // Nothing runs: no post, no new Gateway connection, not after a while
+    // and not after the settings are saved
+    let before = posts().await;
+    *identify.lock().await = None;
+    request(&db, agent, listed, 600, false).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    save(&db, json!({}), "stop-test-token").await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(posts().await, before);
+    assert!(identify.lock().await.is_none());
+    assert_eq!(background_tasks::stopped(DISCORD), Some(stopped));
+
+    // Started again by an administrator: a new connection, and the request
+    // waiting meanwhile is posted
+    background_tasks::start(DISCORD).unwrap();
+    eventually("identify again", || async {
+        identify.lock().await.is_some()
+    })
+    .await;
+    eventually("posted", || async { posts().await > before }).await;
+    assert_eq!(background_tasks::stopped(DISCORD), None);
+    assert_eq!(
+        background_tasks::start(DISCORD),
+        Err(background_tasks::StartError::NotStopped)
+    );
     supervisor.abort();
 }
 
@@ -1425,6 +1529,7 @@ async fn a_retired_connection_decides_nothing() {
             settings: crate::Settings::from_config(&discord_config(), None).unwrap(),
         },
         bot: bot.clone(),
+        group: quiet_group(),
         tasks: vec![],
     });
     assert!(bot.settings().await.is_none());
@@ -1444,6 +1549,42 @@ async fn a_retired_connection_decides_nothing() {
             .status,
         TicketRequestStatus::Pending
     );
+}
+
+/// An accepted Approve or Deny press wakes the notification loop, so the
+/// decision is shown now rather than at the next pass.
+#[tokio::test]
+async fn an_accepted_ticket_press_wakes_the_notification_loop() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    let approved = request(&db, agent, listed, 600, false).await;
+    let denied = request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    let woken = || async {
+        tokio::time::timeout(Duration::from_millis(100), bot.wake.notified())
+            .await
+            .is_ok()
+    };
+    for (n, action, id, answer) in [
+        ("9251", "approve", approved, "Approved"),
+        ("9252", "deny", denied, "Denied"),
+    ] {
+        assert!(!woken().await);
+        let pressed = press(&db, n, APPROVER, action, id).await;
+        crate::interactions::handle(&bot, &pressed["d"]).await;
+        assert!(followup_text(&calls, n).await.starts_with(answer));
+        assert!(woken().await, "{action}");
+    }
 }
 
 /// More rows than one page in a single window: every scan still reads them
@@ -1547,6 +1688,7 @@ async fn a_silent_gateway_is_left_and_reconnected() {
         allow_plaintext: true,
         hello_timeout: Duration::from_millis(200),
         net: Net::default(),
+        report: Box::new(|_| {}),
     };
     let (tx, _rx) = mpsc::channel(4);
     let run = tokio::spawn(async move {
@@ -1568,6 +1710,93 @@ async fn a_silent_gateway_is_left_and_reconnected() {
     }
     assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) >= 2);
     run.abort();
+}
+
+/// While the Gateway cannot be reached, why is reported (no token, no URL);
+/// once READY arrives the report is cleared.
+#[tokio::test]
+async fn an_unreachable_gateway_is_reported_until_ready() {
+    // A port nothing listens on
+    let dead = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("ws://{}", listener.local_addr().unwrap())
+    };
+    let (live, _identify, _events) = mock_gateway().await;
+    let reports: Arc<std::sync::Mutex<Vec<Option<&'static str>>>> = Arc::default();
+    let seen = reports.clone();
+    let gateway = crate::gateway::Gateway {
+        token: Secret::new(TOKEN.into()),
+        intents: 1,
+        allow_plaintext: true,
+        hello_timeout: Duration::from_millis(500),
+        net: Net::default(),
+        report: Box::new(move |problem| seen.lock().unwrap().push(problem)),
+    };
+    let (tx, mut rx) = mpsc::channel(4);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let run = tokio::spawn(async move {
+        gateway
+            .run(
+                move || {
+                    let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let url = match n {
+                        0 => None,
+                        1 => Some(dead.clone()),
+                        _ => Some(live.clone()),
+                    };
+                    async move { url }
+                },
+                tx,
+            )
+            .await
+    });
+    let ready = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+        .await
+        .unwrap();
+    assert!(matches!(ready, Some(crate::gateway::Event::Ready { .. })));
+    run.abort();
+    let reports = reports.lock().unwrap().clone();
+    assert_eq!(
+        reports,
+        vec![
+            Some("could not get the Gateway URL; retrying"),
+            Some("could not connect to the Gateway; retrying"),
+            None,
+        ]
+    );
+}
+
+/// The running bot shows the Gateway's problem on its status.
+#[tokio::test]
+async fn the_bot_shows_why_the_gateway_is_not_connected() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, _calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let dead = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("ws://{}", listener.local_addr().unwrap())
+    };
+    let tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(dead),
+        Net::default(),
+        quiet_group(),
+    );
+    let problem = || bot.problem.lock().unwrap().clone();
+    for _ in 0..100 {
+        if problem().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for task in tasks {
+        task.abort();
+    }
+    let problem = problem().unwrap();
+    assert_eq!(problem, "could not connect to the Gateway; retrying");
+    assert!(!problem.contains(TOKEN));
 }
 
 #[test]
@@ -1903,6 +2132,7 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -2478,7 +2708,13 @@ async fn rest_gateway_and_resume_go_through_the_proxy() {
     );
 
     // Gateway: its URL comes from REST, then Identify through the tunnel
-    let _bot_tasks = crate::start(bot.clone(), Secret::new(TOKEN.into()), None, net);
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        None,
+        net,
+        quiet_group(),
+    );
     eventually("Identify", || {
         let identify = identify.clone();
         async move { identify.lock().await.is_some() }
@@ -2527,6 +2763,7 @@ async fn a_refusing_proxy_leads_to_no_direct_connection() {
         Secret::new(TOKEN.into()),
         Some(format!("wss://{GATEWAY_HOST}")),
         net,
+        quiet_group(),
     );
     eventually("refused CONNECTs to REST and the Gateway", || {
         let proxied = proxied.clone();
@@ -2572,6 +2809,7 @@ async fn a_proxy_that_is_down_leads_to_no_direct_connection() {
         Secret::new(TOKEN.into()),
         Some(format!("wss://{GATEWAY_HOST}")),
         net,
+        quiet_group(),
     );
     // Two Gateway attempts at least (the first retry waits up to a second)
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -3439,6 +3677,7 @@ async fn a_ticket_press_counts_only_on_its_message_in_the_approvals_channel() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -4501,6 +4740,7 @@ async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
         Secret::new(TOKEN.into()),
         Some(gateway_url),
         Net::default(),
+        quiet_group(),
     );
     for _ in 0..100 {
         if bot.bot_user_id.read().await.is_some() {
@@ -4751,4 +4991,423 @@ async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
         }
     })
     .await;
+}
+
+// --- Posts given up ----------------------------------------------------------
+
+/// A post that reaches the attempt limit is recorded as given up, not as
+/// delivered, is not tried again, and is counted for the admin interface; a
+/// delivered post is not counted.
+#[tokio::test]
+async fn posts_that_reach_the_limit_are_given_up_and_counted() {
+    use sea_orm::sea_query::Expr;
+    let db = db().await;
+    // Discord cannot be reached: nothing listens there
+    let dead = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Url::parse(&format!(
+            "http://{}/api/v10/",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap()
+    };
+    let mut config = login_config();
+    config.posts.login_approvals = Some(true);
+    let bot = bot_with(&db, dead, config);
+    let agent = user(&db, "agent-ci", true).await;
+    let bob = user(&db, "bob", false).await;
+    let listed = target(&db, "db-replica").await;
+
+    notify::scan(&bot).await.unwrap();
+    let request_id = request(&db, agent, listed, 600, false).await;
+    let login = login_question(&db, bob, "bob", "db-1", "AB12", true).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    logins_once(&bot).await;
+    assert!(login_post(&db, login).await.is_some());
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 0);
+
+    // One attempt left for each, due now
+    let now = OffsetDateTime::now_utc();
+    DiscordOutbox::Entity::update_many()
+        .col_expr(
+            DiscordOutbox::Column::Attempts,
+            Expr::value(notify::MAX_ATTEMPTS - 1),
+        )
+        .col_expr(DiscordOutbox::Column::NextAttemptAt, Expr::value(now))
+        .exec(&db)
+        .await
+        .unwrap();
+    DiscordLoginPost::Entity::update_many()
+        .col_expr(
+            DiscordLoginPost::Column::Attempts,
+            Expr::value(crate::logins::MAX_ATTEMPTS - 1),
+        )
+        .col_expr(DiscordLoginPost::Column::NextAttemptAt, Expr::value(now))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    logins_once(&bot).await;
+
+    let queued = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::Kind.eq(notify::KIND_REQUEST))
+        .filter(DiscordOutbox::Column::RefId.eq(request_id.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(queued.gave_up_at.is_some());
+    assert!(queued.delivered_at.is_none());
+    assert_eq!(queued.attempts, notify::MAX_ATTEMPTS);
+    let post = login_post(&db, login).await.unwrap();
+    assert!(post.message_id.is_none());
+    assert!(post.gave_up_at.is_some() && post.finished_at.is_some());
+    assert_eq!(post.attempts, crate::logins::MAX_ATTEMPTS);
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 2);
+
+    // Due again: still not tried
+    DiscordOutbox::Entity::update_many()
+        .col_expr(
+            DiscordOutbox::Column::NextAttemptAt,
+            Expr::value(OffsetDateTime::now_utc()),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let again = DiscordOutbox::Entity::find_by_id(queued.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.attempts, notify::MAX_ATTEMPTS);
+    assert_eq!(again.gave_up_at, queued.gave_up_at);
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 2);
+
+    // Only the last 7 days count
+    DiscordOutbox::Entity::update_many()
+        .col_expr(
+            DiscordOutbox::Column::GaveUpAt,
+            Expr::value(
+                OffsetDateTime::now_utc() - crate::GIVEN_UP_WINDOW - Duration::from_secs(1),
+            ),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 1);
+
+    // Delivered posts are not counted
+    let db = self::db().await;
+    let (rest, _calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+    notify::scan(&bot).await.unwrap();
+    let request_id = request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let delivered = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::Kind.eq(notify::KIND_REQUEST))
+        .filter(DiscordOutbox::Column::RefId.eq(request_id.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(delivered.delivered_at.is_some() && delivered.gave_up_at.is_none());
+    assert_eq!(crate::given_up_recently(&db).await.unwrap(), 0);
+}
+
+/// A request nobody decided in time reads as an automatic expiry, not an
+/// automatic approval, in each language
+#[tokio::test]
+async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
+    let db = db().await;
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role, 600, false).await;
+    warpgate_core::ticket_requests::deny_ticket_request(
+        &db,
+        id,
+        None,
+        Some(warpgate_core::ticket_requests::EXPIRED_REASON.into()),
+        warpgate_db_entities::TicketRequest::TicketRequestDeniedVia::Expiry,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let mut ja = discord_config();
+    ja.language = ChatLanguage::Ja;
+    for (config, expected) in [
+        (
+            discord_config(),
+            "Decided by automatic expiry (not decided in time)",
+        ),
+        (ja, "期限切れによる自動却下（期限内に判断されませんでした）"),
+    ] {
+        let bot = bot_with(&db, Url::parse("http://127.0.0.1:9/").unwrap(), config);
+        let s = bot.settings().await.unwrap();
+        let post = notify::compose(&bot, &s, notify::KIND_DECISION, &id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        let content = post.body["content"].as_str().unwrap();
+        assert!(content.contains(expected), "{content}");
+        assert!(!content.contains("automatic approval"), "{content}");
+        assert!(!content.contains("自動承認"), "{content}");
+        // The stored English reason is not repeated
+        assert!(
+            !content.contains("Expired: not decided in time"),
+            "{content}"
+        );
+    }
+}
+
+/// A request deleted (with its account) after its messages were posted:
+/// the notifications still queued for it (its message, a decision, an
+/// expiry, the reply under its message) are dropped without calling
+/// Discord, and an open Cancel reply under its decision is rewritten once,
+/// without the button, and not queued again. (A press on its message is
+/// refused as a request that no longer exists:
+/// `a_press_with_no_valid_presser_or_request_is_refused_and_recorded`.)
+#[tokio::test]
+async fn a_deleted_request_is_passed_over() {
+    use warpgate_db_entities::DiscordApprovalReply;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role, 600, false).await;
+    let unposted = request(&db, agent, role, 600, false).await;
+    let approved = request(&db, agent, role, 600, false).await;
+
+    let now = OffsetDateTime::now_utc();
+    for (kind, ref_id, message_id) in [
+        (notify::KIND_REQUEST, posted, "8801"),
+        (notify::KIND_DECISION, approved, "8802"),
+    ] {
+        DiscordPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            channel_id: Set(CHANNEL.into()),
+            message_id: Set(message_id.into()),
+            thread_id: Set(None),
+            created: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    DiscordApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        reply_to_id: Set("8802".into()),
+        message_id: Set("8803".into()),
+        shown: Set("open".into()),
+        created: Set(now),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for (kind, ref_id) in [
+        (notify::KIND_REQUEST, unposted),
+        (notify::KIND_DECISION, posted),
+        (notify::KIND_EXPIRED, posted),
+        (notify::KIND_REPLY, posted),
+    ] {
+        DiscordOutbox::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            delivered_at: Set(None),
+            gave_up_at: Set(None),
+            attempts: Set(0),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    let waiting = || async {
+        DiscordOutbox::Entity::find()
+            .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+            .all(&db)
+            .await
+            .unwrap()
+            .len()
+    };
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert!(calls.lock().await.is_empty());
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let reply = DiscordApprovalReply::Entity::find()
+        .filter(DiscordApprovalReply::Column::RefId.eq(approved))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(reply.shown, "open");
+    let rewritten: Vec<(String, String, Value)> = calls.lock().await.clone();
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].0, "PATCH");
+    assert_eq!(rewritten[0].1, "channels/100/messages/8803");
+    assert!(!rewritten[0].2.to_string().contains("custom_id"));
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert_eq!(calls.lock().await.len(), 1);
+}
+
+/// `MASKED_VALUE` with a zero-width space in the middle: Discord shows it
+/// as the value itself
+fn split_value() -> String {
+    let (a, b) = MASKED_VALUE.split_at(8);
+    format!("{a}\u{200b}{b}")
+}
+
+/// Invisible characters are removed before masking and the length cut
+/// comes after it: a value split by a zero-width space is masked, a plain
+/// value still is, a value the cut would split shows no part of itself,
+/// and text without secrets is shown as before.
+#[tokio::test]
+async fn shown_text_removes_invisible_characters_then_masks_then_cuts() {
+    use crate::text::{inline, shown_text};
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+
+    assert_eq!(
+        shown_text(&format!("token {} here", split_value()), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    assert_eq!(
+        shown_text(&format!("token {MASKED_VALUE} here"), 100),
+        "token \\[REPLY\\-TEST\\] here"
+    );
+    // The limit falls inside the value, written plainly or split
+    for value in [MASKED_VALUE.to_string(), split_value()] {
+        let text = format!("{}{value}", "x".repeat(10));
+        for max in 11..text.chars().count() {
+            let shown = shown_text(&text, max);
+            assert!(!shown.contains("wg\\-"), "{max}: {shown}");
+            assert!(!shown.contains(tail), "{max}: {shown}");
+        }
+    }
+    for plain in [
+        "disk usage on db1",
+        "ログを確認",
+        "a\u{200b}b\u{202e}c",
+        "check @everyone **now** https://example.invalid",
+    ] {
+        assert_eq!(shown_text(plain, 100), inline(plain, 100), "{plain}");
+    }
+    assert_eq!(shown_text("abcdef", 3), "abc…");
+}
+
+/// A request's reason, an alert's text and an agent report's title each
+/// hide a registered value written with a zero-width space in it.
+#[tokio::test]
+async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_character() {
+    let db = db().await;
+    masked_value(&db, MASKED_VALUE).await;
+    let split = split_value();
+    let tail = MASKED_VALUE.rsplit('-').next().unwrap();
+    let mut discord = discord_config();
+    discord.channels.alerts = Some("200".into());
+    discord.channels.periodic_checks = Some("300".into());
+    let bot = bot_with(&db, Url::parse("http://127.0.0.1:9/").unwrap(), discord);
+    let s = bot.settings().await.unwrap();
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let id = request(&db, agent, role, 600, false).await;
+    let mut model: TicketRequest::ActiveModel = TicketRequest::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.description = Set(format!("need {split} now"));
+    model.update(&db).await.unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REQUEST, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("need \\[REPLY\\-TEST\\] now"), "{content}");
+
+    let alert = Uuid::new_v4();
+    LogEntry::ActiveModel {
+        id: Set(alert),
+        text: Set(format!("refused {split}")),
+        target: Set("audit".into()),
+        values: Set(json!({"_type": "AgentRequestRefused1"})),
+        timestamp: Set(OffsetDateTime::now_utc()),
+        session_id: Set(None),
+        username: Set(None),
+        related_users: Set(None),
+        related_access_roles: Set(None),
+        related_admin_roles: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_ALERT, &alert.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(content.contains("refused \\[REPLY\\-TEST\\]"), "{content}");
+
+    let report = Uuid::new_v4();
+    AgentReport::ActiveModel {
+        id: Set(report),
+        agent_id: Set(None),
+        agent_username: Set("agent-ci".into()),
+        credential_id: Set(None),
+        kind: Set("periodic_check".into()),
+        severity: Set("info".into()),
+        title: Set(format!("found {split} in a file")),
+        target_id: Set(None),
+        target_name: Set(None),
+        ticket_request_id: Set(None),
+        user_session_id: Set(None),
+        body: Set("all fine".into()),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let post = notify::compose(&bot, &s, notify::KIND_REPORT, &report.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let content = post.body["content"].as_str().unwrap();
+    assert!(!content.contains(tail), "{content}");
+    assert!(
+        content.contains("found \\[REPLY\\-TEST\\] in a file"),
+        "{content}"
+    );
 }

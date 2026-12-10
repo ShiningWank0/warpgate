@@ -2,8 +2,7 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel
 use serde_json::json;
 use warpgate_common::TargetId;
 use warpgate_db_entities::{
-    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket,
-    TicketRequestNotification, UserRoleAssignment,
+    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket, UserRoleAssignment,
 };
 
 use super::*;
@@ -161,7 +160,7 @@ async fn filing_follows_the_settings() {
         Err(CreateTicketRequestError::AlreadyHeld)
     ));
 
-    // Filed: pending, for the role, queued for notification; once at a time
+    // Filed: pending, for the role; once at a time
     let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
         .await
         .unwrap();
@@ -169,14 +168,6 @@ async fn filing_follows_the_settings() {
     assert_eq!(filed.request.role_id, Some(ops.id));
     assert_eq!(filed.request.target_id, None);
     assert_eq!(filed.request.requested_duration_seconds, Some(600));
-    assert!(
-        TicketRequestNotification::Entity::find()
-            .filter(TicketRequestNotification::Column::RequestId.eq(filed.request.id))
-            .count(&db)
-            .await
-            .unwrap()
-            > 0
-    );
     assert!(matches!(
         create_ticket_request(&db, params(alice, "ops", Some(600))).await,
         Err(CreateTicketRequestError::InvalidInput(_))
@@ -1252,4 +1243,200 @@ async fn security_invariant_a_disabled_accounts_request_is_not_approved() {
     .unwrap()
     .unwrap();
     assert_eq!(approved.status, TicketRequestStatus::Approved);
+}
+
+async fn set_request_expiry(db: &DatabaseConnection, seconds: Option<i64>) {
+    let mut model = Parameters::Entity::get(db)
+        .await
+        .unwrap()
+        .into_active_model();
+    model.ticket_request_expiry_seconds = Set(seconds);
+    model.update(db).await.unwrap();
+}
+
+/// A request for a new requestable role, filed `age_seconds` ago and left
+/// as `status`. Its own role, since one may not ask twice for a role
+async fn aged_request(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    age_seconds: i64,
+    status: TicketRequestStatus,
+) -> Uuid {
+    let name = format!("role-{}", Uuid::new_v4());
+    let (role, _) = role_with_target(db, &name).await;
+    requestable(db, role.id, None, None).await;
+    let id = create_ticket_request(db, params(user_id, &name, Some(600)))
+        .await
+        .unwrap()
+        .request
+        .id;
+    let mut model = TicketRequest::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_active_model();
+    model.created = Set(OffsetDateTime::now_utc() - Duration::seconds(age_seconds));
+    model.status = Set(status);
+    model.update(db).await.unwrap();
+    id
+}
+
+async fn stored(db: &DatabaseConnection, id: Uuid) -> TicketRequest::Model {
+    TicketRequest::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn expiry_counts_from_the_filing() {
+    let now = OffsetDateTime::now_utc();
+    let hour_ago = now - Duration::hours(1);
+    assert!(!expired(hour_ago, None, now));
+    assert!(!expired(hour_ago, Some(3601), now));
+    assert!(expired(hour_ago, Some(3600), now));
+    assert!(expired(hour_ago, Some(60), now));
+    // Not a limit: never
+    assert!(!expired(hour_ago, Some(0), now));
+    assert!(!expired(hour_ago, Some(-60), now));
+    assert!(!expired(hour_ago, Some(i64::MAX), now));
+}
+
+/// Without a limit (the default) old requests stay pending and can still
+/// be approved
+#[tokio::test]
+async fn without_an_expiry_old_requests_stay_pending() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    assert_eq!(
+        Parameters::Entity::get(&db)
+            .await
+            .unwrap()
+            .ticket_request_expiry_seconds,
+        None
+    );
+
+    let id = aged_request(&db, alice, 400 * 86_400, TicketRequestStatus::Pending).await;
+    assert_eq!(deny_expired_ticket_requests(&db).await.unwrap(), 0);
+    assert_eq!(stored(&db, id).await.status, TicketRequestStatus::Pending);
+    let approved = approve_ticket_request(
+        &db,
+        id,
+        None,
+        RequestWeight::ALL,
+        None,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(approved.status, TicketRequestStatus::Approved);
+}
+
+/// The sweep denies the pending requests at or past the limit, with no
+/// deciding user, the fixed reason and its own place, audited; younger
+/// requests and decided ones are left as they are
+#[tokio::test]
+async fn the_sweep_denies_only_pending_requests_past_the_limit() {
+    crate::approvals::tests::audit_events();
+    let db = db().await;
+    enable(&db, None).await;
+    set_request_expiry(&db, Some(3600)).await;
+    let alice = requester(&db, "alice").await;
+
+    let old = aged_request(&db, alice, 7200, TicketRequestStatus::Pending).await;
+    let young = aged_request(&db, alice, 1800, TicketRequestStatus::Pending).await;
+    let decided = [
+        TicketRequestStatus::Approved,
+        TicketRequestStatus::Denied,
+        TicketRequestStatus::Cancelled,
+    ];
+    let mut untouched = vec![];
+    for status in decided {
+        let id = aged_request(&db, alice, 7200, status).await;
+        untouched.push((id, stored(&db, id).await));
+    }
+
+    assert_eq!(deny_expired_ticket_requests(&db).await.unwrap(), 1);
+
+    let denied = stored(&db, old).await;
+    assert_eq!(denied.status, TicketRequestStatus::Denied);
+    assert_eq!(denied.resolved_by_user_id, None);
+    assert!(denied.resolved_at.is_some());
+    assert_eq!(denied.deny_reason.as_deref(), Some(EXPIRED_REASON));
+    assert_eq!(denied.denied_via, Some(TicketRequestDeniedVia::Expiry));
+    assert_eq!(
+        stored(&db, young).await.status,
+        TicketRequestStatus::Pending
+    );
+    for (id, before) in untouched {
+        assert_eq!(stored(&db, id).await, before);
+    }
+
+    let events = audited("TicketApprovalDecided1", "request_id", &old.to_string());
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(field(event, "approved"), Some("false"));
+    assert_eq!(field(event, "via"), Some("expiry"));
+    assert_eq!(field(event, "actor_user_id"), None);
+    assert_eq!(field(event, "deny_reason"), Some(EXPIRED_REASON));
+
+    // Denied once: the next sweep finds nothing
+    assert_eq!(deny_expired_ticket_requests(&db).await.unwrap(), 0);
+}
+
+/// Past the limit, an approval is refused and changes nothing, even before
+/// the sweep has denied the request
+#[tokio::test]
+async fn security_invariant_an_expired_request_cannot_be_approved() {
+    let db = db().await;
+    enable(&db, None).await;
+    set_request_expiry(&db, Some(3600)).await;
+    let alice = requester(&db, "alice").await;
+
+    let id = aged_request(&db, alice, 3600, TicketRequestStatus::Pending).await;
+    let before = stored(&db, id).await;
+    assert!(matches!(
+        approve_ticket_request(
+            &db,
+            id,
+            None,
+            RequestWeight::ALL,
+            None,
+            TicketRequestDeniedVia::Admin
+        )
+        .await,
+        Err(WarpgateError::RequestExpired)
+    ));
+    assert_eq!(stored(&db, id).await, before);
+    assert_eq!(
+        UserRoleAssignment::Entity::find()
+            .filter(UserRoleAssignment::Column::UserId.eq(alice))
+            .count(&db)
+            .await
+            .unwrap(),
+        0,
+        "no role is granted"
+    );
+
+    // Inside the limit it is approved as before
+    let young = aged_request(&db, alice, 1800, TicketRequestStatus::Pending).await;
+    assert_eq!(
+        approve_ticket_request(
+            &db,
+            young,
+            None,
+            RequestWeight::ALL,
+            None,
+            TicketRequestDeniedVia::Admin
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .status,
+        TicketRequestStatus::Approved
+    );
 }

@@ -126,7 +126,7 @@ enum AgentRequestStatus {
     Cancelled,
 }
 
-/// Where a human denied a request.
+/// Where a request was denied.
 #[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
 #[oai(rename_all = "lowercase")]
 enum AgentDeniedVia {
@@ -136,6 +136,8 @@ enum AgentDeniedVia {
     Slack,
     /// A button in Discord.
     Discord,
+    /// Nobody decided it before the pending-request limit in force.
+    Expiry,
 }
 
 #[derive(Object)]
@@ -152,7 +154,7 @@ struct AgentTicketRequest {
     created: OffsetDateTime,
     resolved_at: Option<OffsetDateTime>,
     deny_reason: Option<String>,
-    // Set when a human denied the request: where they did it. Unset for
+    // Set when the request was denied: where, or that it expired. Unset for
     // other statuses and for requests denied before this was recorded. A
     // plain comment: a doc comment would wrap the enum in `allOf`
     denied_via: Option<AgentDeniedVia>,
@@ -348,6 +350,7 @@ fn view(request: TicketRequest::Model, subject: &RequestSubject) -> AgentTicketR
             TicketRequestDeniedVia::Admin => AgentDeniedVia::Admin,
             TicketRequestDeniedVia::Slack => AgentDeniedVia::Slack,
             TicketRequestDeniedVia::Discord => AgentDeniedVia::Discord,
+            TicketRequestDeniedVia::Expiry => AgentDeniedVia::Expiry,
         }),
     }
 }

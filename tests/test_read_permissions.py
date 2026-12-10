@@ -60,6 +60,7 @@ ADMIN_READS = {
     ("GET", "/agents/{id}"): ANY_ADMIN,
     ("GET", "/agents/{id}/credentials"): ANY_ADMIN,
     ("GET", "/appearance-marks"): ANY_ADMIN,
+    ("GET", "/background-tasks"): "config_edit",
     ("GET", "/commands"): ANY_ADMIN,
     # Ticket request comments here; agent report comments need sessions_view
     # (test_discord_comments_need_the_permission_of_their_item)
@@ -79,6 +80,7 @@ ADMIN_READS = {
     ("GET", "/login-protection/status"): ANY_ADMIN,
     ("POST", "/logs"): ANY_ADMIN,
     ("GET", "/masked-secrets"): "config_edit",
+    ("GET", "/masked-secrets/state"): "config_edit",
     ("GET", "/network/ip-echo"): "config_edit",
     ("GET", "/network/listeners"): "config_edit",
     ("GET", "/operational-settings"): "config_edit",

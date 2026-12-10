@@ -49,9 +49,9 @@ use warpgate_db_entities::{
 
 use crate::lang::{self, Msg};
 use crate::logins::shown_time;
-use crate::notify::{ReplyError, shown_text};
+use crate::notify::ReplyError;
 use crate::press::{Press, Refusal, check_place, on_message};
-use crate::text::plain;
+use crate::text::{plain, shown_text};
 use crate::{Bot, Settings};
 
 pub const CANCEL_ACTION: &str = "wg_cancel";
@@ -422,6 +422,7 @@ pub async fn queue(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -429,6 +430,10 @@ pub async fn queue(
             .value(SlackOutbox::Column::NextAttemptAt, now)
             .value(
                 SlackOutbox::Column::DeliveredAt,
+                Option::<OffsetDateTime>::None,
+            )
+            .value(
+                SlackOutbox::Column::GaveUpAt,
                 Option::<OffsetDateTime>::None,
             )
             .value(SlackOutbox::Column::Attempts, 0)
@@ -461,6 +466,7 @@ pub async fn watch(bot: &Bot) -> Result<(), sea_orm::DbErr> {
             .filter(SlackOutbox::Column::Kind.eq(approval.outbox_kind()))
             .filter(SlackOutbox::Column::RefId.eq(approval.id().to_string()))
             .filter(SlackOutbox::Column::DeliveredAt.is_null())
+            .filter(SlackOutbox::Column::GaveUpAt.is_null())
             .one(&bot.db)
             .await?
             .is_some();

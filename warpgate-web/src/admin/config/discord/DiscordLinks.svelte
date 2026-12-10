@@ -45,6 +45,9 @@
     }
 
     async function remove(link: DiscordUserLinkView) {
+        if (!confirm(`Unlink the Discord account of ${link.username}?`)) {
+            return
+        }
         error = null
         try {
             await api.deleteDiscordUserLink({ id: link.id })

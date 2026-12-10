@@ -70,6 +70,8 @@
                     parameters.ticketMaxDurationSeconds ?? null,
                 ticketDefaultDurationSeconds:
                     parameters.ticketDefaultDurationSeconds ?? null,
+                ticketRequestExpirySeconds:
+                    parameters.ticketRequestExpirySeconds ?? null,
                 ticketMaxUses: parameters.ticketMaxUses ?? null,
                 maxApiTokenDurationSeconds:
                     parameters.maxApiTokenDurationSeconds ?? null,

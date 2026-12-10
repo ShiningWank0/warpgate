@@ -1,11 +1,13 @@
 use poem_openapi::OpenApi;
 
+mod account_deletion;
 mod account_disable;
 mod admin_roles;
 mod admin_self_guard;
 mod agent_reports;
 mod agents;
 mod appearance_marks;
+mod background_tasks;
 mod certificate_credentials;
 mod chat_settings;
 pub mod cluster_notifications;
@@ -120,6 +122,7 @@ pub fn get() -> impl OpenApi {
             (chat_settings::Api, operational_settings::Api),
             masked_secrets::Api,
             recording_keys::Api,
+            background_tasks::Api,
         ),
         (
             appearance_marks::Api,

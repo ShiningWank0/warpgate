@@ -24,9 +24,11 @@ use warpgate_core::agents::{
     credential_source_ranges, revoke_agent_credential,
 };
 use warpgate_core::logging::AuditEvent;
-use warpgate_db_entities::{AgentCredential, User, UserAdminRoleAssignment, UserRoleAssignment};
+use warpgate_db_entities::{AgentCredential, User};
 
+use super::account_deletion::{AccountKind, delete_account};
 use super::account_disable::{self, AccountDisabledRequest};
+use super::admin_self_guard::acting_user;
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
@@ -389,29 +391,20 @@ impl Api {
         let Some(user) = find_agent(db, id.0).await? else {
             return Ok(DeleteAgentResponse::NotFound);
         };
-        admin
-            .services()
-            .close_sessions(SessionsFilter::User { user_id: user.id })
-            .await?;
-        UserRoleAssignment::Entity::delete_many()
-            .filter(UserRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        UserAdminRoleAssignment::Entity::delete_many()
-            .filter(UserAdminRoleAssignment::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        AgentCredential::Entity::delete_many()
-            .filter(AgentCredential::Column::UserId.eq(user.id))
-            .exec(db)
-            .await?;
-        AuditEvent::AgentDeleted {
-            user_id: user.id,
-            username: user.username.clone(),
-            actor_user_id: admin.auth.user_id(),
-        }
-        .emit();
-        user.delete(db).await?;
+        // The same function as deleting a person: the refusals, the start,
+        // one transaction, then the deletion or the failure
+        delete_account(
+            db,
+            &user,
+            AccountKind::Agent,
+            admin.auth.user_id(),
+            acting_user(&admin),
+            admin
+                .services()
+                .close_sessions(SessionsFilter::User { user_id: user.id }),
+            &mut |event| event.emit(),
+        )
+        .await?;
         Ok(DeleteAgentResponse::Deleted)
     }
 

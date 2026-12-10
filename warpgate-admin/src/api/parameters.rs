@@ -128,6 +128,9 @@ struct ParameterValues {
     pub ticket_auto_approve_existing_access: bool,
     pub ticket_max_duration_seconds: Option<i64>,
     pub ticket_default_duration_seconds: Option<i64>,
+    /// Pending requests older than this are denied automatically; unset:
+    /// they stay pending until decided
+    pub ticket_request_expiry_seconds: Option<i64>,
     pub ticket_max_uses: Option<i16>,
     pub ticket_require_description: bool,
     pub ticket_request_show_all_targets: bool,
@@ -193,6 +196,7 @@ impl ParameterValues {
             ticket_auto_approve_existing_access: parameters.ticket_auto_approve_existing_access,
             ticket_max_duration_seconds: parameters.ticket_max_duration_seconds,
             ticket_default_duration_seconds: parameters.ticket_default_duration_seconds,
+            ticket_request_expiry_seconds: parameters.ticket_request_expiry_seconds,
             ticket_max_uses: parameters.ticket_max_uses,
             ticket_require_description: parameters.ticket_require_description,
             ticket_request_show_all_targets: parameters.ticket_request_show_all_targets,
@@ -314,6 +318,9 @@ struct ParameterUpdate {
     /// target's maximum as well
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "60")))]
     pub ticket_default_duration_seconds: Option<Option<i64>>,
+    /// At least a minute; `null` turns the expiry off
+    #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "60")))]
+    pub ticket_request_expiry_seconds: Option<Option<i64>>,
     #[oai(deserialize_with = "parse_nullable", validator(minimum(value = "1")))]
     pub ticket_max_uses: Option<Option<i16>>,
     pub ticket_require_description: Option<bool>,
@@ -516,6 +523,8 @@ impl Api {
             body.ticket_max_duration_seconds.map_or(NotSet, Set);
         parameters.ticket_default_duration_seconds =
             body.ticket_default_duration_seconds.map_or(NotSet, Set);
+        parameters.ticket_request_expiry_seconds =
+            body.ticket_request_expiry_seconds.map_or(NotSet, Set);
         parameters.ticket_max_uses = body.ticket_max_uses.map_or(NotSet, Set);
         parameters.ticket_require_description = body.ticket_require_description.map_or(NotSet, Set);
         parameters.ticket_request_show_all_targets =
@@ -1040,6 +1049,9 @@ mod tests {
             json!({ "ticket_max_uses": -1 }),
             json!({ "ticket_max_duration_seconds": 0 }),
             json!({ "ticket_default_duration_seconds": 59 }),
+            json!({ "ticket_request_expiry_seconds": 59 }),
+            json!({ "ticket_request_expiry_seconds": 0 }),
+            json!({ "ticket_request_expiry_seconds": -60 }),
             json!({ "lp_ip_max_attempts": -5 }),
             json!({ "lp_ip_block_duration_multiplier": 0.5 }),
         ] {
@@ -1066,6 +1078,52 @@ mod tests {
             let update = ParameterUpdate::parse_from_json(Some(body.clone()))
                 .unwrap_or_else(|_| panic!("{body} was refused"));
             assert_eq!(update.ticket_default_duration_seconds, expected, "{body}");
+        }
+    }
+
+    /// The pending-request limit takes a minute or more, or `null` for
+    /// none; what is stored is what the API shows next
+    #[tokio::test]
+    async fn a_request_expiry_round_trips_with_its_bounds() {
+        use sea_orm::ActiveValue::{NotSet, Set};
+        use sea_orm::{EntityTrait, IntoActiveModel};
+
+        use super::ParameterValues;
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let stored = Parameters::Entity::get(&db).await.unwrap();
+        assert_eq!(
+            ParameterValues::stored(&stored)
+                .unwrap()
+                .ticket_request_expiry_seconds,
+            None,
+            "off by default"
+        );
+
+        for (body, expected) in [
+            (json!({ "ticket_request_expiry_seconds": 60 }), Some(60)),
+            (json!({ "ticket_request_expiry_seconds": 7200 }), Some(7200)),
+            // Absent: unchanged
+            (json!({}), Some(7200)),
+            (json!({ "ticket_request_expiry_seconds": null }), None),
+        ] {
+            let update = parse(body.clone());
+            let mut model = Parameters::Entity::get(&db)
+                .await
+                .unwrap()
+                .into_active_model();
+            model.ticket_request_expiry_seconds =
+                update.ticket_request_expiry_seconds.map_or(NotSet, Set);
+            let updated = Parameters::Entity::update(model).exec(&db).await.unwrap();
+            assert_eq!(
+                ParameterValues::stored(&updated)
+                    .unwrap()
+                    .ticket_request_expiry_seconds,
+                expected,
+                "{body}"
+            );
         }
     }
 }

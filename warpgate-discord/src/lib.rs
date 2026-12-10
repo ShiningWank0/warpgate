@@ -52,6 +52,7 @@ use warpgate_common::{
     ChatLanguage, ChatPosts, DiscordConfig, Secret, SecretRef, StoredSecret, WarpgateConfig,
 };
 use warpgate_core::Services;
+use warpgate_core::background_tasks::{self, DISCORD, Group};
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
 use warpgate_db_entities::ChatIntegrationSettings;
 
@@ -399,15 +400,18 @@ impl Wanted {
     }
 }
 
-/// The running bot's tasks; dropping it stops them.
+/// The running bot's tasks; dropping it stops them (on purpose: nothing is
+/// reported as stopped).
 struct Running {
     wanted: Wanted,
     bot: Arc<Bot>,
+    group: Arc<Group>,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.group.retire();
         self.bot
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -426,6 +430,26 @@ pub enum Status {
 }
 
 static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status::Off);
+
+/// How far back [`given_up_recently`] counts
+pub const GIVEN_UP_WINDOW: Duration = Duration::from_hours(7 * 24);
+
+/// How many posts to Discord were given up (not tried again after a permanent
+/// error or too many attempts) within [`GIVEN_UP_WINDOW`], on any node.
+pub async fn given_up_recently(db: &DatabaseConnection) -> Result<u64, sea_orm::DbErr> {
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    use warpgate_db_entities::{DiscordLoginPost, DiscordOutbox};
+    let since = time::OffsetDateTime::now_utc() - GIVEN_UP_WINDOW;
+    let count = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::GaveUpAt.gte(since))
+        .count(db)
+        .await?
+        + DiscordLoginPost::Entity::find()
+            .filter(DiscordLoginPost::Column::GaveUpAt.gte(since))
+            .count(db)
+            .await?;
+    Ok(count)
+}
 
 pub fn status() -> Status {
     STATUS.lock().map_or(Status::Off, |s| s.clone())
@@ -512,8 +536,22 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
     });
-    let tasks = start(bot.clone(), wanted.token.value.clone(), gateway_url, net);
-    Ok(Running { wanted, bot, tasks })
+    // A stop reports the message with the token replaced by [token]
+    background_tasks::set_scrub(DISCORD, vec![wanted.token.value.clone()]);
+    let group = Arc::new(Group::new(DISCORD));
+    let tasks = start(
+        bot.clone(),
+        wanted.token.value.clone(),
+        gateway_url,
+        net,
+        group.clone(),
+    );
+    Ok(Running {
+        wanted,
+        bot,
+        group,
+        tasks,
+    })
 }
 
 /// Runs the integration for as long as Warpgate runs: starts it when it is
@@ -521,16 +559,26 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
 /// intents (`record_thread_comments`) or the proxy change (in the file, the
 /// environment at start, or the admin interface). Problems are logged and leave the
 /// integration off; they never stop Warpgate.
+///
+/// If the supervisor or one of the bot's tasks stops (a panic), the stop is
+/// recorded (see `warpgate_core::background_tasks`) and nothing runs until
+/// an administrator starts it again or switches the integration off.
 pub async fn spawn(services: &Services) {
-    supervise(&Ctx {
+    let ctx = Ctx {
         db: services.db.clone(),
         config: services.config.clone(),
         secrets: services.secret_backends.clone(),
         services: Some(services.clone()),
         #[cfg(test)]
         test: None,
-    })
-    .await;
+    };
+    background_tasks::keep(DISCORD, "supervisor", || supervise(&ctx)).await;
+}
+
+/// Whether the integration is switched off in the settings in force.
+async fn switched_off(ctx: &Ctx) -> bool {
+    let file = ctx.config.lock().await.store.discord.clone();
+    matches!(effective(&ctx.db, &file).await, Ok((merged, _)) if !merged.enabled)
 }
 
 pub(crate) async fn supervise(ctx: &Ctx) {
@@ -546,6 +594,27 @@ pub(crate) async fn supervise(ctx: &Ctx) {
         let notified = chat_settings::changed().notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        let tasks_changed = background_tasks::changed().notified();
+        tokio::pin!(tasks_changed);
+        tasks_changed.as_mut().enable();
+        // Stopped by an unexpected error: nothing runs until an administrator
+        // starts it again, or switches the integration off
+        if background_tasks::stopped(DISCORD).is_some() {
+            running = None;
+            if switched_off(ctx).await {
+                background_tasks::clear(DISCORD);
+            } else {
+                let _ = tokio::time::timeout(CHECK_EVERY, async {
+                    tokio::select! {
+                        () = &mut notified => {}
+                        () = &mut tasks_changed => {}
+                    }
+                })
+                .await;
+                fresh = true;
+                continue;
+            }
+        }
         let earlier = running.as_ref().map(|r| &r.wanted);
         match wanted(ctx, earlier, fresh).await {
             // The secret could not be read again: the connection made with
@@ -628,8 +697,14 @@ pub(crate) async fn supervise(ctx: &Ctx) {
         }
         // The secret reference is asked again after a change saved in the
         // admin interface, and at least once a minute
-        let notified = tokio::time::timeout(CHECK_EVERY, notified).await;
-        fresh = notified.is_ok() || last_fresh.elapsed() >= SECRETS_EVERY;
+        let woke = tokio::time::timeout(CHECK_EVERY, async {
+            tokio::select! {
+                () = notified => true,
+                () = tasks_changed => false,
+            }
+        })
+        .await;
+        fresh = matches!(woke, Ok(true)) || last_fresh.elapsed() >= SECRETS_EVERY;
     }
 }
 
@@ -646,6 +721,7 @@ pub(crate) fn start(
     token: Secret<String>,
     gateway_url: Option<String>,
     net: net::Net,
+    group: Arc<Group>,
 ) -> Vec<JoinHandle<()>> {
     let (events_tx, mut events_rx) = mpsc::channel(256);
     let gateway = gateway::Gateway {
@@ -654,92 +730,135 @@ pub(crate) fn start(
         allow_plaintext: gateway_url.is_some(),
         hello_timeout: gateway::HELLO_TIMEOUT,
         net,
+        report: Box::new({
+            let bot = bot.clone();
+            move |problem| {
+                if let Ok(mut slot) = bot.problem.lock() {
+                    *slot = problem.map(String::from);
+                }
+            }
+        }),
     };
     let gateway_task = tokio::spawn({
         let bot = bot.clone();
+        let group = group.clone();
         async move {
-            let fatal = gateway
-                .run(
-                    || {
-                        let bot = bot.clone();
-                        let fixed = gateway_url.clone();
-                        async move {
-                            match fixed {
-                                Some(url) => Some(url),
-                                None => match bot.http.gateway_url().await {
-                                    Ok(url) => Some(url),
-                                    Err(e) => {
-                                        warn!(error = %e, "Could not get the Discord Gateway URL");
-                                        None
-                                    }
-                                },
+            background_tasks::watch(&group, "Gateway", async {
+                let fatal = gateway
+                    .run(
+                        || {
+                            let bot = bot.clone();
+                            let fixed = gateway_url.clone();
+                            async move {
+                                match fixed {
+                                    Some(url) => Some(url),
+                                    None => match bot.http.gateway_url().await {
+                                        Ok(url) => Some(url),
+                                        Err(e) => {
+                                            warn!(error = %e, "Could not get the Discord Gateway URL");
+                                            None
+                                        }
+                                    },
+                                }
                             }
-                        }
-                    },
-                    events_tx,
-                )
-                .await;
-            error!(error = %fatal, "Discord Gateway stopped; notifications continue, buttons and thread comments do not");
-            if let Ok(mut problem) = bot.problem.lock() {
-                *problem = Some(format!(
-                    "Gateway stopped: {fatal}; buttons and thread comments do not work"
-                ));
-            }
+                        },
+                        events_tx.clone(),
+                    )
+                    .await;
+                error!(error = %fatal, "Discord Gateway stopped; notifications continue, buttons and thread comments do not");
+                if let Ok(mut problem) = bot.problem.lock() {
+                    *problem = Some(format!(
+                        "Gateway stopped: {fatal}; buttons and thread comments do not work"
+                    ));
+                }
+                // That is the state shown until the settings change, not a
+                // stop: the task (and the events channel) stays until then
+                let _events_tx = events_tx;
+                std::future::pending::<()>().await;
+            })
+            .await;
         }
     });
 
     let events_task = tokio::spawn({
         let bot = bot.clone();
+        let group = group.clone();
         async move {
-            while let Some(event) = events_rx.recv().await {
-                match event {
-                    gateway::Event::Ready {
-                        bot_user_id,
-                        application_id,
-                    } => {
-                        *bot.bot_user_id.write().await = Some(bot_user_id);
-                        *bot.application_id.write().await = application_id;
-                    }
-                    gateway::Event::Interaction(data) => {
-                        // Each press is answered on its own, so a slow one does not hold others up
-                        let bot = bot.clone();
-                        tokio::spawn(async move { interactions::handle(&bot, &data).await });
-                    }
-                    gateway::Event::MessageCreate(data) => {
-                        let record = bot
-                            .settings()
-                            .await
-                            .is_some_and(|s| s.record_thread_comments);
-                        if record && let Err(e) = comments::record(&bot, &data).await {
-                            warn!(error = %e, "Could not record a Discord thread comment");
+            background_tasks::watch(&group, "button presses and thread comments", async {
+                while let Some(event) = events_rx.recv().await {
+                    match event {
+                        gateway::Event::Ready {
+                            bot_user_id,
+                            application_id,
+                        } => {
+                            *bot.bot_user_id.write().await = Some(bot_user_id);
+                            *bot.application_id.write().await = application_id;
+                        }
+                        gateway::Event::Interaction(data) => {
+                            // Each press is answered on its own, so a slow one does not hold others up
+                            let bot = bot.clone();
+                            tokio::spawn(async move { interactions::handle(&bot, &data).await });
+                        }
+                        gateway::Event::MessageCreate(data) => {
+                            let record = bot
+                                .settings()
+                                .await
+                                .is_some_and(|s| s.record_thread_comments);
+                            if record && let Err(e) = comments::record(&bot, &data).await {
+                                warn!(error = %e, "Could not record a Discord thread comment");
+                            }
                         }
                     }
                 }
-            }
+            })
+            .await;
         }
     });
 
     let notify_task = tokio::spawn({
         let bot = bot.clone();
         async move {
-            loop {
-                if let Err(e) = notify::scan(&bot).await {
-                    warn!(error = %e, "Discord notification scan failed");
+            background_tasks::watch(&group, "notifications", async {
+                loop {
+                    #[cfg(test)]
+                    if let Some(message) = test_panic(&bot) {
+                        panic!("{message}");
+                    }
+                    if let Err(e) = notify::scan(&bot).await {
+                        warn!(error = %e, "Discord notification scan failed");
+                    }
+                    if let Err(e) = cancels::watch(&bot).await {
+                        warn!(error = %e, "Discord Cancel replies could not be checked");
+                    }
+                    if let Err(e) = notify::deliver_due(&bot).await {
+                        warn!(error = %e, "Discord notification delivery failed");
+                    }
+                    if let Some(s) = bot.settings().await
+                        && let Err(e) = logins::run_once(&bot, &s).await
+                    {
+                        warn!(error = %e, "Discord login approvals failed");
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
                 }
-                if let Err(e) = cancels::watch(&bot).await {
-                    warn!(error = %e, "Discord Cancel replies could not be checked");
-                }
-                if let Err(e) = notify::deliver_due(&bot).await {
-                    warn!(error = %e, "Discord notification delivery failed");
-                }
-                if let Some(s) = bot.settings().await
-                    && let Err(e) = logins::run_once(&bot, &s).await
-                {
-                    warn!(error = %e, "Discord login approvals failed");
-                }
-                let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
-            }
+            })
+            .await;
         }
     });
     vec![gateway_task, events_task, notify_task]
+}
+
+/// A panic the notification loop of the bot with this token raises on its
+/// next round: (token, message). Tests only; other bots leave it alone.
+#[cfg(test)]
+pub(crate) static TEST_PANIC: std::sync::Mutex<Option<(String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// The message of a [`TEST_PANIC`] meant for `bot`
+#[cfg(test)]
+fn test_panic(bot: &Bot) -> Option<String> {
+    let mut slot = TEST_PANIC.lock().ok()?;
+    if slot.as_ref()?.0 != bot.http.token() {
+        return None;
+    }
+    slot.take().map(|(_, message)| message)
 }

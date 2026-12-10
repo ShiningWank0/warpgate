@@ -15,6 +15,9 @@ pub struct Model {
     pub created: OffsetDateTime,
     pub next_attempt_at: OffsetDateTime,
     pub delivered_at: Option<OffsetDateTime>,
+    /// When posting was given up (a permanent error, or too many attempts):
+    /// it is not tried again. Not delivered.
+    pub gave_up_at: Option<OffsetDateTime>,
     pub attempts: i32,
 }
 
