@@ -2,14 +2,21 @@
 //! (`DELETE /agents/{id}`), with an audit record of when it started and how
 //! it ended.
 //!
-//! The caller first runs the checks that refuse the request (not found, the
-//! caller's own account, the last full administrator). Then
-//! [`delete_account`] records that the deletion started, closes the
-//! account's sessions and removes the account in one write transaction
-//! ([`AdminRemovalTxn`], which refuses at commit if no full administrator
-//! would remain). It records the deletion only after the commit; if anything
-//! after the start fails, it rolls the transaction back, records the
-//! failure with the error's text, and returns the error.
+//! Both endpoints run this one function; they only look the account up
+//! (any user, or an agent) and turn the result into their response.
+//! [`delete_account`] first refuses deleting the caller's own account or the
+//! last full administrator (neither can be true for an agent, which holds
+//! no admin role, so the checks are harmless there). Then it records that
+//! the deletion started, closes the account's sessions and removes the
+//! account in one write transaction ([`AdminRemovalTxn`], which refuses at
+//! commit if no full administrator would remain). It records the deletion
+//! only after the commit; if anything after the start fails, it rolls the
+//! transaction back, records the failure with the error's text, and returns
+//! the error.
+//!
+//! The account's agent credentials, links and other rows that reference it
+//! with `ON DELETE CASCADE` go with the account row, in the same
+//! transaction.
 
 use std::future::Future;
 
@@ -19,11 +26,13 @@ use sea_orm::{
 use tracing::warn;
 use warpgate_common::{UserId, WarpgateError};
 use warpgate_core::logging::AuditEvent;
-use warpgate_db_entities::{AgentCredential, User, UserAdminRoleAssignment, UserRoleAssignment};
+use warpgate_db_entities::{User, UserAdminRoleAssignment, UserRoleAssignment};
 
-use super::admin_self_guard::AdminRemovalTxn;
+use super::admin_self_guard::{
+    AdminRemovalTxn, deleting_user_removes_last_full_admin, refuse_own_user,
+};
 
-/// Which kind of account is deleted, for its audit events and its rows
+/// Which kind of account is deleted, for the names of its audit events
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountKind {
     Person,
@@ -82,23 +91,34 @@ impl AccountKind {
     }
 }
 
-/// Deletes `user`, whose deletion the caller's checks already allowed.
+/// Deletes `user`. `actor_user_id` is who asks, for the audit events;
+/// `acting_user` is the same person when they are a user account (the
+/// admin token is nobody), for the refusal of one's own account.
 /// `close_sessions` closes the account's sessions; it runs after the start
 /// is recorded. Each audit event goes to `emit` (in the API,
-/// [`AuditEvent::emit`]): the start, then the deletion or the failure.
+/// [`AuditEvent::emit`]): the start, then the deletion or the failure. A
+/// refused request records nothing.
 pub async fn delete_account<F>(
     db: &DatabaseConnection,
     user: &User::Model,
     kind: AccountKind,
     actor_user_id: UserId,
+    acting_user: Option<UserId>,
     close_sessions: F,
     emit: &mut impl FnMut(AuditEvent),
 ) -> Result<(), WarpgateError>
 where
     F: Future<Output = Result<(), WarpgateError>>,
 {
+    refuse_own_user(acting_user, user.id)?;
+    // Before closing the sessions, so a refused deletion leaves them open.
+    // The transaction below still decides.
+    if deleting_user_removes_last_full_admin(db, user.id).await? {
+        return Err(WarpgateError::LastFullAdministrator);
+    }
+
     emit(kind.started(user, actor_user_id));
-    match remove(db, user, kind, close_sessions).await {
+    match remove(db, user, close_sessions).await {
         Ok(()) => {
             emit(kind.deleted(user, actor_user_id));
             Ok(())
@@ -113,7 +133,6 @@ where
 async fn remove<F>(
     db: &DatabaseConnection,
     user: &User::Model,
-    kind: AccountKind,
     close_sessions: F,
 ) -> Result<(), WarpgateError>
 where
@@ -121,7 +140,7 @@ where
 {
     close_sessions.await?;
     let guard = AdminRemovalTxn::begin(db).await?;
-    if let Err(error) = remove_rows(guard.conn(), user, kind).await {
+    if let Err(error) = remove_rows(guard.conn(), user).await {
         if let Err(rollback) = guard.rollback().await {
             warn!(%rollback, "Could not roll back a failed account deletion");
         }
@@ -131,11 +150,7 @@ where
     guard.finish().await
 }
 
-async fn remove_rows(
-    txn: &DatabaseTransaction,
-    user: &User::Model,
-    kind: AccountKind,
-) -> Result<(), WarpgateError> {
+async fn remove_rows(txn: &DatabaseTransaction, user: &User::Model) -> Result<(), WarpgateError> {
     UserRoleAssignment::Entity::delete_many()
         .filter(UserRoleAssignment::Column::UserId.eq(user.id))
         .exec(txn)
@@ -144,12 +159,7 @@ async fn remove_rows(
         .filter(UserAdminRoleAssignment::Column::UserId.eq(user.id))
         .exec(txn)
         .await?;
-    if kind == AccountKind::Agent {
-        AgentCredential::Entity::delete_many()
-            .filter(AgentCredential::Column::UserId.eq(user.id))
-            .exec(txn)
-            .await?;
-    }
+    // Agent credentials go by ON DELETE CASCADE
     user.clone().delete(txn).await?;
     Ok(())
 }
@@ -160,7 +170,7 @@ mod tests {
     use time::OffsetDateTime;
     use uuid::Uuid;
     use warpgate_common::{AdminPermission, RoleId};
-    use warpgate_db_entities::{Role, TicketRequest};
+    use warpgate_db_entities::{AgentCredential, Role, TicketRequest};
 
     use super::*;
     use crate::api::admin_self_guard::tests::{assign, role, test_db, user};
@@ -298,9 +308,17 @@ mod tests {
             assert_eq!(left(&t.db, account.id).await, full(kind));
 
             let mut events = vec![];
-            delete_account(&t.db, &account, kind, actor, async { Ok(()) }, &mut |e| {
-                events.push(e);
-            })
+            delete_account(
+                &t.db,
+                &account,
+                kind,
+                actor,
+                None,
+                async { Ok(()) },
+                &mut |e| {
+                    events.push(e);
+                },
+            )
             .await
             .unwrap();
 
@@ -328,9 +346,17 @@ mod tests {
             .unwrap();
 
             let mut events = vec![];
-            let result = delete_account(&t.db, &account, kind, actor, async { Ok(()) }, &mut |e| {
-                events.push(e);
-            })
+            let result = delete_account(
+                &t.db,
+                &account,
+                kind,
+                actor,
+                None,
+                async { Ok(()) },
+                &mut |e| {
+                    events.push(e);
+                },
+            )
             .await;
 
             assert!(matches!(result, Err(WarpgateError::DatabaseError(_))));
@@ -359,6 +385,7 @@ mod tests {
                 &account,
                 kind,
                 actor,
+                None,
                 async { Err(WarpgateError::InconsistentState("sessions".into())) },
                 &mut |e| events.push(e),
             )
@@ -377,31 +404,94 @@ mod tests {
         }
     }
 
-    /// The last full administrator is refused at commit: started, then
+    /// The refusals come before the start: deleting one's own account or
+    /// the last full administrator records nothing and changes nothing
+    #[tokio::test]
+    async fn a_refused_deletion_records_nothing() {
+        let t = test_db().await;
+        let me = user(&t.db, "me", false).await;
+        let last = user(&t.db, "last", false).await;
+        let everything = role(&t.db, "everything", &[]).await;
+        assign(&t.db, last, everything).await;
+        let find = |id| {
+            let db = t.db.clone();
+            async move {
+                User::Entity::find_by_id(id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+
+        let mut events = vec![];
+        let own = delete_account(
+            &t.db,
+            &find(me).await,
+            AccountKind::Person,
+            me,
+            Some(me),
+            async { Ok(()) },
+            &mut |e| events.push(e),
+        )
+        .await;
+        assert!(matches!(own, Err(WarpgateError::OwnAdminRightsRemoval)));
+        let only_admin = delete_account(
+            &t.db,
+            &find(last).await,
+            AccountKind::Person,
+            me,
+            Some(me),
+            async { Ok(()) },
+            &mut |e| events.push(e),
+        )
+        .await;
+        assert!(matches!(
+            only_admin,
+            Err(WarpgateError::LastFullAdministrator)
+        ));
+        assert!(kinds(&events).is_empty());
+        assert_eq!(left(&t.db, last).await, [1, 0, 1, 0]);
+    }
+
+    /// The last full administrator refused at commit (another one lost the
+    /// role between the early check and the transaction): started, then
     /// failed with the refusal, and the account and its roles stay
     #[tokio::test]
     async fn the_last_full_administrator_refused_at_commit_records_failed() {
         let t = test_db().await;
         let actor = user(&t.db, "admin", false).await;
         let last = user(&t.db, "last", false).await;
+        let other = user(&t.db, "other", false).await;
         let everything = role(&t.db, "everything", &[]).await;
         assign(&t.db, last, everything).await;
+        assign(&t.db, other, everything).await;
         let account = User::Entity::find_by_id(last)
             .one(&t.db)
             .await
             .unwrap()
             .unwrap();
 
+        // Runs after the early check, before the transaction
+        let other_loses_the_role = {
+            let db = t.db.clone();
+            async move {
+                UserAdminRoleAssignment::Entity::delete_many()
+                    .filter(UserAdminRoleAssignment::Column::UserId.eq(other))
+                    .exec(&db)
+                    .await?;
+                Ok(())
+            }
+        };
         let mut events = vec![];
         let result = delete_account(
             &t.db,
             &account,
             AccountKind::Person,
             actor,
-            async { Ok(()) },
-            &mut |e| {
-                events.push(e);
-            },
+            None,
+            other_loses_the_role,
+            &mut |e| events.push(e),
         )
         .await;
 
@@ -453,9 +543,17 @@ mod tests {
             .unwrap();
 
             let mut events = vec![];
-            let result = delete_account(&t.db, &account, kind, actor, async { Ok(()) }, &mut |e| {
-                events.push(e);
-            })
+            let result = delete_account(
+                &t.db,
+                &account,
+                kind,
+                actor,
+                None,
+                async { Ok(()) },
+                &mut |e| {
+                    events.push(e);
+                },
+            )
             .await;
 
             assert!(

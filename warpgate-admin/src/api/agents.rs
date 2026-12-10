@@ -28,9 +28,7 @@ use warpgate_db_entities::{AgentCredential, User};
 
 use super::account_deletion::{AccountKind, delete_account};
 use super::account_disable::{self, AccountDisabledRequest};
-use super::admin_self_guard::{
-    acting_user, deleting_user_removes_last_full_admin, refuse_own_user,
-};
+use super::admin_self_guard::acting_user;
 use super::{AdminContext, guard_user_mutation};
 
 #[derive(Object)]
@@ -393,19 +391,14 @@ impl Api {
         let Some(user) = find_agent(db, id.0).await? else {
             return Ok(DeleteAgentResponse::NotFound);
         };
-        // The same checks as deleting a person. An agent holds no admin
-        // role, so neither refuses in practice; the transaction in
-        // `delete_account` still checks at commit.
-        refuse_own_user(acting_user(&admin), user.id)?;
-        if deleting_user_removes_last_full_admin(db, user.id).await? {
-            return Err(WarpgateError::LastFullAdministrator);
-        }
-        // Records the start, then the deletion or the failure
+        // The same function as deleting a person: the refusals, the start,
+        // one transaction, then the deletion or the failure
         delete_account(
             db,
             &user,
             AccountKind::Agent,
             admin.auth.user_id(),
+            acting_user(&admin),
             admin
                 .services()
                 .close_sessions(SessionsFilter::User { user_id: user.id }),

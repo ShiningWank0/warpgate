@@ -20,9 +20,7 @@ use warpgate_db_entities::{AdminRole, Role, User, UserRoleAssignment};
 
 use super::account_deletion::{AccountKind, delete_account};
 use super::account_disable::{self, AccountDisabledRequest};
-use super::admin_self_guard::{
-    AdminRemovalTxn, acting_user, deleting_user_removes_last_full_admin, refuse_own_user,
-};
+use super::admin_self_guard::{AdminRemovalTxn, acting_user, refuse_own_user};
 use super::fork_name_checks::admit_user;
 use super::{AdminContext, guard_user_mutation};
 use crate::api::common::case_insensitive_search;
@@ -442,19 +440,14 @@ impl DetailApi {
             return Ok(DeleteUserResponse::NotFound);
         };
 
-        refuse_own_user(acting_user(&admin), user.id)?;
-        // Before closing the sessions, so a refused deletion leaves them open.
-        // The transaction below still decides.
-        if deleting_user_removes_last_full_admin(db, user.id).await? {
-            return Err(WarpgateError::LastFullAdministrator);
-        }
-
-        // Records the start, then the deletion or the failure
+        // The same function as deleting an agent: the refusals, the start,
+        // one transaction, then the deletion or the failure
         delete_account(
             db,
             &user,
             AccountKind::Person,
             admin.auth.user_id(),
+            acting_user(&admin),
             admin
                 .services()
                 .close_sessions(SessionsFilter::User { user_id: user.id }),
