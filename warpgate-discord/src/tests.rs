@@ -4868,3 +4868,115 @@ async fn a_press_with_no_valid_presser_or_request_is_refused_and_recorded() {
     })
     .await;
 }
+
+/// A request deleted (with its account) after its messages were posted:
+/// the notifications still queued for it (its message, a decision, an
+/// expiry, the reply under its message) are dropped without calling
+/// Discord, and an open Cancel reply under its decision is rewritten once,
+/// without the button, and not queued again. (A press on its message is
+/// refused as a request that no longer exists:
+/// `a_press_with_no_valid_presser_or_request_is_refused_and_recorded`.)
+#[tokio::test]
+async fn a_deleted_request_is_passed_over() {
+    use warpgate_db_entities::DiscordApprovalReply;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+
+    let agent = user(&db, "agent-ci", true).await;
+    let role = target(&db, "db-replica").await;
+    let posted = request(&db, agent, role, 600, false).await;
+    let unposted = request(&db, agent, role, 600, false).await;
+    let approved = request(&db, agent, role, 600, false).await;
+
+    let now = OffsetDateTime::now_utc();
+    for (kind, ref_id, message_id) in [
+        (notify::KIND_REQUEST, posted, "8801"),
+        (notify::KIND_DECISION, approved, "8802"),
+    ] {
+        DiscordPost::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            channel_id: Set(CHANNEL.into()),
+            message_id: Set(message_id.into()),
+            thread_id: Set(None),
+            created: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    DiscordApprovalReply::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set("ticket".into()),
+        ref_id: Set(approved),
+        channel_id: Set(CHANNEL.into()),
+        reply_to_id: Set("8802".into()),
+        message_id: Set("8803".into()),
+        shown: Set("open".into()),
+        created: Set(now),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    for (kind, ref_id) in [
+        (notify::KIND_REQUEST, unposted),
+        (notify::KIND_DECISION, posted),
+        (notify::KIND_EXPIRED, posted),
+        (notify::KIND_REPLY, posted),
+    ] {
+        DiscordOutbox::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            kind: Set(kind.into()),
+            ref_id: Set(ref_id.to_string()),
+            created: Set(now),
+            next_attempt_at: Set(now),
+            delivered_at: Set(None),
+            attempts: Set(0),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+    for id in [posted, unposted, approved] {
+        TicketRequest::Entity::delete_by_id(id)
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    let waiting = || async {
+        DiscordOutbox::Entity::find()
+            .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+            .all(&db)
+            .await
+            .unwrap()
+            .len()
+    };
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert!(calls.lock().await.is_empty());
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    let reply = DiscordApprovalReply::Entity::find()
+        .filter(DiscordApprovalReply::Column::RefId.eq(approved))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(reply.shown, "open");
+    let rewritten: Vec<(String, String, Value)> = calls.lock().await.clone();
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].0, "PATCH");
+    assert_eq!(rewritten[0].1, "channels/100/messages/8803");
+    assert!(!rewritten[0].2.to_string().contains("custom_id"));
+
+    crate::cancels::watch(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert_eq!(calls.lock().await.len(), 1);
+}
