@@ -7,6 +7,7 @@ mod admin_self_guard;
 mod agent_reports;
 mod agents;
 mod appearance_marks;
+mod background_tasks;
 mod certificate_credentials;
 mod chat_settings;
 pub mod cluster_notifications;
@@ -120,6 +121,7 @@ pub fn get() -> impl OpenApi {
             chat_settings::Api,
             masked_secrets::Api,
             recording_keys::Api,
+            background_tasks::Api,
         ),
         (
             appearance_marks::Api,

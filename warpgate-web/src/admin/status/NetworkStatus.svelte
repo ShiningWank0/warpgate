@@ -1,7 +1,8 @@
 <script lang="ts">
     import { faWarning } from '@fortawesome/free-solid-svg-icons'
     import { Alert, Badge } from '@sveltestrap/sveltestrap'
-    import { api, ListenerState } from 'admin/lib/api'
+    import { api, BackgroundTaskState, ListenerState } from 'admin/lib/api'
+    import BackgroundTaskStopped from 'admin/lib/BackgroundTaskStopped.svelte'
     import HelpText from 'admin/lib/HelpText.svelte'
     import Loadable from 'common/Loadable.svelte'
     import RelativeDate from 'common/RelativeDate.svelte'
@@ -11,6 +12,15 @@
         [ListenerState.Listening]: 'success',
         [ListenerState.Disabled]: 'secondary',
         [ListenerState.BindFailed]: 'danger',
+    }
+
+    // The chat integrations show theirs on their own settings pages
+    let tasks = $state(loadTasks())
+
+    async function loadTasks() {
+        return (await api.getBackgroundTasks()).filter(
+            t => t.name === 'cleanup',
+        )
     }
 </script>
 
@@ -65,6 +75,33 @@
                                 {/each}
                             </div>
                         </div>
+                    </div>
+                {/each}
+            </div>
+        {/snippet}
+    </Loadable>
+
+    <h5 class="mb-2">Background tasks</h5>
+    <Loadable promise={tasks}>
+        {#snippet children(list)}
+            <div class="list-group list-group-flush mb-4">
+                {#each list as task (task.name)}
+                    <div class="list-group-item">
+                        <div class="d-flex align-items-center gap-3 mb-2">
+                            {#if task.state === BackgroundTaskState.Stopped}
+                                <Badge color="danger">Stopped</Badge>
+                            {:else}
+                                <Badge color="success">Running</Badge>
+                            {/if}
+                            <strong>Database cleanup</strong>
+                        </div>
+                        {#if task.stopped}
+                            <BackgroundTaskStopped
+                                task={task.name}
+                                stopped={task.stopped}
+                                onstarted={() => (tasks = loadTasks())}
+                            />
+                        {/if}
                     </div>
                 {/each}
             </div>

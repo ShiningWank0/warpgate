@@ -8,6 +8,7 @@ pub mod approval_cancel;
 pub mod approvals;
 pub mod auth;
 mod auth_state_store;
+pub mod background_tasks;
 pub mod chat_settings;
 pub mod cluster;
 pub mod command_access;
