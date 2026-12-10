@@ -11,7 +11,9 @@ use futures::{SinkExt, StreamExt};
 use poem::listener::{Acceptor, Listener, TcpListener as PoemListener};
 use poem::web::{Data, Json, Path};
 use poem::{EndpointExt, Route, get, handler, patch, post};
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
+};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -432,7 +434,19 @@ async fn press(
             .unwrap_or_else(|| format!("wg:approve:{request_id}")),
         _ => format!("wg:{action}:{request_id}"),
     };
-    raw_press(interaction, presser, &custom_id)
+    let mut pressed = raw_press(interaction, presser, &custom_id);
+    // On the message posted for the request, when there is one
+    if let Some(post) = DiscordPost::Entity::find()
+        .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(request_id.to_string()))
+        .one(db)
+        .await
+        .unwrap()
+    {
+        pressed["d"]["channel_id"] = json!(post.channel_id);
+        pressed["d"]["message"] = json!({"id": post.message_id, "channel_id": post.channel_id});
+    }
+    pressed
 }
 
 /// The approve button's custom id for a role request as a message would
@@ -467,6 +481,7 @@ fn raw_press(interaction: &str, presser: &str, custom_id: &str) -> Value {
             "type": 3,
             "token": format!("tok{interaction}"),
             "member": {"user": {"id": presser}},
+            "channel_id": CHANNEL,
             "data": {"custom_id": custom_id, "component_type": 2},
             "message": {"id": "1", "channel_id": CHANNEL},
         }
@@ -790,6 +805,8 @@ async fn notifications_buttons_and_comments_against_a_mock_discord() {
     // The configuration is reloaded while running: every press decides
     // under the settings in force at that moment
     let fresh = request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
     let change = |edit: fn(&mut DiscordConfig)| {
         let bot = bot.clone();
         async move {
@@ -965,8 +982,22 @@ async fn japanese_posts_and_refusals() {
         followup_text(&calls, "9202").await,
         "実行しませんでした：無期限のアクセスは Warpgate の管理画面でのみ承認・却下できます。"
     );
+    // A request deleted after its message was posted
+    let gone = Uuid::new_v4();
+    DiscordPost::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        kind: Set(notify::KIND_REQUEST.into()),
+        ref_id: Set(gone.to_string()),
+        channel_id: Set(CHANNEL.into()),
+        message_id: Set("8888".into()),
+        thread_id: Set(None),
+        created: Set(OffsetDateTime::now_utc()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
     events
-        .send(press(&db, "9203", APPROVER, "approve", Uuid::new_v4()).await)
+        .send(press(&db, "9203", APPROVER, "approve", gone).await)
         .await
         .unwrap();
     assert_eq!(
@@ -1906,10 +1937,9 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     assert!(answer.contains("the request changed"), "{answer}");
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
     // A post from before buttons carried the weight counts as showing none
-    events
-        .send(raw_press("9302", APPROVER, &format!("wg:approve:{id}")))
-        .await
-        .unwrap();
+    let mut pressed = press(&db, "9302", APPROVER, "approve", id).await;
+    pressed["d"]["data"]["custom_id"] = json!(format!("wg:approve:{id}"));
+    events.send(pressed).await.unwrap();
     let answer = followup_text(&calls, "9302").await;
     assert!(answer.contains("the request changed"), "{answer}");
     assert_eq!(status(db.clone()).await, TicketRequestStatus::Pending);
@@ -3382,4 +3412,163 @@ async fn login_approvals_in_japanese() {
         answer,
         "実行しませんでした：Warpgate ユーザーにセッションを承認する権限がありません。"
     );
+}
+
+/// A ticket button counts only in the approvals channel in force now, on the
+/// very message posted for its request.
+#[tokio::test]
+async fn a_ticket_press_counts_only_on_its_message_in_the_approvals_channel() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let bot = bot_with(&db, rest, discord_config());
+    let approver = user(&db, "alice", false).await;
+    grant_request_management(&db, approver).await;
+    link(&db, APPROVER, approver).await;
+    let agent = user(&db, "agent-ci", true).await;
+    let listed = target(&db, "db-replica").await;
+
+    notify::scan(&bot).await.unwrap();
+    let first = request(&db, agent, listed, 600, false).await;
+    let second = request(&db, agent, listed, 600, false).await;
+    notify::scan(&bot).await.unwrap();
+    notify::deliver_due(&bot).await.unwrap();
+
+    let (gateway_url, _identify, events) = mock_gateway().await;
+    let _bot_tasks = crate::start(
+        bot.clone(),
+        Secret::new(TOKEN.into()),
+        Some(gateway_url),
+        Net::default(),
+    );
+    for _ in 0..100 {
+        if bot.bot_user_id.read().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let status = |id: Uuid| {
+        let db = db.clone();
+        async move {
+            TicketRequest::Entity::find_by_id(id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+    };
+    let message_of = |id: Uuid| {
+        let db = db.clone();
+        async move {
+            DiscordPost::Entity::find()
+                .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+                .filter(DiscordPost::Column::RefId.eq(id.to_string()))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .message_id
+        }
+    };
+    const OTHER_CHANNEL: &str = "101";
+    let wrong_channel = "Not done: requests are decided in another channel.";
+    let wrong_message = "Not done: this is not the message posted for the request.";
+
+    // In another channel, every channel the press names, or only some
+    for (n, edit) in [
+        ("9501", "channel_id"),
+        ("9502", "channel"),
+        ("9503", "message_channel"),
+    ] {
+        let mut pressed = press(&db, n, APPROVER, "approve", first).await;
+        match edit {
+            "channel_id" => pressed["d"]["channel_id"] = json!(OTHER_CHANNEL),
+            "channel" => pressed["d"]["channel"] = json!({"id": OTHER_CHANNEL}),
+            _ => pressed["d"]["message"]["channel_id"] = json!(OTHER_CHANNEL),
+        }
+        events.send(pressed).await.unwrap();
+        assert_eq!(followup_text(&calls, n).await, wrong_channel, "{edit}");
+    }
+    // Naming no channel at all
+    let mut pressed = press(&db, "9504", APPROVER, "approve", first).await;
+    pressed["d"].as_object_mut().unwrap().remove("channel_id");
+    pressed["d"]["message"]
+        .as_object_mut()
+        .unwrap()
+        .remove("channel_id");
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9504").await, wrong_channel);
+    // On a message Warpgate did not post
+    let mut pressed = press(&db, "9505", APPROVER, "approve", first).await;
+    pressed["d"]["message"]["id"] = json!("424242");
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9505").await, wrong_message);
+    // With no message named
+    let mut pressed = press(&db, "9506", APPROVER, "deny", first).await;
+    pressed["d"].as_object_mut().unwrap().remove("message");
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9506").await, wrong_message);
+    // On the message of another request
+    let mut pressed = press(&db, "9507", APPROVER, "deny", first).await;
+    pressed["d"]["message"]["id"] = json!(message_of(second).await);
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9507").await, wrong_message);
+    // For a request whose message Warpgate has no record of
+    let unposted = request(&db, agent, listed, 600, false).await;
+    let posts_of = |id: Uuid| {
+        DiscordPost::Entity::find()
+            .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+            .filter(DiscordPost::Column::RefId.eq(id.to_string()))
+    };
+    // The running bot posts it; then its record goes
+    for _ in 0..200 {
+        if posts_of(unposted).one(&db).await.unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut pressed = press(&db, "9508", APPROVER, "approve", unposted).await;
+    assert_ne!(pressed["d"]["message"]["id"], json!("1"));
+    DiscordPost::Entity::delete_many()
+        .filter(DiscordPost::Column::Kind.eq(notify::KIND_REQUEST))
+        .filter(DiscordPost::Column::RefId.eq(unposted.to_string()))
+        .exec(&db)
+        .await
+        .unwrap();
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9508").await, wrong_message);
+    // Nor without any message for it at all
+    pressed = press(&db, "9512", APPROVER, "approve", unposted).await;
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9512").await, wrong_message);
+    for id in [first, second, unposted] {
+        assert_eq!(status(id).await, TicketRequestStatus::Pending);
+    }
+
+    // On its own message in the approvals channel: decided
+    events
+        .send(press(&db, "9509", APPROVER, "approve", first).await)
+        .await
+        .unwrap();
+    assert!(followup_text(&calls, "9509").await.starts_with("Approved"));
+    assert_eq!(status(first).await, TicketRequestStatus::Approved);
+
+    // The approvals channel moves: a message in the old one no longer counts
+    {
+        let mut config = bot.config.lock().await;
+        config.store.discord.channels.approvals = Some(OTHER_CHANNEL.into());
+    }
+    events
+        .send(press(&db, "9510", APPROVER, "deny", second).await)
+        .await
+        .unwrap();
+    assert_eq!(followup_text(&calls, "9510").await, wrong_channel);
+    // Nor does the same message claimed to be in the new one
+    let mut pressed = press(&db, "9511", APPROVER, "deny", second).await;
+    pressed["d"]["channel_id"] = json!(OTHER_CHANNEL);
+    pressed["d"]["message"]["channel_id"] = json!(OTHER_CHANNEL);
+    events.send(pressed).await.unwrap();
+    assert_eq!(followup_text(&calls, "9511").await, wrong_message);
+    assert_eq!(status(second).await, TicketRequestStatus::Pending);
 }
