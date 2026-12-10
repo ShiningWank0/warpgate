@@ -30,7 +30,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 use warpgate_common::auth::ApprovalKind;
 use warpgate_common::chat_approval_policy::{
@@ -133,6 +133,7 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
             next_attempt_at: Set(now),
             attempts: Set(0),
             finished_at: Set(None),
+            gave_up_at: Set(None),
         })
         .on_conflict(
             OnConflict::columns([
@@ -319,6 +320,20 @@ async fn finish(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
     Ok(())
 }
 
+/// Ends a message whose posting or update is not tried again (a permanent
+/// error, or too many attempts), recorded as given up
+async fn give_up(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
+    error!("Gave up on a Slack message of a login approval; it is not retried");
+    let now = OffsetDateTime::now_utc();
+    SlackLoginPost::Entity::update_many()
+        .col_expr(SlackLoginPost::Column::FinishedAt, Expr::value(now))
+        .col_expr(SlackLoginPost::Column::GaveUpAt, Expr::value(now))
+        .filter(SlackLoginPost::Column::Id.eq(id))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
 /// Posts the queued questions that are due, each only if it is still ready
 /// and login approvals still go to the same place.
 pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
@@ -376,7 +391,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
             Err(e) => {
                 warn!(error = %e, "Slack post of a login approval will be retried");
                 if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
-                    finish(bot, item.id).await?;
+                    give_up(bot, item.id).await?;
                 }
             }
         }
@@ -417,7 +432,7 @@ pub async fn show_results(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr>
             }
             Err(e) if e.is_permanent() => {
                 warn!(error = %e, "Could not show the result on a Slack login message; giving up");
-                finish(bot, post.id).await?;
+                give_up(bot, post.id).await?;
             }
             Err(e) => {
                 warn!(error = %e, "Could not show the result on a Slack login message; will retry");

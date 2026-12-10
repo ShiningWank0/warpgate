@@ -80,6 +80,9 @@ struct ChatSettingsView {
     state: State,
     /// Why it is off or not working, if known
     reason: Option<String>,
+    /// Posts given up (not tried again after a permanent error or too many
+    /// attempts) in the last 7 days, on any node
+    given_up_recently: u64,
 }
 
 #[derive(Object)]
@@ -258,11 +261,16 @@ async fn view<C: Chat>(admin: &AdminContext) -> Result<ChatSettingsView, Warpgat
         })
         .collect();
     let (state, reason) = C::status();
+    let given_up_recently = match C::INTEGRATION {
+        Integration::Discord => warpgate_discord::given_up_recently(&services.db).await?,
+        Integration::Slack => warpgate_slack::given_up_recently(&services.db).await?,
+    };
     Ok(ChatSettingsView {
         settings,
         tokens,
         state,
         reason,
+        given_up_recently,
     })
 }
 

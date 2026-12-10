@@ -427,6 +427,26 @@ pub enum Status {
 
 static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status::Off);
 
+/// How far back [`given_up_recently`] counts
+pub const GIVEN_UP_WINDOW: Duration = Duration::from_hours(7 * 24);
+
+/// How many posts to Discord were given up (not tried again after a permanent
+/// error or too many attempts) within [`GIVEN_UP_WINDOW`], on any node.
+pub async fn given_up_recently(db: &DatabaseConnection) -> Result<u64, sea_orm::DbErr> {
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    use warpgate_db_entities::{DiscordLoginPost, DiscordOutbox};
+    let since = time::OffsetDateTime::now_utc() - GIVEN_UP_WINDOW;
+    let count = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::GaveUpAt.gte(since))
+        .count(db)
+        .await?
+        + DiscordLoginPost::Entity::find()
+            .filter(DiscordLoginPost::Column::GaveUpAt.gte(since))
+            .count(db)
+            .await?;
+    Ok(count)
+}
+
 pub fn status() -> Status {
     STATUS.lock().map_or(Status::Off, |s| s.clone())
 }
@@ -654,6 +674,14 @@ pub(crate) fn start(
         allow_plaintext: gateway_url.is_some(),
         hello_timeout: gateway::HELLO_TIMEOUT,
         net,
+        report: Box::new({
+            let bot = bot.clone();
+            move |problem| {
+                if let Ok(mut slot) = bot.problem.lock() {
+                    *slot = problem.map(String::from);
+                }
+            }
+        }),
     };
     let gateway_task = tokio::spawn({
         let bot = bot.clone();

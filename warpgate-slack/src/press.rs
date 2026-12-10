@@ -887,6 +887,7 @@ mod tests {
             next_attempt_at: now,
             attempts: 1,
             finished_at: None,
+            gave_up_at: None,
         }
     }
 

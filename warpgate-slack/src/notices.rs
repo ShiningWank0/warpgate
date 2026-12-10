@@ -13,7 +13,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 use warpgate_common::agent_policy::ReportKind;
 use warpgate_common::chat_text::fill;
@@ -32,7 +32,7 @@ pub const KIND_REPORT: &str = "agent_report";
 const LOOKBACK: Duration = Duration::seconds(60);
 const SCAN_LIMIT: u64 = 200;
 const BATCH: u64 = 20;
-const MAX_ATTEMPTS: i32 = 20;
+pub(crate) const MAX_ATTEMPTS: i32 = 20;
 const AUDIT: &str = "audit";
 const REPORTS: &str = "reports";
 
@@ -137,6 +137,7 @@ async fn enqueue(
         created: Set(now),
         next_attempt_at: Set(now),
         delivered_at: Set(None),
+        gave_up_at: Set(None),
         attempts: Set(0),
     })
     .on_conflict(
@@ -344,6 +345,21 @@ pub(crate) async fn compose(
     }
 }
 
+/// Records a post that is not tried again (a permanent error, or too many
+/// attempts): given up, not delivered
+async fn give_up(bot: &Bot, item: &SlackOutbox::Model) -> Result<(), sea_orm::DbErr> {
+    error!(kind = %item.kind, attempts = item.attempts + 1, "Gave up posting to Slack; it is not retried");
+    SlackOutbox::Entity::update_many()
+        .col_expr(
+            SlackOutbox::Column::GaveUpAt,
+            Expr::value(OffsetDateTime::now_utc()),
+        )
+        .filter(SlackOutbox::Column::Id.eq(item.id))
+        .exec(&bot.db)
+        .await?;
+    Ok(())
+}
+
 async fn delivered(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
     SlackOutbox::Entity::update_many()
         .col_expr(
@@ -361,6 +377,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
     let now = OffsetDateTime::now_utc();
     let due = SlackOutbox::Entity::find()
         .filter(SlackOutbox::Column::DeliveredAt.is_null())
+        .filter(SlackOutbox::Column::GaveUpAt.is_null())
         .filter(SlackOutbox::Column::NextAttemptAt.lte(now))
         .order_by_asc(SlackOutbox::Column::NextAttemptAt)
         .limit(BATCH)
@@ -378,6 +395,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
             )
             .filter(SlackOutbox::Column::Id.eq(item.id))
             .filter(SlackOutbox::Column::DeliveredAt.is_null())
+            .filter(SlackOutbox::Column::GaveUpAt.is_null())
             .filter(SlackOutbox::Column::Attempts.eq(item.attempts))
             .exec(&bot.db)
             .await?;
@@ -393,7 +411,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
                         // The reply stays as it is; a press on it is
                         // checked again and changes nothing that ended
                         crate::cancels::give_up(&bot.db, approval).await?;
-                        delivered(bot, item.id).await?;
+                        give_up(bot, &item).await?;
                     }
                 }
             }
@@ -409,7 +427,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
                 Err(e) => {
                     warn!(error = %e, "Slack reply under a request message will be retried");
                     if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
-                        delivered(bot, item.id).await?;
+                        give_up(bot, &item).await?;
                     }
                 }
             }
@@ -428,7 +446,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
             Err(e) => {
                 warn!(kind = %item.kind, error = %e, "Slack post will be retried");
                 if e.is_permanent() || item.attempts + 1 >= MAX_ATTEMPTS {
-                    delivered(bot, item.id).await?;
+                    give_up(bot, &item).await?;
                 }
             }
         }

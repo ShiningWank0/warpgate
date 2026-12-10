@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Warpgate Web Admin",
-    "version": "v0.31.1-fork.3-8-gffa8593b-modified"
+    "version": "v0.31.1-fork.4-20-g6aa96424-modified"
   },
   "servers": [
     {
@@ -9055,7 +9055,8 @@
         "required": [
           "settings",
           "tokens",
-          "state"
+          "state",
+          "given_up_recently"
         ],
         "properties": {
           "settings": {
@@ -9076,6 +9077,11 @@
           "reason": {
             "type": "string",
             "description": "Why it is off or not working, if known"
+          },
+          "given_up_recently": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "Posts given up (not tried again after a permanent error or too many\nattempts) in the last 7 days, on any node"
           }
         }
       },

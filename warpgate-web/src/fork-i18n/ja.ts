@@ -451,6 +451,8 @@ const ja: Record<string, string> = {
     Running: '動作中',
     'Running: {0}': '動作中：{0}',
     'Not running: {0}': '停止中：{0}',
+    'Posts given up (last 7 days): {0}':
+        '送信を打ち切った投稿（直近 7 日間）：{0} 件',
     'Saved here': '保存済み',
     'Use file': '設定ファイルに戻す',
     'From file': '設定ファイル',

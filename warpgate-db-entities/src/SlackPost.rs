@@ -23,6 +23,9 @@ pub struct Model {
     /// When the message was updated to show the decision (or the request
     /// was found decided or gone): nothing more is done with it.
     pub finished_at: Option<OffsetDateTime>,
+    /// When posting or updating the message was given up (a permanent
+    /// error, or too many attempts); `finished_at` is set then too.
+    pub gave_up_at: Option<OffsetDateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter)]
