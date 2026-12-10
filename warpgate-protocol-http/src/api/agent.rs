@@ -430,7 +430,12 @@ impl Api {
                 "Ticket requests are not enabled on this gateway".into(),
             )));
         }
-        let roles = requestable_roles(&agent.ctx.services().db, agent.user_id).await?;
+        let roles = requestable_roles(
+            &agent.ctx.services().db,
+            &agent.ctx.services().config,
+            agent.user_id,
+        )
+        .await?;
         Ok(RequestableRolesResponse::Ok(Json(
             roles
                 .into_iter()
@@ -509,6 +514,7 @@ impl Api {
         let services = agent.ctx.services();
         match create_ticket_request(
             &services.db,
+            &services.config,
             CreateTicketRequestParams {
                 user_id: agent.user_id,
                 username: agent.username.clone(),

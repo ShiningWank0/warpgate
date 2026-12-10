@@ -52,7 +52,7 @@ async fn ssh_from(
     Ok(ssh)
 }
 
-async fn log_from(
+pub(crate) async fn log_from(
     config: &Mutex<WarpgateConfig>,
     db: &DatabaseConnection,
 ) -> Result<LogConfig, WarpgateError> {

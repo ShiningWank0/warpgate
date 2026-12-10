@@ -1014,6 +1014,7 @@ async fn requests_and_buttons_through_the_proxy() {
     // A request decided in the admin interface is shown the same way.
     warpgate_core::ticket_requests::approve_ticket_request(
         &db,
+        &file_config(),
         own,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
@@ -3292,6 +3293,7 @@ async fn an_approved_request_can_be_cancelled_from_its_thread() {
         .unwrap();
     warpgate_core::ticket_requests::approve_ticket_request(
         &db,
+        &file_config(),
         unposted,
         Some(approver),
         warpgate_common::request_weight::RequestWeight::ALL,
@@ -4362,4 +4364,12 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
     let text = body.to_string();
     assert!(hidden(&text), "{text}");
     assert!(text.contains("found [REPLY-TEST] in a file"), "{text}");
+}
+
+/// A configuration file with every default, for approvals made directly
+/// through `warpgate_core`
+fn file_config() -> tokio::sync::Mutex<warpgate_common::WarpgateConfig> {
+    tokio::sync::Mutex::new(warpgate_common::WarpgateConfig {
+        store: warpgate_common::WarpgateConfigStore::default(),
+    })
 }

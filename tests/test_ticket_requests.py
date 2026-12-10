@@ -23,6 +23,19 @@ def _default_params(**overrides):
     return sdk.ParameterUpdate(**defaults)
 
 
+def _put_parameters(url, **fields):
+    """Updates the parameters with raw JSON: unlike the generated client,
+    which leaves out a field set to None, a None here is sent as null and
+    clears the value."""
+    resp = requests.put(
+        f"{url}/@warpgate/admin/api/parameters",
+        headers={"X-Warpgate-Token": "token-value"},
+        json=fields,
+        verify=False,
+    )
+    assert resp.status_code == 201, resp.text
+
+
 def _disable_self_service(url):
     """Reset self-service to disabled state."""
     with admin_client(url) as api:
@@ -583,13 +596,83 @@ class TestTicketRequests:
             )
             assert resp.status_code == 201
         finally:
-            with admin_client(url) as api:
-                api.update_parameters(
-                    _default_params(
-                        ticket_self_service_enabled=False,
-                        ticket_max_duration_seconds=None,
-                    )
-                )
+            _put_parameters(
+                url,
+                ticket_self_service_enabled=False,
+                ticket_max_duration_seconds=None,
+            )
+
+    def test_no_request_asks_for_longer_than_the_audit_retention(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """The audit log retention in force caps every request: the list shows
+        it as the maximum when nothing smaller is configured, and a longer
+        request is refused like one above the maximum."""
+        url = f"https://localhost:{shared_wg.http_port}"
+
+        def settings(body):
+            resp = requests.put(
+                f"{url}/@warpgate/admin/api/operational-settings",
+                headers={"X-Warpgate-Token": "token-value"},
+                json=body,
+                verify=False,
+            )
+            assert resp.status_code == 200, resp.text
+
+        with admin_client(url) as api:
+            # No maximum of its own
+            user, role = self._setup_user_and_role(api)
+        _put_parameters(
+            url,
+            ticket_self_service_enabled=True,
+            ticket_default_duration_seconds=None,
+            ticket_max_duration_seconds=None,
+        )
+        settings({"values": {"log.audit_retention": "2d"}})
+
+        try:
+            session = self._login(url, user.username)
+
+            def listed_maximum():
+                resp = session.get(f"{url}/@warpgate/api/ticket-request-roles")
+                assert resp.status_code == 200
+                listed = {item["id"]: item for item in resp.json()}
+                return listed[str(role.id)]["max_duration_seconds"]
+
+            assert listed_maximum() == 2 * 86400
+            # A global maximum below the retention is the one shown
+            _put_parameters(url, ticket_max_duration_seconds=7200)
+            assert listed_maximum() == 7200
+            _put_parameters(url, ticket_max_duration_seconds=None)
+
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "description": "test",
+                    "duration_seconds": 2 * 86400 + 1,
+                },
+            )
+            assert resp.status_code == 400, resp.text
+            assert "exceeds maximum of 172800 seconds" in resp.text
+
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "description": "test",
+                    "duration_seconds": 2 * 86400,
+                },
+            )
+            assert resp.status_code == 201, resp.text
+        finally:
+            settings({"reset": ["log.audit_retention"]})
+            _put_parameters(
+                url,
+                ticket_self_service_enabled=False,
+                ticket_max_duration_seconds=None,
+            )
 
     def test_default_duration_fills_an_omitted_one(
         self,

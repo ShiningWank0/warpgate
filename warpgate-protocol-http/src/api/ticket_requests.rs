@@ -221,6 +221,7 @@ impl Api {
 
         let result = create_ticket_request(
             &ctx.services().db,
+            &ctx.services().config,
             CreateTicketRequestParams {
                 user_id: user_model.id,
                 username: user_model.username.clone(),

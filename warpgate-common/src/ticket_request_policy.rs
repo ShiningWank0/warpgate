@@ -75,6 +75,16 @@ pub const fn max_duration(role_max: Option<i64>, global_max: Option<i64>) -> Opt
     }
 }
 
+/// The longest duration a requester may ask for: the configured maximum,
+/// never longer than the audit log retention (seconds), after which the
+/// request itself is deleted
+pub const fn shown_maximum(max: Option<i64>, retention: i64) -> i64 {
+    match max {
+        Some(max) if max < retention => max,
+        _ => retention,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurationError {
     NotPositive,
@@ -107,12 +117,17 @@ pub const fn default_duration(default: Option<i64>, max: Option<i64>) -> Option<
 
 /// The duration stored with a new request. A request that names none gets
 /// [`default_duration`], or the maximum when no default is set; with neither
-/// it is refused, since a grant from a request always ends
+/// it is refused, since a grant from a request always ends. The audit log
+/// retention (seconds) caps it like a maximum ([`shown_maximum`]) but never
+/// fills in a duration
 pub const fn requested_duration(
     requested: Option<i64>,
     default: Option<i64>,
     max: Option<i64>,
+    retention: i64,
 ) -> Result<i64, DurationError> {
+    let configured = max.is_some();
+    let max = Some(shown_maximum(max, retention));
     let duration = match requested {
         Some(duration) => {
             if duration <= 0 {
@@ -130,8 +145,8 @@ pub const fn requested_duration(
         None => match default_duration(default, max) {
             Some(duration) => duration,
             None => match max {
-                Some(max) => max,
-                None => return Err(DurationError::Missing),
+                Some(max) if configured => max,
+                _ => return Err(DurationError::Missing),
             },
         },
     };
@@ -142,10 +157,27 @@ pub const fn requested_duration(
     Ok(duration)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantRefusal {
+    /// Nothing positive is left under the maximum in force
+    NoTimeUnderMaximum,
+    /// Less than [`MIN_REQUESTED_SECONDS`] is left before the audit log
+    /// retention deletes the request
+    RetentionTooClose,
+}
+
 /// How long the grant lasts when the request is approved: the stored
-/// duration, capped again by the maximum in force at approval. `None` when
-/// nothing positive is left, which refuses the approval
-pub const fn grant_duration(stored: Option<i64>, max: Option<i64>) -> Option<i64> {
+/// duration, capped again by the maximum in force at approval and by
+/// `left`, the seconds until the audit log retention deletes the request,
+/// so that the grant ends no later than that
+pub const fn grant_duration(
+    stored: Option<i64>,
+    max: Option<i64>,
+    left: i64,
+) -> Result<i64, GrantRefusal> {
+    if left < MIN_REQUESTED_SECONDS {
+        return Err(GrantRefusal::RetentionTooClose);
+    }
     let duration = match (stored, max) {
         (Some(duration), Some(max)) => {
             if duration < max {
@@ -155,9 +187,14 @@ pub const fn grant_duration(stored: Option<i64>, max: Option<i64>) -> Option<i64
             }
         }
         (Some(duration), None) => duration,
-        (None, _) => return None,
+        (None, _) => return Err(GrantRefusal::NoTimeUnderMaximum),
     };
-    if duration > 0 { Some(duration) } else { None }
+    let duration = if duration < left { duration } else { left };
+    if duration > 0 {
+        Ok(duration)
+    } else {
+        Err(GrantRefusal::NoTimeUnderMaximum)
+    }
 }
 
 /// The requester's assignment of the role when a request is approved
@@ -193,6 +230,9 @@ pub const fn granted_expiry(existing: Assignment, grant_ends: i64) -> Option<i64
 mod tests {
     use super::*;
 
+    /// A retention longer than any duration these tests ask for
+    const YEAR: i64 = 365 * 86400;
+
     #[test]
     fn filing_a_request() {
         assert_eq!(may_request_role(true, true, true, false), Ok(()));
@@ -227,30 +267,65 @@ mod tests {
 
     #[test]
     fn requested_durations() {
-        assert_eq!(requested_duration(Some(600), None, None), Ok(600));
-        assert_eq!(requested_duration(Some(600), None, Some(600)), Ok(600));
+        assert_eq!(requested_duration(Some(600), None, None, YEAR), Ok(600));
         assert_eq!(
-            requested_duration(Some(601), None, Some(600)),
+            requested_duration(Some(600), None, Some(600), YEAR),
+            Ok(600)
+        );
+        assert_eq!(
+            requested_duration(Some(601), None, Some(600), YEAR),
             Err(DurationError::AboveMaximum { max: 600 })
         );
         assert_eq!(
-            requested_duration(Some(59), None, None),
+            requested_duration(Some(59), None, None, YEAR),
             Err(DurationError::BelowMinimum)
         );
         assert_eq!(
-            requested_duration(Some(0), None, None),
+            requested_duration(Some(0), None, None, YEAR),
             Err(DurationError::NotPositive)
         );
-        assert_eq!(requested_duration(None, Some(900), Some(600)), Ok(600));
-        assert_eq!(requested_duration(None, Some(10), None), Ok(60));
-        assert_eq!(requested_duration(None, None, Some(3600)), Ok(3600));
         assert_eq!(
-            requested_duration(None, None, None),
+            requested_duration(None, Some(900), Some(600), YEAR),
+            Ok(600)
+        );
+        assert_eq!(requested_duration(None, Some(10), None, YEAR), Ok(60));
+        assert_eq!(requested_duration(None, None, Some(3600), YEAR), Ok(3600));
+        assert_eq!(
+            requested_duration(None, None, None, YEAR),
             Err(DurationError::Missing)
         );
         assert_eq!(
-            requested_duration(None, None, Some(0)),
+            requested_duration(None, None, Some(0), YEAR),
             Err(DurationError::NotPositive)
+        );
+    }
+
+    #[test]
+    fn the_retention_caps_but_never_fills() {
+        assert_eq!(shown_maximum(None, 3600), 3600);
+        assert_eq!(shown_maximum(Some(600), 3600), 600);
+        assert_eq!(shown_maximum(Some(3600), 3600), 3600);
+        assert_eq!(shown_maximum(Some(7200), 3600), 3600);
+
+        assert_eq!(requested_duration(Some(3600), None, None, 3600), Ok(3600));
+        assert_eq!(
+            requested_duration(Some(3601), None, None, 3600),
+            Err(DurationError::AboveMaximum { max: 3600 })
+        );
+        assert_eq!(
+            requested_duration(Some(3601), None, Some(7200), 3600),
+            Err(DurationError::AboveMaximum { max: 3600 })
+        );
+        assert_eq!(
+            requested_duration(Some(601), None, Some(600), 3600),
+            Err(DurationError::AboveMaximum { max: 600 })
+        );
+        assert_eq!(requested_duration(None, Some(7200), None, 3600), Ok(3600));
+        assert_eq!(requested_duration(None, None, Some(7200), 3600), Ok(3600));
+        // With no default and no configured maximum, nothing is filled in
+        assert_eq!(
+            requested_duration(None, None, None, 3600),
+            Err(DurationError::Missing)
         );
     }
 
@@ -263,11 +338,34 @@ mod tests {
 
     #[test]
     fn grant_durations() {
-        assert_eq!(grant_duration(Some(600), None), Some(600));
-        assert_eq!(grant_duration(Some(600), Some(300)), Some(300));
-        assert_eq!(grant_duration(Some(300), Some(600)), Some(300));
-        assert_eq!(grant_duration(None, Some(600)), None);
-        assert_eq!(grant_duration(Some(600), Some(0)), None);
+        assert_eq!(grant_duration(Some(600), None, YEAR), Ok(600));
+        assert_eq!(grant_duration(Some(600), Some(300), YEAR), Ok(300));
+        assert_eq!(grant_duration(Some(300), Some(600), YEAR), Ok(300));
+        assert_eq!(
+            grant_duration(None, Some(600), YEAR),
+            Err(GrantRefusal::NoTimeUnderMaximum)
+        );
+        assert_eq!(
+            grant_duration(Some(600), Some(0), YEAR),
+            Err(GrantRefusal::NoTimeUnderMaximum)
+        );
+    }
+
+    #[test]
+    fn a_grant_ends_before_the_retention_deletes_its_request() {
+        assert_eq!(grant_duration(Some(600), None, 900), Ok(600));
+        assert_eq!(grant_duration(Some(600), None, 600), Ok(600));
+        assert_eq!(grant_duration(Some(600), None, 300), Ok(300));
+        assert_eq!(grant_duration(Some(600), Some(200), 300), Ok(200));
+        assert_eq!(grant_duration(Some(600), None, 60), Ok(60));
+        assert_eq!(
+            grant_duration(Some(600), None, 59),
+            Err(GrantRefusal::RetentionTooClose)
+        );
+        assert_eq!(
+            grant_duration(Some(600), None, -5),
+            Err(GrantRefusal::RetentionTooClose)
+        );
     }
 
     #[test]

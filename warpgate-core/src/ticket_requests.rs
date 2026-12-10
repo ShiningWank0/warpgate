@@ -14,14 +14,15 @@ use sea_orm::{
     QueryOrder, QuerySelect,
 };
 use time::{Duration, OffsetDateTime};
+use tokio::sync::Mutex;
 use tracing::*;
 use uuid::Uuid;
 use warpgate_common::request_weight::RequestWeight;
 use warpgate_common::ticket_request_policy::{
-    Assignment, DurationError, RoleRequestRefusal, grant_duration, granted_expiry, max_duration,
-    may_approve_role, may_request_role, requested_duration,
+    Assignment, DurationError, GrantRefusal, RoleRequestRefusal, grant_duration, granted_expiry,
+    max_duration, may_approve_role, may_request_role, requested_duration, shown_maximum,
 };
-use warpgate_common::{RoleId, UserId, WarpgateError};
+use warpgate_common::{RoleId, UserId, WarpgateConfig, WarpgateError};
 use warpgate_db_entities::TicketRequest::{TicketRequestDeniedVia, TicketRequestStatus};
 use warpgate_db_entities::{
     Parameters, RequestableRole, Role, TicketRequest, User, UserRoleAssignment, begin_write,
@@ -90,12 +91,25 @@ fn eligible(row: &RequestableRole::Model, held: &HashSet<RoleId>) -> bool {
         .is_none_or(|required| held.contains(&required))
 }
 
+/// `log.audit_retention` in force, in seconds: after it, the cleanup
+/// deletes a request (unless its approval is still in force), so no request
+/// asks for longer and no grant ends later
+async fn audit_retention_seconds(
+    config: &Mutex<WarpgateConfig>,
+    db: &sea_orm::DatabaseConnection,
+) -> Result<i64, WarpgateError> {
+    let log = crate::setting_overrides::log_from(config, db).await?;
+    Ok(i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// The roles this user could request now, by name. Empty when ticket
 /// requests are switched off.
 pub async fn requestable_roles(
     db: &sea_orm::DatabaseConnection,
+    config: &Mutex<WarpgateConfig>,
     user_id: UserId,
 ) -> Result<Vec<RequestableRoleInfo>, WarpgateError> {
+    let retention = audit_retention_seconds(config, db).await?;
     let policy = Parameters::Entity::get(db).await?;
     let held = held_roles(db, user_id).await?;
     let mut out = vec![];
@@ -114,10 +128,10 @@ pub async fn requestable_roles(
         .is_ok()
         {
             out.push(RequestableRoleInfo {
-                max_duration_seconds: max_duration(
-                    row.max_duration_seconds,
-                    policy.ticket_max_duration_seconds,
-                ),
+                max_duration_seconds: Some(shown_maximum(
+                    max_duration(row.max_duration_seconds, policy.ticket_max_duration_seconds),
+                    retention,
+                )),
                 role,
             });
         }
@@ -198,6 +212,7 @@ pub fn audit_filing_refused(
 
 pub async fn create_ticket_request(
     db: &sea_orm::DatabaseConnection,
+    config: &Mutex<WarpgateConfig>,
     params: CreateTicketRequestParams,
 ) -> Result<TicketRequestResult, CreateTicketRequestError> {
     let requester = User::Entity::find_by_id(params.user_id).one(db).await?;
@@ -211,7 +226,7 @@ pub async fn create_ticket_request(
         params.duration_seconds,
         params.description.clone(),
     );
-    match file_request(db, params, &requester).await {
+    match file_request(db, config, params, &requester).await {
         Ok(result) => Ok(result),
         Err(FilingError::Internal(error)) => Err(error),
         Err(FilingError::Refused(Refused { reason, error })) => {
@@ -231,9 +246,13 @@ pub async fn create_ticket_request(
 
 async fn file_request(
     db: &sea_orm::DatabaseConnection,
+    config: &Mutex<WarpgateConfig>,
     params: CreateTicketRequestParams,
     requester: &Requester,
 ) -> Result<TicketRequestResult, FilingError> {
+    let retention = audit_retention_seconds(config, db)
+        .await
+        .map_err(|e| FilingError::Internal(e.into()))?;
     let policy = Parameters::Entity::get(db).await?;
 
     let role = Role::Entity::find()
@@ -306,6 +325,7 @@ async fn file_request(
         params.duration_seconds,
         policy.ticket_default_duration_seconds,
         max_duration(row.max_duration_seconds, policy.ticket_max_duration_seconds),
+        retention,
     )
     .map_err(|error| match error {
         DurationError::NotPositive => {
@@ -475,12 +495,17 @@ pub const fn request_weight(subject: &RequestSubject) -> RequestWeight {
 /// not give one. `via` says where the human approved it, for the audit log
 pub async fn approve_ticket_request(
     db: &sea_orm::DatabaseConnection,
+    config: &Mutex<WarpgateConfig>,
     request_id: Uuid,
     admin_user_id: Option<UserId>,
     shown: RequestWeight,
     shown_digest: Option<&str>,
     via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
+    // Read before the write transaction: a retention changed while this
+    // runs is harmless, since the cleanup keeps a request whose approval is
+    // in force
+    let retention = audit_retention_seconds(config, db).await?;
     let txn = begin_write(db).await?;
 
     let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
@@ -565,19 +590,34 @@ pub async fn approve_ticket_request(
             .into(),
         ));
     }
-    let Some(duration) = grant_duration(
+    let now = OffsetDateTime::now_utc();
+    // The grant ends no later than the moment the cleanup may delete the
+    // request
+    let left = request
+        .created
+        .checked_add(Duration::seconds(retention))
+        .map_or(i64::MAX, |deleted| (deleted - now).whole_seconds());
+    let duration = match grant_duration(
         request.requested_duration_seconds,
         max_duration(
             row.and_then(|row| row.max_duration_seconds),
             policy.ticket_max_duration_seconds,
         ),
-    ) else {
-        return Err(WarpgateError::InvalidRequest(
-            "The configured maximum leaves no time to grant".into(),
-        ));
+        left,
+    ) {
+        Ok(duration) => duration,
+        Err(GrantRefusal::NoTimeUnderMaximum) => {
+            return Err(WarpgateError::InvalidRequest(
+                "The configured maximum leaves no time to grant".into(),
+            ));
+        }
+        Err(GrantRefusal::RetentionTooClose) => {
+            return Err(WarpgateError::InvalidRequest(
+                "The audit log retention leaves no time to grant".into(),
+            ));
+        }
     };
 
-    let now = OffsetDateTime::now_utc();
     let ends = grant_end(now, duration)
         .map_err(|_| WarpgateError::InconsistentState("The grant is out of range".into()))?;
 

@@ -218,6 +218,18 @@ pub(crate) mod tests {
         db
     }
 
+    /// A configuration file with every default (`log.audit_retention`
+    /// 365 days): what readers of the settings in force fall back to
+    pub(crate) fn file_config() -> &'static tokio::sync::Mutex<warpgate_common::WarpgateConfig> {
+        static CONFIG: std::sync::LazyLock<tokio::sync::Mutex<warpgate_common::WarpgateConfig>> =
+            std::sync::LazyLock::new(|| {
+                tokio::sync::Mutex::new(warpgate_common::WarpgateConfig {
+                    store: warpgate_common::WarpgateConfigStore::default(),
+                })
+            });
+        &CONFIG
+    }
+
     pub(crate) fn target(name: &str, options: serde_json::Value) -> TargetDataRequest {
         TargetDataRequest {
             name: name.into(),

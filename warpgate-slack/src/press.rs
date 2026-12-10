@@ -602,6 +602,7 @@ async fn decide(
             };
             match approve_ticket_request(
                 &bot.db,
+                &bot.config,
                 request_id,
                 Some(user_id),
                 press.shown,

@@ -2,12 +2,13 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel
 use serde_json::json;
 use warpgate_common::TargetId;
 use warpgate_db_entities::{
-    RegisteredCommand, RoleCommand, Target, TargetRoleAssignment, Ticket, UserRoleAssignment,
+    RegisteredCommand, RoleCommand, RoleRequestGrant, Target, TargetRoleAssignment, Ticket,
+    UserRoleAssignment,
 };
 
 use super::*;
 use crate::resources::roles::{self, RoleDataRequest};
-use crate::resources::tests::{db, target};
+use crate::resources::tests::{db, file_config, target};
 use crate::resources::{Actor, targets};
 use crate::{ConfigProvider, DatabaseConfigProvider};
 
@@ -129,7 +130,7 @@ async fn filing_follows_the_settings() {
     // Switched off
     requestable(&db, ops.id, None, None).await;
     assert!(matches!(
-        create_ticket_request(&db, params(alice, "ops", Some(600))).await,
+        create_ticket_request(&db, file_config(), params(alice, "ops", Some(600))).await,
         Err(CreateTicketRequestError::InvalidInput(_))
     ));
     enable(&db, None).await;
@@ -137,18 +138,18 @@ async fn filing_follows_the_settings() {
     // Not requestable, unknown, or limited to holders of another role: one answer
     for name in ["gate", "no-such-role"] {
         assert!(matches!(
-            create_ticket_request(&db, params(alice, name, Some(600))).await,
+            create_ticket_request(&db, file_config(), params(alice, name, Some(600))).await,
             Err(CreateTicketRequestError::RoleNotFound)
         ));
     }
     let (limited, _) = role_with_target(&db, "limited").await;
     requestable(&db, limited.id, None, Some(gate.id)).await;
     assert!(matches!(
-        create_ticket_request(&db, params(alice, "limited", Some(600))).await,
+        create_ticket_request(&db, file_config(), params(alice, "limited", Some(600))).await,
         Err(CreateTicketRequestError::RoleNotFound)
     ));
     assign(&db, alice, gate.id, None).await;
-    create_ticket_request(&db, params(alice, "limited", Some(600)))
+    create_ticket_request(&db, file_config(), params(alice, "limited", Some(600)))
         .await
         .unwrap();
 
@@ -156,12 +157,12 @@ async fn filing_follows_the_settings() {
     let bob = requester(&db, "bob").await;
     assign(&db, bob, ops.id, None).await;
     assert!(matches!(
-        create_ticket_request(&db, params(bob, "ops", Some(600))).await,
+        create_ticket_request(&db, file_config(), params(bob, "ops", Some(600))).await,
         Err(CreateTicketRequestError::AlreadyHeld)
     ));
 
     // Filed: pending, for the role; once at a time
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     assert_eq!(filed.request.status, TicketRequestStatus::Pending);
@@ -169,18 +170,23 @@ async fn filing_follows_the_settings() {
     assert_eq!(filed.request.target_id, None);
     assert_eq!(filed.request.requested_duration_seconds, Some(600));
     assert!(matches!(
-        create_ticket_request(&db, params(alice, "ops", Some(600))).await,
+        create_ticket_request(&db, file_config(), params(alice, "ops", Some(600))).await,
         Err(CreateTicketRequestError::InvalidInput(_))
     ));
 
-    let listed: Vec<String> = requestable_roles(&db, alice)
+    let listed: Vec<String> = requestable_roles(&db, file_config(), alice)
         .await
         .unwrap()
         .into_iter()
         .map(|r| r.role.name)
         .collect();
     assert_eq!(listed, vec!["limited".to_string(), "ops".to_string()]);
-    assert!(requestable_roles(&db, bob).await.unwrap().is_empty());
+    assert!(
+        requestable_roles(&db, file_config(), bob)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -191,20 +197,20 @@ async fn durations_are_capped_and_always_set() {
     let (ops, _) = role_with_target(&db, "ops").await;
     requestable(&db, ops.id, Some(1800), None).await;
     assert!(matches!(
-        create_ticket_request(&db, params(alice, "ops", Some(1801))).await,
+        create_ticket_request(&db, file_config(), params(alice, "ops", Some(1801))).await,
         Err(CreateTicketRequestError::InvalidInput(message)) if message.contains("1800")
     ));
     assert!(matches!(
-        create_ticket_request(&db, params(alice, "ops", Some(59))).await,
+        create_ticket_request(&db, file_config(), params(alice, "ops", Some(59))).await,
         Err(CreateTicketRequestError::InvalidInput(_))
     ));
     // No duration and no default: the maximum
-    let filed = create_ticket_request(&db, params(alice, "ops", None))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", None))
         .await
         .unwrap();
     assert_eq!(filed.request.requested_duration_seconds, Some(1800));
     assert_eq!(
-        requestable_roles(&db, requester(&db, "bob").await)
+        requestable_roles(&db, file_config(), requester(&db, "bob").await)
             .await
             .unwrap()[0]
             .max_duration_seconds,
@@ -228,7 +234,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
             .contains(&warpgate_common::TargetId(target_id))
     );
 
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     // The maximum was lowered after the request was filed
@@ -244,6 +250,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
     let approver = requester(&db, "approver").await;
     let approved = approve_ticket_request(
         &db,
+        file_config(),
         filed.request.id,
         Some(approver),
         RequestWeight::ALL,
@@ -278,6 +285,7 @@ async fn security_invariant_approval_grants_the_role_until_the_time_is_up() {
     assert!(
         approve_ticket_request(
             &db,
+            file_config(),
             filed.request.id,
             Some(approver),
             RequestWeight::ALL,
@@ -309,13 +317,14 @@ async fn security_invariant_approval_never_shortens_a_standing_role() {
     let alice = requester(&db, "alice").await;
     let (ops, _) = role_with_target(&db, "ops").await;
     requestable(&db, ops.id, None, None).await;
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     // Granted by settings while the request was pending
     assign(&db, alice, ops.id, None).await;
     approve_ticket_request(
         &db,
+        file_config(),
         filed.request.id,
         None,
         RequestWeight::ALL,
@@ -349,11 +358,12 @@ async fn an_expired_grant_is_renewed_by_a_new_approval() {
         Some(OffsetDateTime::now_utc() - Duration::seconds(10)),
     )
     .await;
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     approve_ticket_request(
         &db,
+        file_config(),
         filed.request.id,
         None,
         RequestWeight::ALL,
@@ -381,7 +391,7 @@ async fn security_invariant_approval_reads_the_settings_again() {
     let alice = requester(&db, "alice").await;
     let (ops, _) = role_with_target(&db, "ops").await;
     requestable(&db, ops.id, None, None).await;
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     RequestableRole::Entity::delete_by_id(ops.id)
@@ -391,6 +401,7 @@ async fn security_invariant_approval_reads_the_settings_again() {
     assert!(matches!(
         approve_ticket_request(
             &db,
+            file_config(),
             filed.request.id,
             None,
             RequestWeight::ALL,
@@ -426,7 +437,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
     let alice = requester(&db, "alice").await;
     let (ops, _) = role_with_target(&db, "ops").await;
     requestable(&db, ops.id, None, None).await;
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     let shown = request_weight(&RequestSubject::Role(ops.clone()));
@@ -441,6 +452,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
         assert!(matches!(
             approve_ticket_request(
                 &db,
+                file_config(),
                 filed.request.id,
                 None,
                 shown,
@@ -460,6 +472,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
             assert!(matches!(
                 approve_ticket_request(
                     &db,
+                    file_config(),
                     filed.request.id,
                     None,
                     partly,
@@ -496,6 +509,7 @@ async fn security_invariant_approval_refuses_a_role_heavier_than_shown() {
     model.update(&db).await.unwrap();
     let approved = approve_ticket_request(
         &db,
+        file_config(),
         filed.request.id,
         None,
         RequestWeight::ALL,
@@ -576,7 +590,7 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
     let (ops, first_target) = role_with_target(&db, "ops").await;
     requestable(&db, ops.id, None, None).await;
     let restart = add_command(&db, ops.id, "restart", "restart {unit}").await;
-    let filed = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap();
     let approve = |digest: String| {
@@ -584,6 +598,7 @@ async fn security_invariant_approval_refuses_a_role_changed_since_shown() {
         async move {
             approve_ticket_request(
                 &db,
+                file_config(),
                 filed.request.id,
                 None,
                 // The weight never refuses here: only what the digest covers
@@ -823,6 +838,7 @@ async fn security_invariant_a_request_for_a_target_never_becomes_a_ticket() {
     assert!(matches!(
         approve_ticket_request(
             &db,
+            file_config(),
             id,
             None,
             RequestWeight::ALL,
@@ -854,7 +870,7 @@ async fn a_denial_records_where_it_was_made() {
         TicketRequestDeniedVia::Slack,
         TicketRequestDeniedVia::Discord,
     ] {
-        let id = create_ticket_request(&db, params(owner, "ops", Some(600)))
+        let id = create_ticket_request(&db, file_config(), params(owner, "ops", Some(600)))
             .await
             .unwrap()
             .request
@@ -880,13 +896,14 @@ async fn a_denial_records_where_it_was_made() {
         );
     }
 
-    let id = create_ticket_request(&db, params(owner, "ops", Some(600)))
+    let id = create_ticket_request(&db, file_config(), params(owner, "ops", Some(600)))
         .await
         .unwrap()
         .request
         .id;
     let approved = approve_ticket_request(
         &db,
+        file_config(),
         id,
         None,
         RequestWeight::ALL,
@@ -995,7 +1012,9 @@ async fn filing_and_deciding_are_audited_in_full() {
 
     let mut asked = params(alice, "ops", Some(600));
     asked.description = "deploy\nTarget: prod\u{202E}".into();
-    let filed = create_ticket_request(&db, asked).await.unwrap();
+    let filed = create_ticket_request(&db, file_config(), asked)
+        .await
+        .unwrap();
     let id = filed.request.id.to_string();
 
     let requested = audited("TicketApprovalRequested1", "request_id", &id);
@@ -1012,6 +1031,7 @@ async fn filing_and_deciding_are_audited_in_full() {
 
     approve_ticket_request(
         &db,
+        file_config(),
         filed.request.id,
         Some(approver),
         // The heavy mark is recorded as shown; it is not compared
@@ -1046,7 +1066,7 @@ async fn filing_and_deciding_are_audited_in_full() {
     // A denial: where, by whom, the reason on one line, no weight
     let (db_role, _) = role_with_target(&db, "db").await;
     requestable(&db, db_role.id, None, None).await;
-    let filed = create_ticket_request(&db, params(alice, "db", Some(600)))
+    let filed = create_ticket_request(&db, file_config(), params(alice, "db", Some(600)))
         .await
         .unwrap();
     deny_ticket_request(
@@ -1098,22 +1118,22 @@ async fn refusals_at_filing_are_audited_with_their_reason() {
             .collect()
     };
 
-    let _ = create_ticket_request(&db, params(bob, "ops", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "ops", Some(600))).await;
     enable(&db, Some(3600)).await;
-    let _ = create_ticket_request(&db, params(bob, "nope", Some(600))).await;
-    let _ = create_ticket_request(&db, params(bob, "hidden", Some(600))).await;
-    let _ = create_ticket_request(&db, params(bob, "gate", Some(600))).await;
-    let _ = create_ticket_request(&db, params(bob, "ops", Some(59))).await;
-    let _ = create_ticket_request(&db, params(bob, "ops", Some(7200))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "nope", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "hidden", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "gate", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "ops", Some(59))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "ops", Some(7200))).await;
     let mut long = params(bob, "ops", Some(600));
     long.description = "x".repeat(2001);
-    let _ = create_ticket_request(&db, long).await;
-    create_ticket_request(&db, params(bob, "ops", Some(600)))
+    let _ = create_ticket_request(&db, file_config(), long).await;
+    create_ticket_request(&db, file_config(), params(bob, "ops", Some(600)))
         .await
         .unwrap();
-    let _ = create_ticket_request(&db, params(bob, "ops", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "ops", Some(600))).await;
     assign(&db, bob, held.id, None).await;
-    let _ = create_ticket_request(&db, params(bob, "held", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(bob, "held", Some(600))).await;
 
     assert_eq!(
         reasons(bob),
@@ -1151,7 +1171,7 @@ async fn refusals_at_filing_are_audited_with_their_reason() {
         .into_active_model();
     model.is_agent = Set(true);
     model.update(&db).await.unwrap();
-    let _ = create_ticket_request(&db, params(agent, "nope", Some(600))).await;
+    let _ = create_ticket_request(&db, file_config(), params(agent, "nope", Some(600))).await;
     let events = audited("TicketRequestRefused1", "user_id", &agent.to_string());
     assert_eq!(events.len(), 1);
     assert_eq!(field(&events[0], "is_agent"), Some("true"));
@@ -1183,11 +1203,11 @@ async fn security_invariant_a_disabled_accounts_request_is_not_approved() {
     let (dbs, _) = role_with_target(&db, "dbs").await;
     requestable(&db, ops.id, None, None).await;
     requestable(&db, dbs.id, None, None).await;
-    let first = create_ticket_request(&db, params(alice, "ops", Some(600)))
+    let first = create_ticket_request(&db, file_config(), params(alice, "ops", Some(600)))
         .await
         .unwrap()
         .request;
-    let second = create_ticket_request(&db, params(alice, "dbs", Some(600)))
+    let second = create_ticket_request(&db, file_config(), params(alice, "dbs", Some(600)))
         .await
         .unwrap()
         .request;
@@ -1199,8 +1219,16 @@ async fn security_invariant_a_disabled_accounts_request_is_not_approved() {
         TicketRequestDeniedVia::Discord,
     ] {
         assert!(matches!(
-            approve_ticket_request(&db, first.id, Some(approver), RequestWeight::ALL, None, via)
-                .await,
+            approve_ticket_request(
+                &db,
+                file_config(),
+                first.id,
+                Some(approver),
+                RequestWeight::ALL,
+                None,
+                via
+            )
+            .await,
             Err(WarpgateError::InvalidRequest(_))
         ));
     }
@@ -1233,6 +1261,7 @@ async fn security_invariant_a_disabled_accounts_request_is_not_approved() {
     set_account_disabled(&db, alice, false).await;
     let approved = approve_ticket_request(
         &db,
+        file_config(),
         first.id,
         Some(approver),
         RequestWeight::ALL,
@@ -1265,7 +1294,7 @@ async fn aged_request(
     let name = format!("role-{}", Uuid::new_v4());
     let (role, _) = role_with_target(db, &name).await;
     requestable(db, role.id, None, None).await;
-    let id = create_ticket_request(db, params(user_id, &name, Some(600)))
+    let id = create_ticket_request(db, file_config(), params(user_id, &name, Some(600)))
         .await
         .unwrap()
         .request
@@ -1319,11 +1348,14 @@ async fn without_an_expiry_old_requests_stay_pending() {
         None
     );
 
-    let id = aged_request(&db, alice, 400 * 86_400, TicketRequestStatus::Pending).await;
+    // Old, but inside the audit log retention (365 days by default), past
+    // which nothing is approved
+    let id = aged_request(&db, alice, 300 * 86_400, TicketRequestStatus::Pending).await;
     assert_eq!(deny_expired_ticket_requests(&db).await.unwrap(), 0);
     assert_eq!(stored(&db, id).await.status, TicketRequestStatus::Pending);
     let approved = approve_ticket_request(
         &db,
+        file_config(),
         id,
         None,
         RequestWeight::ALL,
@@ -1402,6 +1434,7 @@ async fn security_invariant_an_expired_request_cannot_be_approved() {
     assert!(matches!(
         approve_ticket_request(
             &db,
+            file_config(),
             id,
             None,
             RequestWeight::ALL,
@@ -1427,6 +1460,7 @@ async fn security_invariant_an_expired_request_cannot_be_approved() {
     assert_eq!(
         approve_ticket_request(
             &db,
+            file_config(),
             young,
             None,
             RequestWeight::ALL,
@@ -1439,4 +1473,258 @@ async fn security_invariant_an_expired_request_cannot_be_approved() {
         .status,
         TicketRequestStatus::Approved
     );
+}
+
+/// Saves `log.audit_retention` in the admin interface's way
+async fn save_audit_retention(db: &DatabaseConnection, retention: &str) {
+    use warpgate_common::setting_overrides::{Setting, SettingOverrides};
+    let mut saved = SettingOverrides::default();
+    saved
+        .set(Setting::LogAuditRetention, &json!(retention))
+        .unwrap();
+    Parameters::Entity::update_many()
+        .col_expr(
+            Parameters::Column::SettingOverrides,
+            Expr::value(serde_json::to_string(&saved).unwrap()),
+        )
+        .exec(db)
+        .await
+        .unwrap();
+}
+
+async fn file_created(db: &DatabaseConnection, id: Uuid, created: OffsetDateTime) {
+    TicketRequest::Entity::update_many()
+        .col_expr(TicketRequest::Column::Created, Expr::value(created))
+        .filter(TicketRequest::Column::Id.eq(id))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
+/// No request asks for longer than the audit log retention in force (the
+/// value saved in the admin interface), which the list shows as the
+/// maximum; it caps a request but never fills in a missing duration
+#[tokio::test]
+async fn security_invariant_no_request_asks_for_longer_than_the_audit_retention() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    let (dbs, _) = role_with_target(&db, "dbs").await;
+    requestable(&db, ops.id, None, None).await;
+    requestable(&db, dbs.id, Some(3600), None).await;
+
+    let maxima = |roles: Vec<RequestableRoleInfo>| {
+        roles
+            .into_iter()
+            .map(|r| (r.role.name, r.max_duration_seconds))
+            .collect::<Vec<_>>()
+    };
+    // The file's retention (365 days) until one is saved
+    assert_eq!(
+        maxima(requestable_roles(&db, file_config(), alice).await.unwrap()),
+        vec![
+            ("dbs".into(), Some(3600)),
+            ("ops".into(), Some(365 * 86400))
+        ]
+    );
+    save_audit_retention(&db, "1d").await;
+    assert_eq!(
+        maxima(requestable_roles(&db, file_config(), alice).await.unwrap()),
+        vec![("dbs".into(), Some(3600)), ("ops".into(), Some(86400))]
+    );
+
+    assert!(matches!(
+        create_ticket_request(&db, file_config(), params(alice, "ops", Some(86401))).await,
+        Err(CreateTicketRequestError::InvalidInput(message)) if message.contains("86400")
+    ));
+    // No duration, no default and no configured maximum: still refused
+    assert!(matches!(
+        create_ticket_request(&db, file_config(), params(alice, "ops", None)).await,
+        Err(CreateTicketRequestError::InvalidInput(message)) if message == "A duration is required"
+    ));
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(86400)))
+        .await
+        .unwrap();
+    assert_eq!(filed.request.requested_duration_seconds, Some(86400));
+}
+
+/// An approval's grant ends no later than the moment the audit log
+/// retention lets the cleanup delete the request; with less than a minute
+/// left it is refused and the request stays pending
+#[tokio::test]
+async fn security_invariant_a_grant_ends_before_its_request_may_be_deleted() {
+    let db = db().await;
+    enable(&db, None).await;
+    let alice = requester(&db, "alice").await;
+    let bob = requester(&db, "bob").await;
+    let approver = requester(&db, "approver").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    requestable(&db, ops.id, None, None).await;
+    save_audit_retention(&db, "1d").await;
+
+    // Filed 1800 s before the retention runs out, for an hour
+    let filed = create_ticket_request(&db, file_config(), params(alice, "ops", Some(3600)))
+        .await
+        .unwrap();
+    let deleted_at = OffsetDateTime::now_utc() + Duration::seconds(1800);
+    file_created(&db, filed.request.id, deleted_at - Duration::days(1)).await;
+    let approved = approve_ticket_request(
+        &db,
+        file_config(),
+        filed.request.id,
+        Some(approver),
+        RequestWeight::ALL,
+        None,
+        TicketRequestDeniedVia::Admin,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let granted = approved.requested_duration_seconds.unwrap();
+    assert!((1790..=1800).contains(&granted), "{granted}");
+    let grant = RoleRequestGrant::Entity::find_by_id(filed.request.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(grant.ends_at <= deleted_at);
+    assert!(grant.ends_at > deleted_at - Duration::seconds(10));
+    assert_eq!(grant_ends_at(&approved), Some(grant.ends_at));
+
+    // 59 s left: refused, still pending
+    let late = create_ticket_request(&db, file_config(), params(bob, "ops", Some(3600)))
+        .await
+        .unwrap();
+    file_created(
+        &db,
+        late.request.id,
+        OffsetDateTime::now_utc() + Duration::seconds(59) - Duration::days(1),
+    )
+    .await;
+    assert!(matches!(
+        approve_ticket_request(
+            &db,
+            file_config(),
+            late.request.id,
+            Some(approver),
+            RequestWeight::ALL,
+            None,
+            TicketRequestDeniedVia::Admin,
+        )
+        .await,
+        Err(WarpgateError::InvalidRequest(message))
+            if message == "The audit log retention leaves no time to grant"
+    ));
+    let late = TicketRequest::Entity::find_by_id(late.request.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(late.status, TicketRequestStatus::Pending);
+    assert!(
+        RoleRequestGrant::Entity::find_by_id(late.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The cleanup past the audit log retention keeps a request whose approval
+/// is still in force (a retention shortened after the approval) and deletes
+/// the other old ones: approved with the grant ended, cancelled, denied and
+/// pending
+#[tokio::test]
+async fn the_cleanup_keeps_a_request_whose_approval_is_in_force() {
+    let db = db().await;
+    enable(&db, None).await;
+    let approver = requester(&db, "approver").await;
+    let (ops, _) = role_with_target(&db, "ops").await;
+    requestable(&db, ops.id, None, None).await;
+    let old = OffsetDateTime::now_utc() - Duration::days(10);
+    let mut ids = vec![];
+    for name in [
+        "in-force",
+        "ended",
+        "cancelled",
+        "denied",
+        "pending",
+        "recent",
+    ] {
+        let user = requester(&db, name).await;
+        let id = create_ticket_request(&db, file_config(), params(user, "ops", Some(3600)))
+            .await
+            .unwrap()
+            .request
+            .id;
+        if ["in-force", "ended", "cancelled"].contains(&name) {
+            approve_ticket_request(
+                &db,
+                file_config(),
+                id,
+                Some(approver),
+                RequestWeight::ALL,
+                None,
+                TicketRequestDeniedVia::Admin,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        if name == "denied" {
+            deny_ticket_request(&db, id, None, None, TicketRequestDeniedVia::Admin)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        if name != "recent" {
+            file_created(&db, id, old).await;
+        }
+        ids.push((name, id));
+    }
+    let id_of = |name: &str| ids.iter().find(|(n, _)| *n == name).unwrap().1;
+    RoleRequestGrant::Entity::update_many()
+        .col_expr(
+            RoleRequestGrant::Column::EndsAt,
+            Expr::value(OffsetDateTime::now_utc() - Duration::seconds(1)),
+        )
+        .filter(RoleRequestGrant::Column::RequestId.eq(id_of("ended")))
+        .exec(&db)
+        .await
+        .unwrap();
+    RoleRequestGrant::Entity::update_many()
+        .col_expr(
+            RoleRequestGrant::Column::CancelledAt,
+            Expr::value(Some(OffsetDateTime::now_utc())),
+        )
+        .filter(RoleRequestGrant::Column::RequestId.eq(id_of("cancelled")))
+        .exec(&db)
+        .await
+        .unwrap();
+    TicketRequest::Entity::update_many()
+        .col_expr(
+            TicketRequest::Column::Status,
+            Expr::value(TicketRequestStatus::Cancelled),
+        )
+        .filter(TicketRequest::Column::Id.eq(id_of("cancelled")))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    crate::db::delete_old_ticket_requests(&db, OffsetDateTime::now_utc() - Duration::days(1))
+        .await
+        .unwrap();
+    let mut kept: Vec<&str> = vec![];
+    for (name, id) in &ids {
+        if TicketRequest::Entity::find_by_id(*id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_some()
+        {
+            kept.push(name);
+        }
+    }
+    assert_eq!(kept, vec!["in-force", "recent"]);
 }

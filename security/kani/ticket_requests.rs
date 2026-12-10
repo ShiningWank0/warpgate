@@ -3,9 +3,9 @@
 mod ticket_request_policy;
 
 use ticket_request_policy::{
-    Assignment, DurationError, MIN_REQUESTED_SECONDS, RoleRequestRefusal, default_duration,
-    grant_duration, granted_expiry, max_duration, may_approve_role, may_request_role,
-    requested_duration,
+    Assignment, DurationError, GrantRefusal, MIN_REQUESTED_SECONDS, RoleRequestRefusal,
+    default_duration, grant_duration, granted_expiry, max_duration, may_approve_role,
+    may_request_role, requested_duration, shown_maximum,
 };
 
 fn any_assignment() -> Assignment {
@@ -65,16 +65,20 @@ fn the_maximum_is_the_tighter_one() {
 }
 
 /// A stored duration is always positive, at least the minimum when the
-/// requester named it, and never above the maximum: a grant from a request
-/// always ends.
+/// requester named it, and never above the maximum or the audit log
+/// retention: a grant from a request always ends, and no request asks for
+/// longer than it is kept. A named duration above either is refused as
+/// above the maximum.
 #[kani::proof]
 fn a_stored_duration_is_positive_and_within_the_maximum() {
     let requested: Option<i64> = kani::any();
     let default: Option<i64> = kani::any();
     let max: Option<i64> = kani::any();
-    match requested_duration(requested, default, max) {
+    let retention: i64 = kani::any();
+    match requested_duration(requested, default, max, retention) {
         Ok(duration) => {
             assert!(duration > 0);
+            assert!(duration <= retention);
             if let Some(max) = max {
                 assert!(duration <= max);
             }
@@ -88,7 +92,33 @@ fn a_stored_duration_is_positive_and_within_the_maximum() {
         }
         Err(_) => {}
     }
-    kani::cover!(requested.is_none() && requested_duration(requested, default, max).is_ok());
+    if let Some(asked) = requested {
+        if asked >= MIN_REQUESTED_SECONDS && asked > shown_maximum(max, retention) {
+            assert!(
+                requested_duration(requested, default, max, retention)
+                    == Err(DurationError::AboveMaximum {
+                        max: shown_maximum(max, retention)
+                    })
+            );
+        }
+    }
+    kani::cover!(
+        requested.is_none() && requested_duration(requested, default, max, retention).is_ok()
+    );
+}
+
+/// The maximum shown to requesters is never above the audit log retention
+/// or the configured maximum, and is the retention when none is configured.
+#[kani::proof]
+fn the_shown_maximum_is_within_the_retention() {
+    let max: Option<i64> = kani::any();
+    let retention: i64 = kani::any();
+    let shown = shown_maximum(max, retention);
+    assert!(shown <= retention);
+    match max {
+        Some(max) => assert!(shown <= max && (shown == max || shown == retention)),
+        None => assert!(shown == retention),
+    }
 }
 
 /// The default only fills a missing duration and is capped like one.
@@ -107,23 +137,36 @@ fn the_default_is_capped() {
     }
 }
 
-/// The grant at approval never lasts longer than what was asked for or the
-/// maximum in force then, and is never unlimited.
+/// The grant at approval never lasts longer than what was asked for, the
+/// maximum in force then, or the time left before the audit log retention
+/// deletes the request, and is never unlimited. With less than the minimum
+/// left, and only then, it is refused for the retention.
 #[kani::proof]
 fn a_grant_never_exceeds_the_request_or_the_cap() {
     let stored: Option<i64> = kani::any();
     let max: Option<i64> = kani::any();
-    if let Some(duration) = grant_duration(stored, max) {
-        assert!(duration > 0);
-        assert!(stored.is_some_and(|stored| duration <= stored));
-        if let Some(max) = max {
-            assert!(duration <= max);
+    let left: i64 = kani::any();
+    let granted = grant_duration(stored, max, left);
+    assert!(
+        (granted == Err(GrantRefusal::RetentionTooClose)) == (left < MIN_REQUESTED_SECONDS)
+    );
+    match granted {
+        Ok(duration) => {
+            assert!(duration > 0);
+            assert!(duration <= left);
+            assert!(stored.is_some_and(|stored| duration <= stored));
+            if let Some(max) = max {
+                assert!(duration <= max);
+            }
         }
-    } else {
-        assert!(
-            stored.is_none_or(|stored| stored <= 0 || max.is_some_and(|max| max <= 0))
-        );
+        Err(GrantRefusal::NoTimeUnderMaximum) => {
+            assert!(
+                stored.is_none_or(|stored| stored <= 0 || max.is_some_and(|max| max <= 0))
+            );
+        }
+        Err(GrantRefusal::RetentionTooClose) => {}
     }
+    kani::cover!(granted.is_ok_and(|d| d == left && stored.is_some_and(|s| s > left)));
 }
 
 /// An approval never shortens a grant, never makes a standing grant

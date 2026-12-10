@@ -44,7 +44,8 @@ impl Api {
                 "Ticket requests are not enabled".into(),
             )));
         }
-        let roles = requestable_roles(&ctx.services().db, ctx.user.id).await?;
+        let roles =
+            requestable_roles(&ctx.services().db, &ctx.services().config, ctx.user.id).await?;
         Ok(GetTicketRequestRolesResponse::Ok(Json(
             roles
                 .into_iter()
