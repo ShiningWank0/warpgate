@@ -30,6 +30,7 @@ rcgen.workspace = true
 rustls.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
 tokio-rustls.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }
 
 [features]

@@ -424,8 +424,8 @@ const ja: Record<string, string> = {
     'Create agent': 'エージェントを作成',
     // admin/config/discord/DiscordLinks.svelte
     discord: 'Discord',
-    "Link a person's Discord account to their Warpgate user. Only linked accounts can approve or deny requests from Discord, with the linked user's permissions. People cannot link themselves.":
-        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請を承認・却下できるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内に限られます。自分自身で紐付けることはできません。',
+    "Link a person's Discord account to their Warpgate user. Only linked accounts can decide requests, approve logins and cancel approvals from Discord, with the linked user's permissions. People cannot link themselves.":
+        '個人の Discord アカウントを Warpgate ユーザーに紐付けます。Discord から申請の決定、ログインの承認、承認の取り消しができるのは紐付けられたアカウントのみで、紐付けられたユーザーの権限の範囲内に限られます。自分自身で紐付けることはできません。',
     'You have no permission to manage Discord links.':
         'Discord の紐付けを管理する権限がありません。',
     'Discord user ID (numeric)': 'Discord ユーザー ID（数値）',

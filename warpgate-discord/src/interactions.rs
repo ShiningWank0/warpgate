@@ -311,13 +311,22 @@ async fn decide(
     (shown, shown_digest): Shown,
 ) -> Result<String, warpgate_common::WarpgateError> {
     let l = settings.map_or(ChatLanguage::En, |s| s.language);
+    // No valid presser: nothing from the press is looked up or recorded
+    // beyond the request id its canonical custom id named
     let Some(discord_user_id) = clicker_id(data) else {
+        AuditEvent::ChatTicketDecisionRefused {
+            request_id,
+            discord_user_id: None,
+            user_id: None,
+            reason: "unknown_presser".into(),
+        }
+        .emit();
         return Ok(Msg::UnknownPresser.text(l).into());
     };
     let refuse = |refusal: ChatRefusal, user_id| {
         AuditEvent::ChatTicketDecisionRefused {
             request_id,
-            discord_user_id: discord_user_id.clone(),
+            discord_user_id: Some(discord_user_id.clone()),
             user_id,
             reason: refusal_code(refusal).into(),
         }
@@ -342,7 +351,7 @@ async fn decide(
         if let Err(refusal) = checked {
             AuditEvent::ChatTicketDecisionRefused {
                 request_id,
-                discord_user_id: discord_user_id.clone(),
+                discord_user_id: Some(discord_user_id.clone()),
                 user_id: None,
                 reason: refusal.code().into(),
             }
@@ -358,6 +367,13 @@ async fn decide(
         .one(&bot.db)
         .await?
     else {
+        AuditEvent::ChatTicketDecisionRefused {
+            request_id,
+            discord_user_id: Some(discord_user_id),
+            user_id: None,
+            reason: "no_such_request".into(),
+        }
+        .emit();
         return Ok(Msg::NoSuchRequest.text(l).into());
     };
     let link = DiscordUserLink::Entity::find()
@@ -447,7 +463,7 @@ async fn decide(
                     // qualifies, or the request is for a target
                     AuditEvent::ChatTicketDecisionRefused {
                         request_id,
-                        discord_user_id: discord_user_id.clone(),
+                        discord_user_id: Some(discord_user_id.clone()),
                         user_id: Some(user_id),
                         reason: "cannot_approve".into(),
                     }
@@ -499,7 +515,7 @@ fn refused_changed(
 ) -> Result<String, WarpgateError> {
     AuditEvent::ChatTicketDecisionRefused {
         request_id,
-        discord_user_id: discord_user_id.to_owned(),
+        discord_user_id: Some(discord_user_id.to_owned()),
         user_id: Some(user_id),
         reason: reason.into(),
     }

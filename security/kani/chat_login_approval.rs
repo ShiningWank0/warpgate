@@ -1,4 +1,5 @@
-//! Who may approve or reject a login (its browser approval) from Slack.
+//! Who may approve or reject a login (its browser approval) from Slack or
+//! Discord.
 //! Each harness in this file runs on its own; they and their mutants run
 //! only with KANI_SUITE=login, in a job of their own.
 

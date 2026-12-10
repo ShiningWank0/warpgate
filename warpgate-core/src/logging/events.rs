@@ -573,10 +573,12 @@ pub enum AuditEvent {
         discord_user_id: String,
         user_id: UserId,
     },
-    /// A Discord button press was refused; `reason` says why.
+    /// A Discord button press was refused; `reason` says why. The Discord
+    /// user id is empty when the press named no valid one
+    /// (`unknown_presser`).
     ChatTicketDecisionRefused {
         request_id: Uuid,
-        discord_user_id: String,
+        discord_user_id: Option<String>,
         user_id: Option<UserId>,
         reason: String,
     },
@@ -1901,7 +1903,7 @@ impl AuditEvent {
                     _type = "ChatTicketDecisionRefused1",
                     request_id = %request_id,
                     via = "discord",
-                    discord_user_id = %discord_user_id,
+                    discord_user_id = discord_user_id.as_deref(),
                     actor_user_id = user_id.map(|id| id.to_string()),
                     reason = %reason,
                     related_users = %format_related_ids(&related),

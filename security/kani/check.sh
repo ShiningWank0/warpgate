@@ -51,8 +51,8 @@ commands_files=(registered_commands)
 # the file runs on its own. They and their mutants run only with
 # KANI_SUITE=recording, in a job of their own.
 recording_files=(recording_gate)
-# Who may approve or reject a login from Slack, and who may cancel an
-# approval from Slack: each harness in the files runs on its own. They and
+# Who may approve or reject a login from Slack or Discord, and who may
+# cancel an approval from Slack or Discord: each harness in the files runs on its own. They and
 # their mutants run only with KANI_SUITE=login, in a job of their own.
 login_files=(chat_login_approval chat_cancel)
 sources=(

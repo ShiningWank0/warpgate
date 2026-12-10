@@ -27,8 +27,7 @@
           "SshChannelDenied1",
           "AgentRequestRefused1",
           "AgentCredentialSourceRejected1",
-          "AgentCredentialExpired1",
-          "ChatTicketDecisionRefused1"
+          "AgentCredentialExpired1"
         ],
         "bot_token": null,
         "channels": {
@@ -156,8 +155,7 @@
           "SshChannelDenied1",
           "AgentRequestRefused1",
           "AgentCredentialSourceRejected1",
-          "AgentCredentialExpired1",
-          "ChatTicketDecisionRefused1"
+          "AgentCredentialExpired1"
         ],
         "app_token": null,
         "bot_token": null,
@@ -424,8 +422,7 @@
             "SshChannelDenied1",
             "AgentRequestRefused1",
             "AgentCredentialSourceRejected1",
-            "AgentCredentialExpired1",
-            "ChatTicketDecisionRefused1"
+            "AgentCredentialExpired1"
           ],
           "items": {
             "type": "string"
@@ -878,8 +875,7 @@
             "SshChannelDenied1",
             "AgentRequestRefused1",
             "AgentCredentialSourceRejected1",
-            "AgentCredentialExpired1",
-            "ChatTicketDecisionRefused1"
+            "AgentCredentialExpired1"
           ],
           "items": {
             "type": "string"

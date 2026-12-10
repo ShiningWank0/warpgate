@@ -1,4 +1,5 @@
-//! Who may cancel an approval (of a role request or a login) from Slack.
+//! Who may cancel an approval (of a role request or a login) from Slack or
+//! Discord.
 //! Each harness in this file runs on its own; they and their mutants run
 //! only with KANI_SUITE=login, in a job of their own.
 

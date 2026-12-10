@@ -13,7 +13,7 @@ Warpgate の中で動く bot が Discord に通知を投稿し、保留中の期
 | 申請 | `approvals` | 重い申請の印(下記)、申請者(エージェントには「(agent)」、`ja` では「（エージェント）」と表示)、ロール(ロールの申請になる前の申請ではターゲット)、時間(長さだけ。終わる時刻は出さない)、理由、ロールの中身(下記)、申請 ID、管理画面へのリンク。Discord で決定できる申請にだけ「Approve」「Deny」(`ja` では「承認」「却下」)ボタンが付く。続けて、コマンドの一覧を返信で送る(下記) |
 | 承認・却下 | `approvals` | 結果、決定した人、却下理由、ロールの中身。元の申請メッセージのボタンは外れる。承認なら、この投稿への返信に「承認を取り消す」ボタンが付く(下の「承認の取り消し」)。取り消されると「取り消し」と、取り消した人と時刻に書き換わる |
 | 失効 | `approvals` | ロールの申請になる前の申請から発行されたチケットが有効期限を迎えたこと(承認で付与したロールの終わりは投稿しない) |
-| 警報 | `alerts` | `alert_events` に挙げた監査イベント(既定では、チャネルポリシーによる拒否 `SshChannelDenied1`、エージェントの許可外アクセスの拒否、許可外の場所からの認証情報の使用の拒否、期限切れの認証情報の拒否、チャットでの決定の拒否) |
+| 警報 | `alerts` | `alert_events` に挙げた監査イベント(既定では、チャネルポリシーによる拒否 `SshChannelDenied1`、エージェントの許可外アクセスの拒否、許可外の場所からの認証情報の使用の拒否、期限切れの認証情報の拒否)。断ったボタンの押下(`ChatTicketDecisionRefused1`、`ChatLoginDecisionRefused1`、`ChatApprovalCancelRefused1`)は既定に入っていません。警報にしたいときは、「Alert events」に書き足します |
 | ログインの承認 | `login_approvals` | ブラウザー承認を待つログイン。承認・拒否のボタン付き(下の「ログインの承認」。既定はオフ) |
 | エージェントの報告 | `periodic_checks` / `vulnerabilities` / `work_logs` | 題名、重要度、エージェント、ターゲット、Warpgate 内のリンクだけ。**本文は載せない**(秘密情報が含まれていても Warpgate の外へ出ない) |
 
@@ -118,7 +118,7 @@ Discord のボタンで決定できるのは、次の **すべて** を満たす
 - `TicketApprovalDecided1`: 決定した Warpgate ユーザー、決定した場所(`via` は `discord`)、承認では表示されていた重さ
 - `ChatTicketDecision1`: 押した Discord ユーザー ID と、対応する Warpgate ユーザー
 
-断った押下は、押した人にだけ見えるメッセージで理由を返し、理由付きで `ChatTicketDecisionRefused1` として残ります(`wrong_channel`、`wrong_message`、`disabled`、`not_pending`、`unlinked`、`no_permission`、`cannot_approve` など)。
+断った押下は、押した人にだけ見えるメッセージで理由を返し、すべて理由付きで `ChatTicketDecisionRefused1` として残ります(`unknown_presser`、`wrong_channel`、`wrong_message`、`no_such_request`、`disabled`、`permanent`、`no_duration`、`not_pending`、`unlinked`、`no_permission`、`cannot_approve`、`heavier_than_shown`、`changed_since_shown`)。`unknown_presser` は押した人の Discord ユーザー ID を読み取れなかった押下で、その記録には Discord ユーザー ID(`discord_user_id`)が入りません。`no_such_request` は申請がもうない押下です。
 
 ## ログインの承認
 
@@ -159,7 +159,7 @@ Discord には、Slack の `team_id` にあたる「サーバーを 1 つに決�
 
 自分のログインかどうかは問いません。5 と 6 の判定は、Slack 連携と同じ I/O のない関数 `warpgate_common::chat_approval_policy::check_login_decision` で行い、Kani がすべての入力について性質を確認しています(`security/kani/chat_login_approval.rs`)。
 
-申請の「Approve」「Deny」ボタンも、3 と 4 と同じくチャンネルとメッセージを確かめます(上の「Discord で承認・却下できる申請」)。1 と 2(アプリケーションとサーバー)の確認は、ログインのボタンだけのものです。
+申請の「Approve」「Deny」ボタンも、3 と 4 と同じくチャンネルとメッセージを確かめます(上の「Discord で承認・却下できる申請」)。1 と 2(アプリケーションとサーバー)の確認は、ログインのボタンと、承認の取り消しのボタン(確認のボタンを含む。下の「承認の取り消し」)で行い、申請のボタンでは行いません。
 
 ### 決定
 
@@ -316,7 +316,7 @@ discord:
 
 - 対象は、通知の本文、ボタンの文字、スレッド名、ボタンを押した人への返答(断った理由を含む)です。
 - 英語のままのもの:監査ログのイベント名と項目、Warpgate のログ、ボタンの custom_id、記録として残る値(Discord から却下した申請の理由 `Denied from Discord` など)、ターゲット名・ユーザー名・ID などの名前。
-- 設定を読み直した後に投稿するメッセージと返答から、新しい言語になります。投稿済みのメッセージの文は書き換えません(決定時にボタンを外すだけです)。
+- 設定を読み直した後に投稿するメッセージと返答から、新しい言語になります。投稿済みのメッセージの文は、Warpgate が次にそのメッセージを書き換えるまで、投稿したときのままです。書き換えるとき(ログインの結果、承認の取り消し、申請のロールが変わったときなど)は、その時点の言語で作り直します。申請が決まったときは、申請のメッセージのボタンを外すだけで、文は書き換えません。
 
 `discord:` の変更は、Warpgate が設定ファイルを読み直した時点から、再起動なしで効きます。ボタンの判定は押された時点の設定で行い、通知の投稿先もその時点の設定に従います。トークン、`record_thread_comments`(Gateway の Intent が変わる)、`proxy` が変わると、Discord に接続し直します。
 
