@@ -81,6 +81,7 @@ ADMIN_READS = {
     ("GET", "/masked-secrets"): "config_edit",
     ("GET", "/network/ip-echo"): "config_edit",
     ("GET", "/network/listeners"): "config_edit",
+    ("GET", "/operational-settings"): "config_edit",
     ("GET", "/parameters"): ANY_ADMIN,
     ("GET", "/recording-encryption"): "config_edit",
     ("GET", "/recordings/{id}"): "recordings_view",
