@@ -148,14 +148,39 @@ fn layer<S>(queue: &'static LogQueue) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    ValuesLogLayer::new(move |values, target| {
-        let Some(entry) = values_to_log_entry_data(values, target) else {
-            return;
-        };
-        if CAPTURING.get() {
-            CAPTURED.set(Some(entry));
-        } else {
-            queue.admit(entry);
+    ValuesLogLayer::new(move |values, target| route(queue, values, target))
+}
+
+/// Where the database layer puts an event's entry: to [`capture`] if it
+/// runs on this thread, else into `queue`
+fn route(queue: &LogQueue, values: SerializedRecordValues, target: String) {
+    let Some(entry) = values_to_log_entry_data(values, target) else {
+        return;
+    };
+    if CAPTURING.get() {
+        CAPTURED.set(Some(entry));
+    } else {
+        queue.admit(entry);
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+thread_local! {
+    /// The queue of the test running on this thread, if it set one
+    static TEST_QUEUE: Cell<Option<&'static LogQueue>> = const { Cell::new(None) };
+}
+
+/// The database layer of the test binary's one global subscriber (see
+/// `approvals::tests::audit_events`): an event goes to the queue the test on
+/// its thread set, and nowhere when none did.
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) fn test_layer<S>() -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    ValuesLogLayer::new(|values, target| {
+        if let Some(queue) = TEST_QUEUE.get() {
+            route(queue, values, target);
         }
     })
 }
@@ -282,14 +307,12 @@ fn values_to_log_entry_data(
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-    use std::sync::Arc;
+    use std::collections::HashMap;
     use std::time::Duration;
 
     use sea_orm::{EntityTrait, PaginatorTrait, QueryOrder};
     use time::format_description::well_known::Rfc3339;
-    use tracing::field::{Field, Visit};
-    use tracing::{Event, info};
-    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing::info;
 
     use super::*;
     use crate::background_tasks::{self, forget, keep, start, stopped};
@@ -308,51 +331,34 @@ mod tests {
         values_to_log_entry_data(values, "audit".into()).unwrap()
     }
 
-    /// Another log output on the same subscriber: the `_type` (or the
-    /// message) of every event it gets
-    #[derive(Clone, Default)]
-    struct Seen(Arc<SyncMutex<Vec<String>>>);
+    /// Sends what this thread logs to `queue`, through the test binary's
+    /// global subscriber, until dropped. No subscriber of the test's own:
+    /// sqlx opens spans on this thread and closes them on its worker
+    /// threads, which only works with one registry for all threads.
+    struct Routed;
 
-    struct TypeOf(Option<String>, Option<String>);
+    fn route_to(queue: &'static LogQueue) -> Routed {
+        crate::approvals::tests::audit_events();
+        TEST_QUEUE.set(Some(queue));
+        Routed
+    }
 
-    impl Visit for TypeOf {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            if field.name() == "_type" {
-                self.0 = Some(value.into());
-            }
-        }
-
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.1 = Some(format!("{value:?}"));
-            }
+    impl Drop for Routed {
+        fn drop(&mut self) {
+            TEST_QUEUE.set(None);
         }
     }
 
-    impl<S: Subscriber> Layer<S> for Seen {
-        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-            let mut seen = TypeOf(None, None);
-            event.record(&mut seen);
-            self.0
-                .lock()
-                .unwrap()
-                .push(seen.0.or(seen.1).unwrap_or_default());
-        }
-    }
-
-    impl Seen {
-        fn count(&self, what: &str) -> usize {
-            self.0.lock().unwrap().iter().filter(|s| *s == what).count()
-        }
-    }
-
-    /// Logs to `queue` and to a [`Seen`], on this thread only
-    fn subscribe(queue: &'static LogQueue) -> (Seen, tracing::subscriber::DefaultGuard) {
-        let seen = Seen::default();
-        let subscriber = tracing_subscriber::registry()
-            .with(layer(queue))
-            .with(seen.clone());
-        (seen, tracing::subscriber::set_default(subscriber))
+    /// The events the global subscriber's other output got that have
+    /// `field` = `value`
+    fn seen(field: &str, value: &str) -> Vec<HashMap<&'static str, String>> {
+        crate::approvals::tests::audit_events()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|values| values.get(field).map(String::as_str) == Some(value))
+            .cloned()
+            .collect()
     }
 
     async fn stored(db: &DatabaseConnection) -> Vec<LogEntry::Model> {
@@ -418,11 +424,12 @@ mod tests {
     #[tokio::test]
     async fn the_other_outputs_get_every_entry() {
         let queue = queue(2, None);
-        let (seen, _guard) = subscribe(queue);
+        let _routed = route_to(queue);
+        let probe = Uuid::new_v4().to_string();
         for _ in 0..5 {
-            info!(target: "audit", _type = "TestOutputs1", "an event");
+            info!(target: "audit", _type = "TestOutputs1", probe = %probe, "an event");
         }
-        assert_eq!(seen.count("TestOutputs1"), 5);
+        assert_eq!(seen("probe", &probe).len(), 5);
         assert_eq!(queue.not_stored().unwrap().count, 3);
     }
 
@@ -432,7 +439,7 @@ mod tests {
     async fn the_not_stored_line_is_written_once_when_caught_up() {
         let db = db().await;
         let queue = queue(2, None);
-        let (seen, _guard) = subscribe(queue);
+        let _routed = route_to(queue);
         for _ in 0..4 {
             info!(target: "audit", _type = "TestBurst1", "an event");
         }
@@ -450,7 +457,12 @@ mod tests {
         assert_eq!(line["count"], "2");
         assert_eq!(line["first"], counted.first.format(&Rfc3339).unwrap());
         assert_eq!(line["last"], counted.last.format(&Rfc3339).unwrap());
-        assert_eq!(seen.count("LogEntriesNotStored1"), 1);
+        let first = counted.first.format(&Rfc3339).unwrap();
+        let lines: Vec<_> = seen("first", &first)
+            .into_iter()
+            .filter(|v| v.get("_type").map(String::as_str) == Some("LogEntriesNotStored1"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(queue.not_stored(), None);
         writer.abort();
     }
@@ -461,7 +473,7 @@ mod tests {
     async fn a_line_not_inserted_is_stored_after_the_next_entry() {
         let db = db().await;
         let queue = queue(4, None);
-        let (seen, _guard) = subscribe(queue);
+        let _routed = route_to(queue);
         *queue.line() = Some(entry("kept line"));
         let writer = tokio::spawn(write_entries(queue, db.clone()));
         // Not before an entry is stored
@@ -473,7 +485,8 @@ mod tests {
         texts.sort_unstable();
         assert_eq!(texts, ["an event", "kept line"]);
         assert!(queue.line().is_none());
-        assert_eq!(seen.count("LogEntriesNotStored1"), 0);
+        // Not logged again: no line of its own was made
+        assert!(stored.iter().all(|e| type_of(e) != "LogEntriesNotStored1"));
         writer.abort();
     }
 
@@ -486,7 +499,7 @@ mod tests {
         forget(TASK);
         let db = db().await;
         let queue = queue(3, Some("boom"));
-        let (seen, _guard) = subscribe(queue);
+        let _routed = route_to(queue);
         let kept = tokio::spawn(keep(TASK, "log writer", {
             let db = db.clone();
             move || write_entries(queue, db.clone())
@@ -499,7 +512,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(stopped(TASK).is_some());
-        assert_eq!(seen.count("BackgroundTaskStopped1"), 1);
+        assert_eq!(seen("task", TASK).len(), 1);
 
         for _ in 0..4 {
             info!(target: "audit", _type = "TestWhileStopped1", "an event");
