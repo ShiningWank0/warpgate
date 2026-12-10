@@ -68,7 +68,13 @@
         })
     }
 
-    function setEnabled(enabled: boolean) {
+    function setEnabled(input: HTMLInputElement) {
+        const enabled = input.checked
+        if (!enabled && !confirm('Stop encrypting new recordings?')) {
+            // Nothing is sent; the switch shows the setting in force again
+            input.checked = true
+            return
+        }
         return run(async () => {
             current = await api.setRecordingEncryption({
                 setRecordingEncryptionRequest: { enabled },
@@ -118,7 +124,7 @@
                 label="Encrypt new recordings"
                 checked={current.enabled}
                 disabled={!current.enabled && current.keys.length === 0}
-                on:change={e => setEnabled(e.currentTarget.checked)}
+                on:change={e => setEnabled(e.currentTarget)}
             />
         </FormGroup>
 
