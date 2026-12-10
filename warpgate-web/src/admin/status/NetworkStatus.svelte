@@ -139,7 +139,8 @@
                                 class="text-danger small"
                                 class:mb-2={task.stopped}
                             >
-                                {task.notStored.count} entries not stored since
+                                {task.notStored.count}
+                                entries not stored since
                                 {task.notStored.first.toLocaleString()}
                             </div>
                         {/if}
