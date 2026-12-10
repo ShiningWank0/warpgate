@@ -1,8 +1,8 @@
 //! The Discord integration's admin side: which Discord account acts as which
 //! Warpgate user, and the comments recorded from Discord threads.
 //!
-//! A link lets a Discord account decide requests from Discord with the linked
-//! user's permissions, so managing links takes the admin-roles permission,
+//! A link lets a Discord account decide requests, approve logins and cancel
+//! approvals from Discord with the linked user's permissions, so managing links takes the admin-roles permission,
 //! the one that already governs who holds which admin permission.
 
 use poem_openapi::param::{Path, Query};
