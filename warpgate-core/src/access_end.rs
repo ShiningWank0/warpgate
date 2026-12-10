@@ -457,10 +457,12 @@ mod tests {
             id
         }
 
-        fn later(minutes: i64) -> OffsetDateTime {
-            // Whole seconds, so a round trip through the database compares equal
+        /// The one clock read of a test, in whole seconds so a round trip
+        /// through the database compares equal. Every time a test stores
+        /// or compares is derived from it
+        fn base() -> OffsetDateTime {
             let now = OffsetDateTime::now_utc();
-            now.replace_nanosecond(0).unwrap_or(now) + Duration::minutes(minutes)
+            now.replace_nanosecond(0).unwrap_or(now)
         }
 
         async fn ends(f: &Fixture, ticket: Option<Uuid>) -> Option<OffsetDateTime> {
@@ -477,6 +479,8 @@ mod tests {
 
         #[tokio::test]
         async fn the_end_of_role_access() {
+            let base = base();
+            let later = |minutes: i64| base + Duration::minutes(minutes);
             let f = fixture().await;
             assert_eq!(ends(&f, None).await, None);
             // A role elsewhere does not count
@@ -499,6 +503,8 @@ mod tests {
 
         #[tokio::test]
         async fn the_end_of_ticket_access() {
+            let base = base();
+            let later = |minutes: i64| base + Duration::minutes(minutes);
             let f = fixture().await;
             let issued = ticket(&f, Ticket::TicketOrigin::AdminIssued, Some(later(20))).await;
             // A ticket for which no role is needed ends at its expiry alone
@@ -523,6 +529,8 @@ mod tests {
 
         #[tokio::test]
         async fn a_role_that_reached_its_end_is_an_expiry() {
+            let base = base();
+            let later = |minutes: i64| base + Duration::minutes(minutes);
             let f = fixture().await;
             let since = later(-10);
             role(&f, true, Some(later(-1)), None).await;
@@ -544,6 +552,8 @@ mod tests {
         /// after the session started that has passed, it is an expiry
         #[tokio::test]
         async fn an_end_moved_by_an_administrator_counts_as_the_end() {
+            let base = base();
+            let later = |minutes: i64| base + Duration::minutes(minutes);
             let since = later(-10);
             for (moved_to, is_expiry) in [(later(-1), true), (later(-20), false)] {
                 let f = fixture().await;
@@ -568,6 +578,8 @@ mod tests {
 
         #[tokio::test]
         async fn a_ticket_that_reached_its_expiry_is_an_expiry() {
+            let base = base();
+            let later = |minutes: i64| base + Duration::minutes(minutes);
             let f = fixture().await;
             let since = later(-10);
             let gone = ticket(&f, Ticket::TicketOrigin::AdminIssued, Some(later(-1))).await;
