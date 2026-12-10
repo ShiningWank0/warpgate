@@ -305,10 +305,13 @@ mod tests {
             let t = test_db().await;
             let actor = user(&t.db, "admin", false).await;
             let account = account(&t.db, name, kind).await;
-            assert_eq!(left(&t.db, account.id).await, full(kind));
+            assert!(
+                left(&t.db, account.id).await == full(kind),
+                "rows the account still has"
+            );
 
             let mut events = vec![];
-            delete_account(
+            let result = delete_account(
                 &t.db,
                 &account,
                 kind,
@@ -319,12 +322,18 @@ mod tests {
                     events.push(e);
                 },
             )
-            .await
-            .unwrap();
+            .await;
+            assert!(result.is_ok(), "the deletion succeeds");
 
             let (started, deleted, _) = names(kind);
-            assert_eq!(kinds(&events), vec![(started, None), (deleted, None)]);
-            assert_eq!(left(&t.db, account.id).await, [0, 0, 0, 0]);
+            assert!(
+                kinds(&events) == vec![(started, None), (deleted, None)],
+                "audit events, in order"
+            );
+            assert!(
+                left(&t.db, account.id).await == [0, 0, 0, 0],
+                "rows the account still has"
+            );
         }
     }
 
@@ -362,12 +371,18 @@ mod tests {
             assert!(matches!(result, Err(WarpgateError::DatabaseError(_))));
             let (started, _, failed) = names(kind);
             let seen = kinds(&events);
-            assert_eq!(seen.len(), 2, "{seen:?}");
-            assert_eq!(seen[0], (started, None));
-            assert_eq!(seen[1].0, failed);
+            assert!(seen.len() == 2, "two events: started, failed");
+            assert!(seen[0] == (started, None), "audit events, in order");
+            assert!(seen[1].0 == failed, "audit events, in order");
             let reason = seen[1].1.clone().unwrap();
-            assert!(reason.contains("forced failure"), "{reason}");
-            assert_eq!(left(&t.db, account.id).await, full(kind));
+            assert!(
+                reason.contains("forced failure"),
+                "the reason holds the database error"
+            );
+            assert!(
+                left(&t.db, account.id).await == full(kind),
+                "rows the account still has"
+            );
         }
     }
 
@@ -393,14 +408,18 @@ mod tests {
 
             assert!(result.is_err());
             let (started, _, failed) = names(kind);
-            assert_eq!(
-                kinds(&events),
-                vec![
-                    (started, None),
-                    (failed, Some("Inconsistent state: sessions".into()))
-                ]
+            assert!(
+                kinds(&events)
+                    == vec![
+                        (started, None),
+                        (failed, Some("Inconsistent state: sessions".into()))
+                    ],
+                "audit events, in order"
             );
-            assert_eq!(left(&t.db, account.id).await, full(kind));
+            assert!(
+                left(&t.db, account.id).await == full(kind),
+                "rows the account still has"
+            );
         }
     }
 
@@ -451,7 +470,10 @@ mod tests {
             Err(WarpgateError::LastFullAdministrator)
         ));
         assert!(kinds(&events).is_empty());
-        assert_eq!(left(&t.db, last).await, [1, 0, 1, 0]);
+        assert!(
+            left(&t.db, last).await == [1, 0, 1, 0],
+            "rows the account still has"
+        );
     }
 
     /// The last full administrator refused at commit (another one lost the
@@ -496,17 +518,21 @@ mod tests {
         .await;
 
         assert!(matches!(result, Err(WarpgateError::LastFullAdministrator)));
-        assert_eq!(
-            kinds(&events),
-            vec![
-                ("UserDeletionStarted", None),
-                (
-                    "UserDeletionFailed",
-                    Some(WarpgateError::LastFullAdministrator.to_string())
-                )
-            ]
+        assert!(
+            kinds(&events)
+                == vec![
+                    ("UserDeletionStarted", None),
+                    (
+                        "UserDeletionFailed",
+                        Some(WarpgateError::LastFullAdministrator.to_string())
+                    )
+                ],
+            "audit events, in order"
         );
-        assert_eq!(left(&t.db, last).await, [1, 0, 1, 0]);
+        assert!(
+            left(&t.db, last).await == [1, 0, 1, 0],
+            "rows the account still has"
+        );
     }
 
     /// An account that filed a request. `ticket_requests.user_id` references
@@ -556,24 +582,28 @@ mod tests {
             )
             .await;
 
-            assert!(
-                matches!(result, Err(WarpgateError::DatabaseError(_))),
-                "{result:?}"
-            );
+            assert!(matches!(result, Err(WarpgateError::DatabaseError(_))));
             let (started, _, failed) = names(kind);
             let seen = kinds(&events);
-            assert_eq!(seen.len(), 2, "{seen:?}");
-            assert_eq!(seen[0], (started, None));
-            assert_eq!(seen[1].0, failed);
+            assert!(seen.len() == 2, "two events: started, failed");
+            assert!(seen[0] == (started, None), "audit events, in order");
+            assert!(seen[1].0 == failed, "audit events, in order");
             let reason = seen[1].1.clone().unwrap();
-            assert!(reason.contains("FOREIGN KEY constraint failed"), "{reason}");
-            assert_eq!(left(&t.db, account.id).await, full(kind));
-            assert_eq!(
+            assert!(
+                reason.contains("FOREIGN KEY constraint failed"),
+                "the reason holds the foreign key error"
+            );
+            assert!(
+                left(&t.db, account.id).await == full(kind),
+                "rows the account still has"
+            );
+            assert!(
                 TicketRequest::Entity::find_by_id(request)
                     .count(&t.db)
                     .await
-                    .unwrap(),
-                1
+                    .unwrap()
+                    == 1,
+                "the request is still there"
             );
         }
     }
