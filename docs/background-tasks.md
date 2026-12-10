@@ -16,7 +16,7 @@ Slack 連携と Discord 連携は、それぞれの設定画面(「Manage」→�
 | `session_changes` | Session change notices / セッション変更の通知 | このノードのセッションの変化を他のノードに知らせること | 他のノードの管理画面のセッション一覧が、このノードの変化ですぐには更新されません |
 | `ticket_expiry` | Closing expired access / 期限切れのアクセスの切断 | 期限切れのチケットと、ロールのアクセスを失ったユーザーのセッションを閉じること | それらのセッションが開いたままになります |
 | `approvals` | Approvals from other nodes / 他ノードの承認の反映 | 他のノードで受けた承認の決定を、このノードで待っているログインに届けること | 下の「他ノードの承認の反映」を見てください |
-| `masking_reload` | Masked secrets reload / マスクするシークレットの読み直し | 伏せるシークレットの値の定期的な読み直し | 新しく登録した値や変えた値が、このノードでは伏せられません |
+| `masking_reload` | Masked secrets reload / マスクするシークレットの読み直し | 伏せるシークレットの値の定期的な読み直し(このノードの管理画面での変更は、その場で反映します) | 他のノードの管理画面で登録した値や変えた値が、このノードでは伏せられません |
 | `config_watch` | Config file watch / 設定ファイルの監視 | 設定ファイルの変更の読み込み | 設定ファイルを変えても、このノードに反映されません |
 | `gitops` | GitOps sync / GitOps 同期 | GitOps の定期的な同期 | このノードは定期的な同期をしません |
 | `credential_encryption` | Credential encryption / 資格情報の暗号化 | 起動時に暗号化できなかった資格情報の暗号化(終わると一覧から消えます) | 暗号化が終わりません |
