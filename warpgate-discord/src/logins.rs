@@ -207,6 +207,12 @@ pub fn check_place(
     let Some(channel) = settings.and_then(|s| s.login_approvals_channel.as_ref()) else {
         return Err(Refusal::Login(LoginRefusal::Disabled));
     };
+    check_place_in(place, our_app, channel)
+}
+
+/// Application, server and channel, for a press that belongs in `channel`
+/// (also the Cancel buttons, see [`crate::cancels`])
+pub fn check_place_in(place: &Place, our_app: Option<&str>, channel: &str) -> Result<(), Refusal> {
     match (place.application_id.as_deref(), our_app) {
         (Some(theirs), Some(ours)) if theirs == ours => {}
         _ => return Err(Refusal::WrongApp),
@@ -220,7 +226,9 @@ pub fn check_place(
         place.other_channel_id.as_ref(),
         place.message_channel_id.as_ref(),
     ];
-    if place.channel() != Some(channel) || named.iter().flatten().any(|c| *c != channel) {
+    if place.channel().map(String::as_str) != Some(channel)
+        || named.iter().flatten().any(|c| c.as_str() != channel)
+    {
         return Err(Refusal::WrongChannel);
     }
     Ok(())
@@ -331,7 +339,7 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
 }
 
 /// A time as the message shows it, in UTC to the second
-fn shown_time(time: OffsetDateTime) -> String {
+pub fn shown_time(time: OffsetDateTime) -> String {
     let t = time.to_offset(UtcOffset::UTC);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
@@ -445,6 +453,12 @@ pub async fn compose(
             })
             .unwrap_or_else(|| Msg::UnknownDecider.text(l).into());
             lines.push(fill(Msg::DecidedBy.text(l), &[("by", &by)]));
+            if matches!(outcome, Outcome::Cancelled) {
+                lines.extend(crate::cancels::cancelled_lines(
+                    l,
+                    &warpgate_core::approval_cancel::login_approval_state(&bot.db, row).await?,
+                ));
+            }
         }
         (Outcome::Ended, _) => lines.push(Msg::LoginEndedLine.text(l).into()),
         _ => {}
@@ -582,7 +596,16 @@ pub async fn show_results(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr>
             .edit_message(&post.channel_id, &message_id, &body)
             .await
         {
-            Ok(()) => finish(bot, post.id).await?,
+            Ok(()) => {
+                finish(bot, post.id).await?;
+                // Posted only if it was approved and can be cancelled
+                if let Err(e) =
+                    crate::cancels::queue(&bot.db, crate::cancels::Approval::Login(post.id)).await
+                {
+                    warn!(error = %e, "Could not queue the Cancel reply under a Discord login message");
+                }
+                bot.wake.notify_one();
+            }
             Err(e) if is_permanent(&e) => {
                 warn!(error = %e, "Could not show the result on a Discord login message; giving up");
                 finish(bot, post.id).await?;

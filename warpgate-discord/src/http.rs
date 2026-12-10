@@ -215,14 +215,15 @@ impl DiscordHttp {
         application_id: &str,
         token: &str,
         body: &Value,
-    ) -> Result<(), HttpError> {
+    ) -> Result<Option<String>, HttpError> {
+        // The message sent, when Discord names it
         self.call(
             Method::POST,
             &format!("webhooks/{application_id}/{token}"),
             Some(body),
         )
         .await
-        .map(drop)
+        .map(|created| created_id(created).ok())
     }
 }
 

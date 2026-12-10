@@ -11,6 +11,9 @@
 //!   nothing else is left to give) with their security key, and lets linked
 //!   administrators who may approve sessions approve or reject them, through
 //!   the same function as the browser (see [`logins`]),
+//! * lets the same people cancel an approval from a reply under the message
+//!   that shows it, with two presses, through the same functions as the
+//!   admin interface (see [`cancels`]),
 //! * optionally records what people write in the threads under those
 //!   messages, so the discussion stays in Warpgate when Discord is gone.
 //!
@@ -20,6 +23,7 @@
 //! Warpgate is the record. If Discord is down or the token is missing, the
 //! integration logs it and stays out of the way; nothing else depends on it.
 
+mod cancels;
 mod comments;
 mod gateway;
 mod http;
@@ -720,6 +724,9 @@ pub(crate) fn start(
             loop {
                 if let Err(e) = notify::scan(&bot).await {
                     warn!(error = %e, "Discord notification scan failed");
+                }
+                if let Err(e) = cancels::watch(&bot).await {
+                    warn!(error = %e, "Discord Cancel replies could not be checked");
                 }
                 if let Err(e) = notify::deliver_due(&bot).await {
                     warn!(error = %e, "Discord notification delivery failed");

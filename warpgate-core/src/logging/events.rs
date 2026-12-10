@@ -604,6 +604,29 @@ pub enum AuditEvent {
         user_id: Option<UserId>,
         reason: String,
     },
+    /// An approval was cancelled with a Discord button, confirmed with the
+    /// second press. The regular `TicketApprovalCancelled1` or
+    /// `LoginApprovalCancelled1` names the same Warpgate user.
+    ChatApprovalCancel {
+        /// "ticket" or "login"
+        kind: &'static str,
+        /// The request, or the login message's id
+        ref_id: Uuid,
+        discord_guild_id: String,
+        discord_user_id: String,
+        user_id: UserId,
+    },
+    /// A press of a Discord Cancel button (or of its confirm button) was
+    /// refused; `reason` says why. Fields that did not arrive in a valid
+    /// form, or were not looked up before the refusal, are empty.
+    ChatApprovalCancelRefused {
+        kind: &'static str,
+        ref_id: Option<Uuid>,
+        discord_guild_id: Option<String>,
+        discord_user_id: Option<String>,
+        user_id: Option<UserId>,
+        reason: String,
+    },
     DiscordUserLinked {
         discord_user_id: String,
         user_id: UserId,
@@ -1928,6 +1951,49 @@ impl AuditEvent {
                     reason = %reason,
                     related_users = %format_related_ids(&related),
                     "Discord login approval button press refused"
+                );
+            }
+            Self::ChatApprovalCancel {
+                kind,
+                ref_id,
+                discord_guild_id,
+                discord_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "ChatApprovalCancel1",
+                    kind = *kind,
+                    ref_id = %ref_id,
+                    via = "discord",
+                    discord_guild_id = %discord_guild_id,
+                    discord_user_id = %discord_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*user_id]),
+                    "Approval cancelled from Discord"
+                );
+            }
+            Self::ChatApprovalCancelRefused {
+                kind,
+                ref_id,
+                discord_guild_id,
+                discord_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "ChatApprovalCancelRefused1",
+                    kind = *kind,
+                    ref_id = ref_id.map(|id| id.to_string()),
+                    via = "discord",
+                    discord_guild_id = discord_guild_id.as_deref(),
+                    discord_user_id = discord_user_id.as_deref(),
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Discord cancel button press refused"
                 );
             }
             Self::DiscordUserLinked {
