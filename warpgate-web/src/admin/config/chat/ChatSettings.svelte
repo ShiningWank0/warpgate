@@ -21,8 +21,8 @@
         type ChatSettingsUpdate,
         type ChatSettingsView,
     } from 'admin/lib/api'
-    import { stringifyError } from 'common/errors'
     import BackgroundTaskStopped from 'admin/lib/BackgroundTaskStopped.svelte'
+    import { stringifyError } from 'common/errors'
 
     interface Props {
         integration: 'discord' | 'slack'

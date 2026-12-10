@@ -42,6 +42,14 @@ pub struct DiscordHttp {
     token: Secret<String>,
 }
 
+#[cfg(test)]
+impl DiscordHttp {
+    /// The bot token this client sends (tests only)
+    pub fn token(&self) -> &str {
+        self.token.expose_secret()
+    }
+}
+
 #[derive(Deserialize)]
 struct Created {
     id: String,

@@ -793,7 +793,7 @@ pub(crate) fn start(
             background_tasks::watch(&group, "notifications", async {
                 loop {
                     #[cfg(test)]
-                    if let Some(message) = TEST_PANIC.lock().ok().and_then(|mut m| m.take()) {
+                    if let Some(message) = test_panic(&bot) {
                         panic!("{message}");
                     }
                     if let Err(e) = notify::scan(&bot).await {
@@ -819,6 +819,18 @@ pub(crate) fn start(
     vec![gateway_task, events_task, notify_task]
 }
 
-/// A panic the notification loop raises on its next round (tests only)
+/// A panic the notification loop of the bot with this token raises on its
+/// next round: (token, message). Tests only; other bots leave it alone.
 #[cfg(test)]
-pub(crate) static TEST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub(crate) static TEST_PANIC: std::sync::Mutex<Option<(String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// The message of a [`TEST_PANIC`] meant for `bot`
+#[cfg(test)]
+fn test_panic(bot: &Bot) -> Option<String> {
+    let mut slot = TEST_PANIC.lock().ok()?;
+    if slot.as_ref()?.0 != bot.http.token() {
+        return None;
+    }
+    slot.take().map(|(_, message)| message)
+}

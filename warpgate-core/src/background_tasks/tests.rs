@@ -78,6 +78,13 @@ fn stops(entries: &Entries) -> Vec<HashMap<String, String>> {
         .collect()
 }
 
+/// A clean record for `CLEANUP`, so that one failing test does not fail
+/// the others. Called under [`ONE`].
+fn fresh() {
+    clear(CLEANUP);
+    set_scrub(CLEANUP, vec![]);
+}
+
 #[inline(never)]
 fn explode(message: &str) {
     panic!("{message}");
@@ -89,6 +96,7 @@ fn explode(message: &str) {
 #[tokio::test]
 async fn a_panic_is_one_entry_with_what_where_and_the_call_path() {
     let _one = ONE.lock().await;
+    fresh();
     let (entries, _guard) = audit();
     set_scrub(CLEANUP, vec![Secret::new("tok-123".to_string())]);
 
@@ -104,8 +112,11 @@ async fn a_panic_is_one_entry_with_what_where_and_the_call_path() {
     assert_eq!(entry["task"], "cleanup");
     assert_eq!(entry["part"], "test loop");
     assert_eq!(entry["error"], "boom [token]\nline two");
+    // The path as the build records it: `\` between the parts on Windows
     assert!(
-        entry["location"].contains("warpgate-core/src/background_tasks/tests.rs:"),
+        entry["location"]
+            .replace('\\', "/")
+            .contains("warpgate-core/src/background_tasks/tests.rs:"),
         "{entry:?}"
     );
     assert!(entry["backtrace"].contains("explode"), "{entry:?}");
@@ -126,6 +137,7 @@ async fn a_panic_is_one_entry_with_what_where_and_the_call_path() {
 #[tokio::test]
 async fn a_long_message_is_cut_for_the_page() {
     let _one = ONE.lock().await;
+    fresh();
     let (entries, _guard) = audit();
     let long = "x".repeat(SHOWN_MESSAGE * 3);
     let group = Group::new(CLEANUP);
@@ -142,6 +154,7 @@ async fn a_long_message_is_cut_for_the_page() {
 #[tokio::test]
 async fn stopped_on_purpose_reports_nothing() {
     let _one = ONE.lock().await;
+    fresh();
     let (entries, _guard) = audit();
 
     // Retired (settings changed, switched off), then the task returns
@@ -181,6 +194,7 @@ async fn stopped_on_purpose_reports_nothing() {
 #[tokio::test]
 async fn other_panics_are_not_stops() {
     let _one = ONE.lock().await;
+    fresh();
     let (entries, _guard) = audit();
     install_panic_hook();
     assert!(tokio::spawn(async { explode("elsewhere") }).await.is_err());
@@ -208,6 +222,7 @@ async fn other_panics_are_not_stops() {
 #[tokio::test]
 async fn a_kept_task_waits_to_be_started() {
     let _one = ONE.lock().await;
+    fresh();
     let (_entries, _guard) = audit();
     let made = Arc::new(AtomicUsize::new(0));
     let kept = tokio::spawn({

@@ -144,10 +144,10 @@ impl FakeApi {
             body: body.clone(),
         });
         // The tokens the fake workspace knows
-        let bot = [BOT_TOKEN, "xoxb-second-bot-token"]
+        let bot = [BOT_TOKEN, "xoxb-second-bot-token", STOP_BOT_TOKEN]
             .iter()
             .any(|t| auth == format!("Bearer {t}"));
-        let app = [APP_TOKEN, "xapp-second-app-token"]
+        let app = [APP_TOKEN, "xapp-second-app-token", STOP_APP_TOKEN]
             .iter()
             .any(|t| auth == format!("Bearer {t}"));
         match method {
@@ -1649,6 +1649,11 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
     supervisor.abort();
 }
 
+/// The tokens of the bot `a_stopped_task_is_shown_and_not_started_again`
+/// makes panic; no other test uses them.
+const STOP_BOT_TOKEN: &str = "xoxb-stop-test-token";
+const STOP_APP_TOKEN: &str = "xapp-stop-test-token";
+
 /// One supervisor at a time: they share the status and the record of stops.
 static SUPERVISOR: Mutex<()> = Mutex::const_new(());
 
@@ -1689,7 +1694,7 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
     };
     let agent = user(&db, "agent-ci", true).await;
     let listed = target(&db, "db-replica").await;
-    save(&db, json!({}), BOT_TOKEN, APP_TOKEN).await;
+    save(&db, json!({}), STOP_BOT_TOKEN, STOP_APP_TOKEN).await;
     let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
     let _conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
         .await
@@ -1700,7 +1705,11 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
     })
     .await;
 
-    *crate::TEST_PANIC.lock().unwrap() = Some(format!("posting broke with {BOT_TOKEN}\nand more"));
+    // Only this test's bot takes it: other tests run bots at the same time
+    *crate::TEST_PANIC.lock().unwrap() = Some((
+        STOP_BOT_TOKEN.into(),
+        format!("posting broke with {STOP_BOT_TOKEN}\nand more"),
+    ));
     eventually("stopped", || async {
         background_tasks::stopped(SLACK).is_some()
     })
@@ -1710,7 +1719,7 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
         stopped
             .location
             .as_deref()
-            .is_some_and(|l| l.contains("warpgate-slack/src/lib.rs:")),
+            .is_some_and(|l| l.replace('\\', "/").contains("warpgate-slack/src/lib.rs:")),
         "{stopped:?}"
     );
     assert_eq!(stopped.message, "posting broke with [token] and more");
@@ -1720,7 +1729,7 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
     let posts = fake.calls("chat.postMessage").await.len();
     request(&db, agent, listed).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
-    save(&db, json!({}), BOT_TOKEN, APP_TOKEN).await;
+    save(&db, json!({}), STOP_BOT_TOKEN, STOP_APP_TOKEN).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(fake.calls("chat.postMessage").await.len(), posts);
     assert_eq!(fake.calls("apps.connections.open").await.len(), 1);

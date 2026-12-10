@@ -27,9 +27,7 @@
 </script>
 
 <Alert color="danger">
-    <div>
-        Stopped by an unexpected error at {stopped.at.toLocaleString()}.
-    </div>
+    <div>Stopped by an unexpected error at {stopped.at.toLocaleString()}.</div>
     {#if stopped.location}
         <div><code>{stopped.location}</code></div>
     {/if}

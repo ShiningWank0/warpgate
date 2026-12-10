@@ -823,9 +823,21 @@ pub(crate) fn start_socket(bot: Arc<Bot>, net: net::Net, group: Arc<Group>) -> V
     vec![runner, events]
 }
 
-/// A panic the posting loop raises on its next round (tests only)
+/// A panic the posting loop of the bot with this bot token raises on its
+/// next round: (token, message). Tests only; other bots leave it alone.
 #[cfg(test)]
-pub(crate) static TEST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub(crate) static TEST_PANIC: std::sync::Mutex<Option<(String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// The message of a [`TEST_PANIC`] meant for `bot`
+#[cfg(test)]
+fn test_panic(bot: &Bot) -> Option<String> {
+    let mut slot = TEST_PANIC.lock().ok()?;
+    if slot.as_ref()?.0 != bot.api.bot_token() {
+        return None;
+    }
+    slot.take().map(|(_, message)| message)
+}
 
 /// Posts new requests and shows decisions, every few seconds and right after
 /// a decision made from Slack; also posts alerts and report notices.
@@ -834,7 +846,7 @@ pub(crate) fn start_posting(bot: Arc<Bot>, group: Arc<Group>) -> JoinHandle<()> 
         background_tasks::watch(&group, "posting", async {
             loop {
                 #[cfg(test)]
-                if let Some(message) = TEST_PANIC.lock().ok().and_then(|mut m| m.take()) {
+                if let Some(message) = test_panic(&bot) {
                     panic!("{message}");
                 }
                 if let Err(e) = notify::run_once(&bot).await {

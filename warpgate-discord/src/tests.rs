@@ -1456,18 +1456,21 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
     let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
     eventually("identify", || async { identify.lock().await.is_some() }).await;
 
-    *crate::TEST_PANIC.lock().unwrap() =
-        Some("notifications broke with stop-test-token\nand more".into());
+    // Only this test's bot takes it (its token is used nowhere else):
+    // other tests run bots at the same time
+    *crate::TEST_PANIC.lock().unwrap() = Some((
+        "stop-test-token".into(),
+        "notifications broke with stop-test-token\nand more".into(),
+    ));
     eventually("stopped", || async {
         background_tasks::stopped(DISCORD).is_some()
     })
     .await;
     let stopped = background_tasks::stopped(DISCORD).unwrap();
     assert!(
-        stopped
-            .location
-            .as_deref()
-            .is_some_and(|l| l.contains("warpgate-discord/src/lib.rs:")),
+        stopped.location.as_deref().is_some_and(|l| l
+            .replace('\\', "/")
+            .contains("warpgate-discord/src/lib.rs:")),
         "{stopped:?}"
     );
     assert_eq!(stopped.message, "notifications broke with [token] and more");
