@@ -57,6 +57,8 @@ impl Integration {
                 "alert_events",
                 "record_thread_comments",
                 "proxy",
+                "channels.login_approvals",
+                "posts.login_approvals",
             ],
             Self::Slack => &[
                 "enabled",

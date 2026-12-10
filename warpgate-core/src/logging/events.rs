@@ -580,6 +580,30 @@ pub enum AuditEvent {
         user_id: Option<UserId>,
         reason: String,
     },
+    /// A login's browser approval was approved or rejected with a Discord
+    /// button. The regular `SessionApprovalResolved1` names the same
+    /// Warpgate user as the one who decided.
+    ChatLoginDecision {
+        session_id: UserSessionId,
+        /// The user logging in
+        login_user_id: UserId,
+        approved: bool,
+        discord_guild_id: String,
+        discord_user_id: String,
+        user_id: UserId,
+    },
+    /// A press of a Discord login approval button was refused; `reason` says
+    /// why. Fields that did not arrive in a valid form, or were not looked up
+    /// before the refusal, are empty.
+    ChatLoginDecisionRefused {
+        /// The message's id, as its button names it
+        post_id: Option<Uuid>,
+        session_id: Option<UserSessionId>,
+        discord_guild_id: Option<String>,
+        discord_user_id: Option<String>,
+        user_id: Option<UserId>,
+        reason: String,
+    },
     DiscordUserLinked {
         discord_user_id: String,
         user_id: UserId,
@@ -1859,6 +1883,51 @@ impl AuditEvent {
                     reason = %reason,
                     related_users = %format_related_ids(&related),
                     "Discord button press refused"
+                );
+            }
+            Self::ChatLoginDecision {
+                session_id,
+                login_user_id,
+                approved,
+                discord_guild_id,
+                discord_user_id,
+                user_id,
+            } => {
+                info!(
+                    target: "audit",
+                    _type = "ChatLoginDecision1",
+                    session = %session_id,
+                    login_user_id = %login_user_id,
+                    approved = *approved,
+                    via = "discord",
+                    discord_guild_id = %discord_guild_id,
+                    discord_user_id = %discord_user_id,
+                    actor_user_id = %user_id,
+                    related_users = %format_related_ids(&[*login_user_id, *user_id]),
+                    "Login approval decided from Discord"
+                );
+            }
+            Self::ChatLoginDecisionRefused {
+                post_id,
+                session_id,
+                discord_guild_id,
+                discord_user_id,
+                user_id,
+                reason,
+            } => {
+                let related: Vec<UserId> = user_id.iter().copied().collect();
+                info!(
+                    target: "audit",
+                    _type = "ChatLoginDecisionRefused1",
+                    post_id = post_id.map(|id| id.to_string()),
+                    session = session_id.map(|id| id.to_string()),
+                    via = "discord",
+                    discord_guild_id = discord_guild_id.as_deref(),
+                    discord_user_id = discord_user_id.as_deref(),
+                    actor_user_id = user_id.map(|id| id.to_string()),
+                    reason = %reason,
+                    related_users = %format_related_ids(&related),
+                    "Discord login approval button press refused"
                 );
             }
             Self::DiscordUserLinked {

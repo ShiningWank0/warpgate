@@ -153,6 +153,29 @@ class TestChatSettings:
         assert resp.status_code == 200, resp.text
         assert _setting(resp.json(), "posts.alerts")["value"] is False
 
+        # Login approvals: a switch and a channel of their own, as in Slack
+        for path, channel in [
+            ("/discord/settings", "100000000000000009"),
+            ("/slack/settings", "C0LOGINS"),
+        ]:
+            view = call("GET", path).json()
+            assert _setting(view, "posts.login_approvals")["value"] is None
+            resp = call(
+                "PUT",
+                path,
+                json={
+                    "values": {
+                        "channels.login_approvals": channel,
+                        "posts.login_approvals": True,
+                    }
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            view = resp.json()
+            assert _setting(view, "channels.login_approvals")["value"] == channel
+            assert _setting(view, "posts.login_approvals")["value"] is True
+            assert _setting(view, "posts.login_approvals")["source"] == "web"
+
     def test_tokens_are_write_only(self, processes: ProcessManager):
         wg = _start(processes, DISCORD_FILE, SLACK_FILE)
         call = _caller(wg)
@@ -212,6 +235,12 @@ class TestChatSettings:
                 {"values": {"enabled": True, "posts.work_logs": True}},
             ),
             ("/slack/settings", {"values": {"channels.alerts": "#alerts"}}),
+            # Login approvals switched on need their channel; ids are checked
+            (
+                "/discord/settings",
+                {"values": {"enabled": True, "posts.login_approvals": True}},
+            ),
+            ("/discord/settings", {"values": {"channels.login_approvals": "#logins"}}),
             # Enabled without an approvals channel
             (
                 "/discord/settings",

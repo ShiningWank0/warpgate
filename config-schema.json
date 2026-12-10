@@ -34,6 +34,7 @@
         "channels": {
           "alerts": null,
           "approvals": null,
+          "login_approvals": null,
           "periodic_checks": null,
           "vulnerabilities": null,
           "work_logs": null
@@ -46,6 +47,7 @@
         "language": "en",
         "posts": {
           "alerts": null,
+          "login_approvals": null,
           "periodic_checks": null,
           "vulnerabilities": null,
           "work_logs": null
@@ -314,6 +316,14 @@
           ],
           "default": null
         },
+        "login_approvals": {
+          "description": "Logins waiting for their browser approval (SSH and other protocols),\nposted with the security key and Approve/Reject buttons once nothing\nelse is left to give. Unlike the other kinds, it is on only when set\nto `true` (a channel alone does not switch it on), and it then needs\n`channels.login_approvals`.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "periodic_checks": {
           "description": "Agent reports of kind `periodic_check` (title and link, never the body).",
           "type": [
@@ -360,6 +370,14 @@
           ],
           "default": null
         },
+        "login_approvals": {
+          "description": "Logins waiting for their browser approval (see\n`ChatPosts::login_approvals`). May be the approvals channel.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "periodic_checks": {
           "description": "Agent reports of kind `periodic_check`.",
           "type": [
@@ -388,7 +406,7 @@
       "additionalProperties": false
     },
     "DiscordConfig": {
-      "description": "The Discord integration: a bot inside Warpgate that connects out to\nDiscord's Gateway to post notifications and receive button presses.\nWarpgate opens no inbound endpoint for Discord. Off by default.\n\nThe bot token never goes in this file: it comes from the\n`WARPGATE_DISCORD_BOT_TOKEN` environment variable, or from a\n`secret://` reference to a configured secret backend in `bot_token`.",
+      "description": "The Discord integration: a bot inside Warpgate that connects out to\nDiscord's Gateway to post notifications and receive button presses.\nWith `posts.login_approvals` it also posts logins waiting for their\nbrowser approval, which linked administrators approve or reject with\nbuttons. Warpgate opens no inbound endpoint for Discord. Off by default.\n\nThe bot token never goes in this file: it comes from the\n`WARPGATE_DISCORD_BOT_TOKEN` environment variable, or from a\n`secret://` reference to a configured secret backend in `bot_token`.",
       "type": "object",
       "properties": {
         "admin_url": {
@@ -427,6 +445,7 @@
           "default": {
             "alerts": null,
             "approvals": null,
+            "login_approvals": null,
             "periodic_checks": null,
             "vulnerabilities": null,
             "work_logs": null
@@ -453,6 +472,7 @@
           "$ref": "#/$defs/ChatPosts",
           "default": {
             "alerts": null,
+            "login_approvals": null,
             "periodic_checks": null,
             "vulnerabilities": null,
             "work_logs": null

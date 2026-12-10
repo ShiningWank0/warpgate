@@ -16,6 +16,7 @@ macro_rules! with_every_entity {
             ChatIntegrationSettings,
             DiscordComment,
             DiscordCursor,
+            DiscordLoginPost,
             DiscordOutbox,
             DiscordPost,
             DiscordUserLink,

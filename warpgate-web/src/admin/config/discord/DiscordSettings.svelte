@@ -53,6 +53,16 @@
             label: 'Work logs channel ID',
             kind: 'text',
         },
+        {
+            key: 'posts.login_approvals',
+            label: 'Post login approvals',
+            kind: 'bool',
+        },
+        {
+            key: 'channels.login_approvals',
+            label: 'Login approvals channel ID',
+            kind: 'text',
+        },
         { key: 'alert_events', label: 'Alert events', kind: 'list' },
         {
             key: 'record_thread_comments',

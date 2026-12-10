@@ -560,6 +560,27 @@ mod tests {
             )
             .is_ok()
         );
+        // Login approvals: switched on, they need their channel
+        let refused =
+            check_saved::<Discord>(&discord, &json!({"posts": {"login_approvals": true}}), None)
+                .unwrap_err();
+        assert!(refused.contains("channels.login_approvals"), "{refused}");
+        assert!(
+            check_saved::<Discord>(
+                &discord,
+                &json!({"posts": {"login_approvals": true}, "channels": {"login_approvals": "100000000000000002"}}),
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            check_saved::<Discord>(
+                &discord,
+                &json!({"channels": {"login_approvals": "not-a-channel"}}),
+                None
+            )
+            .is_err()
+        );
         // Enabled without an approvals channel: refused
         discord.channels.approvals = None;
         let refused = check_saved::<Discord>(&discord, &json!({}), None).unwrap_err();

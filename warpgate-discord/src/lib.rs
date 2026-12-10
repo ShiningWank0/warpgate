@@ -7,6 +7,10 @@
 //! * lets linked people approve or deny the narrow class of requests the
 //!   operator allowed (see `warpgate_common::chat_approval_policy`), through
 //!   the same functions the admin interface uses,
+//! * when switched on, posts logins waiting for their browser approval (once
+//!   nothing else is left to give) with their security key, and lets linked
+//!   administrators who may approve sessions approve or reject them, through
+//!   the same function as the browser (see [`logins`]),
 //! * optionally records what people write in the threads under those
 //!   messages, so the discussion stays in Warpgate when Discord is gone.
 //!
@@ -21,6 +25,7 @@ mod gateway;
 mod http;
 mod interactions;
 mod lang;
+mod logins;
 mod net;
 mod notify;
 mod text;
@@ -34,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use url::Url;
@@ -66,6 +71,9 @@ pub(crate) struct Settings {
     pub periodic_checks_channel: Option<String>,
     pub vulnerabilities_channel: Option<String>,
     pub work_logs_channel: Option<String>,
+    /// Where logins waiting for their browser approval are posted; `None`
+    /// when login approvals are switched off
+    pub login_approvals_channel: Option<String>,
     pub alert_events: HashSet<String>,
     pub record_thread_comments: bool,
     /// Base of links into the admin interface, without a trailing slash.
@@ -151,6 +159,12 @@ impl Settings {
                 "vulnerabilities",
             )?,
             work_logs_channel: kind(&c.work_logs, p.work_logs, "work_logs")?,
+            // On only when switched on explicitly: a channel alone does not do it
+            login_approvals_channel: kind(
+                &c.login_approvals,
+                Some(p.login_approvals == Some(true)),
+                "login_approvals",
+            )?,
             alert_events: config.alert_events.iter().cloned().collect(),
             record_thread_comments: config.record_thread_comments,
             admin_url,
@@ -177,12 +191,22 @@ pub(crate) struct Bot {
     /// afresh (with the settings saved in the admin interface laid over it)
     /// through [`Bot::settings`].
     pub config: Arc<Mutex<WarpgateConfig>>,
+    /// Where a login decided from Discord is delivered at once and announced
+    /// to the cluster, as from the browser. Without it (tests), the decision
+    /// is still recorded and every node's sweep delivers it.
+    pub services: Option<Services>,
+    /// Wakes the notification loop, so that a decided login's message shows
+    /// the result now rather than at the next scan.
+    pub wake: Notify,
     /// The settings at start. Only what cannot change without reconnecting
     /// comes from here: the Gateway intents (a change reconnects, see
     /// [`spawn`]).
     pub started: Settings,
     /// The bot's own user id, once READY arrived; its messages are not comments.
     pub bot_user_id: RwLock<Option<String>>,
+    /// The application's id Discord named in this connection's READY. Until
+    /// it is known, every press of a login button is refused.
+    pub application_id: RwLock<Option<String>>,
     /// Whether a configuration that does not validate was already reported.
     pub reported_invalid: std::sync::atomic::AtomicBool,
     /// Set when this connection was replaced or stopped: from then on it
@@ -413,6 +437,7 @@ pub(crate) struct Ctx {
     pub db: DatabaseConnection,
     pub config: Arc<Mutex<WarpgateConfig>>,
     pub secrets: Arc<dyn SecretResolver>,
+    pub services: Option<Services>,
     /// The REST base and Gateway URL in tests
     #[cfg(test)]
     pub test: Option<(Url, String)>,
@@ -473,8 +498,11 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         db: ctx.db.clone(),
         http,
         config: ctx.config.clone(),
+        services: ctx.services.clone(),
+        wake: Notify::new(),
         started: wanted.settings.clone(),
         bot_user_id: RwLock::new(None),
+        application_id: RwLock::new(None),
         reported_invalid: std::sync::atomic::AtomicBool::new(false),
         retired: std::sync::atomic::AtomicBool::new(false),
         problem: std::sync::Mutex::new(None),
@@ -493,6 +521,7 @@ pub async fn spawn(services: &Services) {
         db: services.db.clone(),
         config: services.config.clone(),
         secrets: services.secret_backends.clone(),
+        services: Some(services.clone()),
         #[cfg(test)]
         test: None,
     })
@@ -659,8 +688,12 @@ pub(crate) fn start(
         async move {
             while let Some(event) = events_rx.recv().await {
                 match event {
-                    gateway::Event::Ready { bot_user_id } => {
+                    gateway::Event::Ready {
+                        bot_user_id,
+                        application_id,
+                    } => {
                         *bot.bot_user_id.write().await = Some(bot_user_id);
+                        *bot.application_id.write().await = application_id;
                     }
                     gateway::Event::Interaction(data) => {
                         // Each press is answered on its own, so a slow one does not hold others up
@@ -691,7 +724,12 @@ pub(crate) fn start(
                 if let Err(e) = notify::deliver_due(&bot).await {
                     warn!(error = %e, "Discord notification delivery failed");
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                if let Some(s) = bot.settings().await
+                    && let Err(e) = logins::run_once(&bot, &s).await
+                {
+                    warn!(error = %e, "Discord login approvals failed");
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), bot.wake.notified()).await;
             }
         }
     });
