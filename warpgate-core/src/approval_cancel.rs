@@ -211,6 +211,43 @@ pub async fn role_approvals_in_force(
         .collect())
 }
 
+/// The shortest audit log retention (seconds) that keeps the audit log of
+/// every role request whose approval is in force until its grant ends: over
+/// those approvals, the longest time from the filing of the request to the
+/// end of the grant, rounded up to a whole second. `None` with no approval
+/// in force. Same filter as [`role_approvals_in_force`]
+pub async fn audit_retention_needed(
+    db: &impl ConnectionTrait,
+) -> Result<Option<i64>, sea_orm::DbErr> {
+    let running: Vec<(Uuid, OffsetDateTime)> = RoleRequestGrant::Entity::find()
+        .filter(RoleRequestGrant::Column::EndsAt.gt(OffsetDateTime::now_utc()))
+        .filter(RoleRequestGrant::Column::CancelledAt.is_null())
+        .select_only()
+        .column(RoleRequestGrant::Column::RequestId)
+        .column(RoleRequestGrant::Column::EndsAt)
+        .into_tuple()
+        .all(db)
+        .await?;
+    let filed: HashMap<Uuid, OffsetDateTime> = TicketRequest::Entity::find()
+        .filter(TicketRequest::Column::Id.is_in(running.iter().map(|(id, _)| *id)))
+        .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Approved))
+        .select_only()
+        .column(TicketRequest::Column::Id)
+        .column(TicketRequest::Column::Created)
+        .into_tuple()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(running
+        .into_iter()
+        .filter_map(|(id, ends)| {
+            let span = ends - *filed.get(&id)?;
+            Some(span.whole_seconds() + i64::from(span.subsec_nanoseconds() > 0))
+        })
+        .max())
+}
+
 /// The browser approvals of logins in force now (so can be cancelled):
 /// their connection is open, or they may still be reused. Oldest first.
 pub async fn login_approvals_in_force(

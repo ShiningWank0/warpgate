@@ -99,7 +99,11 @@ async fn audit_retention_seconds(
     db: &sea_orm::DatabaseConnection,
 ) -> Result<i64, WarpgateError> {
     let log = crate::setting_overrides::log_from(config, db).await?;
-    Ok(i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX))
+    Ok(seconds(&log))
+}
+
+fn seconds(log: &warpgate_common::LogConfig) -> i64 {
+    i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX)
 }
 
 /// The roles this user could request now, by name. Empty when ticket
@@ -502,11 +506,18 @@ pub async fn approve_ticket_request(
     shown_digest: Option<&str>,
     via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
-    // Read before the write transaction: a retention changed while this
-    // runs is harmless, since the cleanup keeps a request whose approval is
-    // in force
-    let retention = audit_retention_seconds(config, db).await?;
+    // The file's value before the write transaction, so that the
+    // configuration mutex is never awaited inside it
+    let file_log = config.lock().await.store.log.clone();
     let txn = begin_write(db).await?;
+    // The saved value, read first in the write transaction with the
+    // parameters row locked until the commit (after the grant is written).
+    // A shorter retention saved in the admin interface either applies to
+    // this grant or waits for it and sees it (the save is refused while it
+    // would delete the audit log of a grant in force:
+    // `approval_cancel::audit_retention_needed`). The first lock this
+    // transaction takes, so it is never part of a lock cycle
+    let retention = seconds(&crate::setting_overrides::log_over_for_update(file_log, &txn).await?);
 
     let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))

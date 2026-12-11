@@ -17,7 +17,8 @@
     } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'
     import {
-        formatSeconds,
+        describeFailure,
+        durationText,
         parseDuration,
         SETTING_KINDS,
     } from './operationalSettings'
@@ -90,8 +91,8 @@
             }
         }
         if (seconds < kind.min || seconds > kind.max) {
-            const min = formatSeconds(kind.min)
-            const max = formatSeconds(kind.max)
+            const min = durationText(kind.min)
+            const max = durationText(kind.max)
             return { refused: __t(`Must be between ${min} and ${max}.`) }
         }
         return { value: text }
@@ -131,6 +132,15 @@
         return { values }
     }
 
+    /** Why a save failed, in the page's language when it is a refusal */
+    function failure(e: unknown): Promise<string> {
+        const labels: Record<string, string> = {}
+        for (const field of fields) {
+            labels[field.key] = field.label
+        }
+        return describeFailure(e, labels, stringifyError)
+    }
+
     async function load() {
         error = null
         try {
@@ -151,7 +161,7 @@
             )
             saved = true
         } catch (e) {
-            error = await stringifyError(e)
+            error = await failure(e)
         }
     }
 
@@ -168,7 +178,7 @@
             showRow(next, key)
             saved = true
         } catch (e) {
-            error = await stringifyError(e)
+            error = await failure(e)
         }
     }
 

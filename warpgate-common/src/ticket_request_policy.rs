@@ -226,6 +226,19 @@ pub const fn granted_expiry(existing: Assignment, grant_ends: i64) -> Option<i64
     }
 }
 
+/// Whether an administrator may save `new` as the audit log retention
+/// (seconds) while `current` is in force. `needed` is the longest time from
+/// the filing of a request to the end of its grant over the approvals in
+/// force, `None` with none: a shorter retention would delete the audit log
+/// of a grant before it ends. A retention that is not shorter than the one
+/// in force is always accepted, even below `needed`
+pub const fn may_save_audit_retention(new: i64, current: i64, needed: Option<i64>) -> bool {
+    match needed {
+        Some(needed) if new < needed => new >= current,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,5 +388,23 @@ mod tests {
         assert_eq!(granted_expiry(Assignment::Until(50), 100), Some(100));
         assert_eq!(granted_expiry(Assignment::Until(100), 100), None);
         assert_eq!(granted_expiry(Assignment::Until(150), 100), None);
+    }
+
+    #[test]
+    fn a_shorter_audit_retention_keeps_the_grants_in_force_logged() {
+        // No approval in force: anything
+        assert!(may_save_audit_retention(86400, YEAR, None));
+        // Shorter, at or above the needed retention
+        assert!(may_save_audit_retention(7 * 86400, YEAR, Some(7 * 86400)));
+        assert!(may_save_audit_retention(8 * 86400, YEAR, Some(7 * 86400)));
+        // Shorter and below it
+        assert!(!may_save_audit_retention(
+            7 * 86400 - 1,
+            YEAR,
+            Some(7 * 86400)
+        ));
+        // Not shorter: always, even below the needed retention
+        assert!(may_save_audit_retention(86400, 86400, Some(7 * 86400)));
+        assert!(may_save_audit_retention(2 * 86400, 86400, Some(7 * 86400)));
     }
 }
