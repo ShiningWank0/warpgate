@@ -156,6 +156,7 @@ mod mfork00034_ticket_request_expiry;
 mod mfork00035_drop_ticket_request_notifications;
 mod mfork00036_setting_overrides;
 mod mfork00037_log_stored_at;
+mod mfork00038_outbox_event_at;
 
 pub(crate) mod helpers;
 
@@ -309,6 +310,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00035_drop_ticket_request_notifications::Migration),
             Box::new(mfork00036_setting_overrides::Migration),
             Box::new(mfork00037_log_stored_at::Migration),
+            Box::new(mfork00038_outbox_event_at::Migration),
         ]
     }
 }
@@ -550,7 +552,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 27] = [
+    const FORK_AFTER_V0311: [&str; 28] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -578,6 +580,7 @@ mod tests {
         "mfork00035_drop_ticket_request_notifications",
         "mfork00036_setting_overrides",
         "mfork00037_log_stored_at",
+        "mfork00038_outbox_event_at",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:
