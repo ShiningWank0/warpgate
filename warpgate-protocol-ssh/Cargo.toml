@@ -43,8 +43,8 @@ warpgate-tls = { path = "../warpgate-tls" }
 zeroize = { version = "^1.5", default-features = false }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-warpgate-core = { path = "../warpgate-core", features = ["test-support"] }
 serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+warpgate-core = { path = "../warpgate-core", features = ["test-support"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }
