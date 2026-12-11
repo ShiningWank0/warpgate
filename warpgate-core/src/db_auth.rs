@@ -237,6 +237,14 @@ async fn authorize_user<T: DbAuthTransport>(
     let mut auth_ok = Some(auth_ok);
 
     loop {
+        // Also the first thing after a bypass and after a wait for the web
+        // approval: a state past its timeout is not taken as accepted
+        if services.refuse_timed_out_login(&state_arc).await {
+            warn!(protocol = %T::PROTOCOL, "Login state timed out");
+            transport.send_denied().await?;
+            return Ok(None);
+        }
+
         let verification = state_arc.lock().await.verify();
 
         match verification {
@@ -301,6 +309,14 @@ async fn authorize_user<T: DbAuthTransport>(
                     transport.send_denied().await?;
                     return Ok(None);
                 };
+
+                // The prompt can take any time: no password is evaluated on a
+                // state past its timeout, nor counted as a failed attempt
+                if services.refuse_timed_out_login(&state_arc).await {
+                    warn!(protocol = %T::PROTOCOL, "Login state timed out");
+                    transport.send_denied().await?;
+                    return Ok(None);
+                }
 
                 let outcome = submit_credential(
                     &mut *state_arc.lock().await,
@@ -404,4 +420,145 @@ async fn record_password_failure(
             credential_type: "password".to_owned(),
         })
         .await;
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::TIMEOUT;
+    use crate::approvals::tests::audit_events;
+    use crate::approvals::tests::delivery::timed_out_events;
+    use crate::test_support::{sqlite_services, user_with_password};
+
+    /// A client whose password arrives `password_after` into the login, and
+    /// which cannot show the web-approval prompt (so a login that reaches the
+    /// prompt ends there).
+    struct SlowClient {
+        password: String,
+        password_after: Duration,
+        reached_approval: bool,
+        denied: usize,
+    }
+
+    impl DbAuthTransport for SlowClient {
+        type Error = WarpgateError;
+
+        const PROTOCOL: Protocol = Protocol::Postgres;
+        const SUPPORTS_WEB_APPROVAL: bool = true;
+
+        async fn prompt_password(&mut self) -> Result<Option<Secret<String>>, WarpgateError> {
+            // Paused only to move the clock; the database runs on real time
+            tokio::time::pause();
+            tokio::time::advance(self.password_after).await;
+            tokio::time::resume();
+            Ok(Some(Secret::new(self.password.clone())))
+        }
+
+        async fn send_auth_ok(&mut self, _permit: AuthOkPermit) -> Result<(), WarpgateError> {
+            Ok(())
+        }
+
+        async fn external_url(&mut self) -> Result<Url, WarpgateError> {
+            Url::parse("https://warpgate.test/").map_err(|e| WarpgateError::Other(e.into()))
+        }
+
+        async fn send_web_approval_prompt(
+            &mut self,
+            _url: &Url,
+            _identification_string: &str,
+        ) -> Result<bool, WarpgateError> {
+            self.reached_approval = true;
+            Ok(false)
+        }
+
+        async fn send_denied(&mut self) -> Result<(), WarpgateError> {
+            self.denied += 1;
+            Ok(())
+        }
+    }
+
+    /// Which password the client sends
+    enum Sends {
+        TheUsersPassword,
+        AWrongPassword,
+    }
+
+    /// Returns the client, and the session's authentication-failed events
+    /// for a timed-out state and for a wrong credential.
+    async fn login_with_password_after(
+        sends: Sends,
+        password_after: Duration,
+    ) -> (SlowClient, usize, usize) {
+        audit_events();
+        let services = sqlite_services().await.unwrap();
+        let (_, users_password) = user_with_password(
+            &services,
+            "someone",
+            serde_json::json!({"postgres": ["password", "web"]}),
+        )
+        .await
+        .unwrap();
+        let password = match sends {
+            Sends::TheUsersPassword => users_password,
+            Sends::AWrongPassword => {
+                let wrong = Uuid::new_v4().to_string();
+                assert_ne!(wrong, users_password);
+                wrong
+            }
+        };
+        let session_id = UserSessionId(Uuid::new_v4());
+        let remote_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut client = SlowClient {
+            password,
+            password_after,
+            reached_approval: false,
+            denied: 0,
+        };
+
+        let approved = run_db_authorization(
+            &mut client,
+            &services,
+            session_id,
+            AuthSelector::User {
+                username: "someone".into(),
+                target_name: "a-target".into(),
+            },
+            remote_ip,
+        )
+        .await
+        .unwrap();
+        assert!(approved.is_none());
+        let invalid = crate::approvals::tests::audited_for(session_id, "UserAuthenticationFailed1")
+            .iter()
+            .filter(|values| values.get("reason").map(String::as_str) == Some("invalid credential"))
+            .count();
+        (client, timed_out_events(session_id), invalid)
+    }
+
+    #[tokio::test]
+    async fn a_password_just_before_the_state_s_timeout_is_taken() {
+        let (client, timed_out, _) =
+            login_with_password_after(Sends::TheUsersPassword, *TIMEOUT - Duration::from_secs(1))
+                .await;
+        // Past the password, at the approval
+        assert!(client.reached_approval);
+        assert_eq!(client.denied, 1);
+        assert_eq!(timed_out, 0);
+    }
+
+    #[tokio::test]
+    async fn a_password_after_the_state_s_timeout_is_refused_before_it_is_checked() {
+        // A wrong password, so that evaluating it would leave a trace
+        let (client, timed_out, invalid) =
+            login_with_password_after(Sends::AWrongPassword, *TIMEOUT).await;
+        assert!(!client.reached_approval);
+        assert_eq!(client.denied, 1);
+        assert_eq!(timed_out, 1);
+        assert_eq!(invalid, 0, "the password must not be evaluated");
+    }
 }

@@ -1259,7 +1259,10 @@ pub(crate) fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>
 }
 
 /// The audit events of one `_type` recorded for one session.
-fn audited_for(session_id: UserSessionId, event_type: &str) -> Vec<HashMap<&'static str, String>> {
+pub(crate) fn audited_for(
+    session_id: UserSessionId,
+    event_type: &str,
+) -> Vec<HashMap<&'static str, String>> {
     let session = session_id.0.to_string();
     audit_events()
         .lock()
@@ -1529,6 +1532,70 @@ pub(crate) mod delivery {
         );
     }
 
+    /// Advertises a web-approval question for a fresh SSH login state, moves
+    /// the clock by `age`, and records and delivers an approval of it. The
+    /// clock is paused only to move it, so the database runs on real time.
+    async fn approve_at_age(age: std::time::Duration) -> (AuthResult, bool) {
+        let db = migrated_db().await;
+        let services = test_services(&db).await;
+        let session_id = UserSessionId(Uuid::new_v4());
+        let user = test_user();
+
+        let state_arc = services.auth_state_store.lock().await.create(
+            &session_id,
+            &user,
+            Protocol::Ssh,
+            "beta",
+            Box::new(RequireWebApproval),
+            None,
+        );
+        advertise_row_on(
+            &db,
+            services.cluster.node_id,
+            session_id,
+            &user_subject(session_id, &user, "beta"),
+        )
+        .await;
+
+        tokio::time::pause();
+        tokio::time::advance(age).await;
+        tokio::time::resume();
+
+        // The approver's press is recorded either way: the row is still pending
+        assert!(decide(&db, session_id, "beta").await);
+        services
+            .apply_recorded_user_decision(&session_id)
+            .await
+            .unwrap();
+        let consumed = user_row(&db, session_id, "beta")
+            .await
+            .consumed_at
+            .is_some();
+        let result = state_arc.lock().await.verify();
+        (result, consumed)
+    }
+
+    #[tokio::test]
+    async fn an_approval_just_before_the_login_state_timeout_is_delivered() {
+        let (result, consumed) =
+            approve_at_age(*crate::TIMEOUT - std::time::Duration::from_secs(1)).await;
+        assert!(matches!(result, AuthResult::Accepted { .. }));
+        assert!(consumed);
+    }
+
+    /// The state is still stored (no cleanup loop, no `create` since), and the
+    /// waiting connection still holds it: only its age keeps the approval out.
+    #[tokio::test]
+    async fn security_invariant_an_approval_after_the_login_state_timeout_does_not_log_in() {
+        let (result, consumed) = approve_at_age(*crate::TIMEOUT).await;
+        assert!(matches!(
+            result,
+            AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval)
+        ));
+        // Picked up all the same, so it is not offered again
+        assert!(consumed);
+    }
+
     /// A fresh attempt on the same connection can take the session's state
     /// over for a different user. An answer given about the previous user's
     /// login must not satisfy the new user's — same session, same target,
@@ -1654,6 +1721,95 @@ pub(crate) mod delivery {
         );
         // A settled ask is not put back up by a late advertiser.
         assert!(!advertise_user_request(&db, node, &state_arc).await.unwrap());
+    }
+
+    /// What SSH runs at each Enter on the login state its connection holds
+    /// (`try_auth_eager`): deliver the decisions recorded for the session,
+    /// then look for a remembered approval. Here the one approval there is
+    /// is the browser's answer to this very login, given with "remember", and
+    /// recorded once the state is `age` old.
+    async fn enter_after_a_remembered_approval_at_age(age: Duration) -> (AuthResult, usize) {
+        super::audit_events();
+        let db = migrated_db().await;
+        let services = test_services(&db).await;
+        allow_web_approval_caching(&db).await;
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+
+        let state_arc = services.auth_state_store.lock().await.create(
+            &session_id,
+            &user,
+            Protocol::Ssh,
+            "a-target",
+            Box::new(RequireWebApproval),
+            remembered_ip(),
+        );
+        assert!(
+            advertise_user_request(&db, services.cluster.node_id, &state_arc)
+                .await
+                .unwrap()
+        );
+
+        // Paused only to move the clock; the database runs on real time
+        tokio::time::pause();
+        tokio::time::advance(age).await;
+        tokio::time::resume();
+
+        assert!(
+            record_decision(
+                &db,
+                session_id,
+                ApprovalKind::User,
+                "a-target",
+                ApprovalDecision::Approved(ApprovalScope::Target),
+                ApprovalActor {
+                    username: Some(user.username.clone()),
+                    user_id: user.id,
+                },
+            )
+            .await
+            .unwrap()
+        );
+
+        services
+            .apply_recorded_user_decision(&session_id)
+            .await
+            .unwrap();
+        services.try_web_approval_bypass(&state_arc).await.unwrap();
+        // The next Enter does the same again
+        services.try_web_approval_bypass(&state_arc).await.unwrap();
+        let result = state_arc.lock().await.verify();
+        (result, timed_out_events(session_id))
+    }
+
+    /// The authentication-failed events recorded for the session because its
+    /// login state was past its timeout.
+    pub(crate) fn timed_out_events(session_id: UserSessionId) -> usize {
+        super::audited_for(session_id, "UserAuthenticationFailed1")
+            .iter()
+            .filter(|values| values.get("reason").map(String::as_str) == Some("login timed out"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_held_login_state_takes_an_approval_just_before_its_timeout() {
+        let (result, timed_out) =
+            enter_after_a_remembered_approval_at_age(*crate::TIMEOUT - Duration::from_secs(1))
+                .await;
+        assert!(matches!(result, AuthResult::Accepted { .. }));
+        assert_eq!(timed_out, 0);
+    }
+
+    /// The connection still holds the state, and the approval is a
+    /// remembered one matching it: neither delivery nor the remembered
+    /// approval may log it in once the state is past its timeout. The login
+    /// is refused instead, and that is recorded once.
+    #[tokio::test]
+    async fn security_invariant_a_late_approval_does_not_log_in_a_held_login_state() {
+        let (result, timed_out) = enter_after_a_remembered_approval_at_age(*crate::TIMEOUT).await;
+        // Refused, and recorded once for the two attempts
+        assert!(matches!(result, AuthResult::Rejected));
+        assert_eq!(timed_out, 1);
     }
 
     /// With the approval remembered, the login is settled before any request

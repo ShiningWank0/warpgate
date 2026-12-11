@@ -34,6 +34,8 @@ mod services;
 pub mod setting_overrides;
 pub mod shown_role;
 mod state;
+#[cfg(any(feature = "test-support", all(test, feature = "sqlite")))]
+pub mod test_support;
 pub mod ticket_requests;
 pub mod ui_language;
 pub mod user_sessions;

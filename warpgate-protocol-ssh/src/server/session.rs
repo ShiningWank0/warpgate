@@ -317,6 +317,88 @@ fn gate_decision(access: &GateAccess, kind: SshChannelKind, exec: Option<&[u8]>)
     }
 }
 
+/// Refuses the attempt when the login state this connection holds is past its
+/// timeout (see `Services::refuse_timed_out_login`), and drops it, so that the
+/// next attempt on the connection starts a new one with every credential again.
+/// Nothing is evaluated on the refused state, so no failed attempt is counted.
+async fn refuse_timed_out_state(
+    services: &Services,
+    held: &mut Option<(Arc<Mutex<AuthState>>, String)>,
+    state_arc: &Arc<Mutex<AuthState>>,
+) -> bool {
+    if !services.refuse_timed_out_login(state_arc).await {
+        return false;
+    }
+    *held = None;
+    true
+}
+
+#[cfg(test)]
+mod timed_out_state_tests {
+    use std::time::Duration;
+
+    use uuid::Uuid;
+    use warpgate_common::auth::{AuthResult, CredentialKind};
+    use warpgate_common::{Protocol, UserSessionId};
+    use warpgate_core::TIMEOUT;
+    use warpgate_core::test_support::{sqlite_services, user_with_password};
+
+    use super::refuse_timed_out_state;
+
+    /// A connection holding the login state it created, `age` later.
+    /// Returns whether the attempt was refused, whether the connection still
+    /// holds the state, and the state's result.
+    async fn attempt_at_age(age: Duration) -> (bool, bool, AuthResult) {
+        let services = sqlite_services().await.unwrap();
+        user_with_password(
+            &services,
+            "someone",
+            serde_json::json!({"ssh": ["password", "web"]}),
+        )
+        .await
+        .unwrap();
+        let session_id = UserSessionId(Uuid::new_v4());
+        let state = services
+            .create_auth_state(
+                &session_id,
+                "someone",
+                Protocol::Ssh,
+                "a-target",
+                &[CredentialKind::Password, CredentialKind::WebUserApproval],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let mut held = Some((state.clone(), "a-target".to_owned()));
+
+        // Paused only to move the clock; the database runs on real time
+        tokio::time::pause();
+        tokio::time::advance(age).await;
+        tokio::time::resume();
+
+        let refused = refuse_timed_out_state(&services, &mut held, &state).await;
+        let result = state.lock().await.verify();
+        (refused, held.is_some(), result)
+    }
+
+    #[tokio::test]
+    async fn a_held_state_just_before_its_timeout_is_used() {
+        let (refused, still_held, result) = attempt_at_age(*TIMEOUT - Duration::from_secs(1)).await;
+        assert!(!refused);
+        assert!(still_held);
+        assert!(matches!(result, AuthResult::Need(_)));
+    }
+
+    #[tokio::test]
+    async fn a_held_state_past_its_timeout_is_refused_and_dropped() {
+        let (refused, still_held, result) = attempt_at_age(*TIMEOUT).await;
+        assert!(refused);
+        assert!(!still_held);
+        assert!(matches!(result, AuthResult::Rejected));
+    }
+}
+
 fn session_debug_tag(id: &UserSessionId, remote_address: &SocketAddr) -> String {
     format!("[{id} - {remote_address}]")
 }
@@ -3354,6 +3436,10 @@ impl ServerSession {
                             .and_then(Self::rate_limited_credential_type),
                     )
                     .await?;
+                // Before any credential is evaluated on the held state
+                if refuse_timed_out_state(&self.services, &mut self.auth_state, &state_arc).await {
+                    return Ok(AuthResult::Rejected);
+                }
                 let mut state = state_arc.lock().await;
 
                 if let Some(credential) = credential {
