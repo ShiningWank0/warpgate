@@ -97,6 +97,7 @@ flowchart LR
 | 申請の期間の検証（60秒以上、上限以下、監査ログの保存期間以下、必ず期限がある） | `ticket_request_policy.rs` の `requested_duration`、`max_duration`、`shown_maximum`。保存期間は設定中の値（`setting_overrides::log_from`）を読む | Kani、Rust、SQLite、e2e |
 | 承認時の期間の再上限（その時点の上限、申請から監査ログの保存期間が過ぎる時刻まで。残りが60秒未満なら拒否） | `ticket_request_policy.rs` の `grant_duration` | Kani、SQLite |
 | 承認が有効な申請を保存期間の削除で消さない | `warpgate-core/src/db/mod.rs` の `cleanup_db`（削除の文に、有効な付与の申請を除く条件を付ける） | SQLite（`the_cleanup_keeps_a_request_whose_approval_is_in_force`）。DB の条件なので証明の範囲外 |
+| 承認が有効な間、監査ログの保存期間をその申請の監査ログが付与の終わりより前に消える長さへ縮めて保存しない（値の保存と設定ファイルの値への戻しの両方。長くする保存は常に受け付ける。設定ファイルで縮めた値は対象外） | `ticket_request_policy.rs` の `may_save_audit_retention`。必要な長さは `approval_cancel::audit_retention_needed`（有効な付与のうち、申請から付与の終わりまでの最長）。判定と保存は `warpgate-admin/src/api/operational_settings.rs` の `save` で1つの書き込みトランザクション。承認も保存期間を自分の書き込みトランザクションの中で読む | Kani、SQLite、e2e |
 | 承認でロールの割り当てに書く期限（縮めない、期限なしにしない） | `ticket_request_policy.rs` の `granted_expiry`。割り当ての行を書き込みトランザクションの中で読む（PostgreSQL・MySQL は `FOR UPDATE`） | Kani、SQLite |
 | 期間から期限の時刻への計算（ちょうどその期間か拒否。丸めや飽和をしない、パニックしない） | `warpgate-core/src/ticket_requests.rs` の `grant_end` | Rust（`grant_end_is_total_and_exact`）。`time` クレートの日時は Kani の範囲外 |
 | 誰が申請を決定できるか | `warpgate-admin/src/api/ticket_requests_detail.rs`（`TicketRequestsManage` 権限） | e2e。証明の範囲外 |
@@ -147,7 +148,7 @@ Kani は実行時に呼ぶ [チケットの判定](../warpgate-common/src/ticket
 | `ssh_session_deadline` | 単調時計の時刻を `u64` の全値で表す。比較だけを使うので、実行時の Tokio の単調時計と順序が同じであることを前提にする |
 | `ssh_channel_policy` | 11 個のスイッチの全組み合わせと全種類。メニューの再確認は要求 2 件まで。要求から種類への対応は範囲外 |
 | `mfa_policy` | 検証済みかどうかと、出せる要素があるかどうかの真偽値の全組み合わせ。認証要素の集合から真偽値への変換（`MfaEnforcementPolicy`）は範囲外で、Rust のテストで 5 種類の要素の全部分集合を確かめる |
-| `ticket_requests` | 真偽値の全組み合わせ、期間と上限は `Option<i64>` の全値、監査ログの保存期間と承認時の残り時間は `i64` の全値、既存の割り当ては 3 種類（なし・期限なし・期限付きで期限は `i64` の全値）。ロールを持つか、条件のロールを持つか、申請できるロールかは呼び出し側の DB 照会の結果を前提にする。期間から期限の時刻を計算する部分（`grant_end`）は範囲外で、Rust のテストで扱う（上の表） |
+| `ticket_requests` | 真偽値の全組み合わせ、期間と上限は `Option<i64>` の全値、監査ログの保存期間（保存する値と設定中の値）と承認時の残り時間は `i64` の全値、必要な保存期間は `Option<i64>` の全値、既存の割り当ては 3 種類（なし・期限なし・期限付きで期限は `i64` の全値）。ロールを持つか、条件のロールを持つか、申請できるロールかは呼び出し側の DB 照会の結果を前提にする。期間から期限の時刻を計算する部分（`grant_end`）は範囲外で、Rust のテストで扱う（上の表） |
 | `chat_approval` | 真偽値の全組み合わせ、申請時間は `Option<u32>`（DB の `i64` からの変換は表せない値を拒否する関数ごと検証）の全値。紐づけと権限の有無は呼び出し側の DB 照会の結果を前提にする |
 | `chat_login_approval` | 真偽値の全組み合わせ。紐づけと権限の有無、残りがブラウザー承認だけか、エージェントかは呼び出し側の DB 照会の結果を前提にする。専用のジョブ（`KANI_SUITE=login`）で 1 本ずつ実行し、最悪の合計はハーネス 4 本 + 変異 6 件で 50 分（ジョブの上限は 60 分） |
 | `agent_policy` | 時刻は UTC 秒の `i64`（使用判定はナノ秒の `i128`）、上限は `u64` の全値。報告は題名と本文を測った結果（真偽値と `usize`、件数は `u64`）の全値で、文字列の測り方（`measure_report`）は Rust のテストで扱う |

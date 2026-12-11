@@ -56,6 +56,15 @@ pub(crate) async fn log_from(
     config: &Mutex<WarpgateConfig>,
     db: &DatabaseConnection,
 ) -> Result<LogConfig, WarpgateError> {
+    log_in(config, db).await
+}
+
+/// [`log_from`] on any connection, such as a write transaction that must
+/// see the value saved last
+pub(crate) async fn log_in<C: ConnectionTrait>(
+    config: &Mutex<WarpgateConfig>,
+    db: &C,
+) -> Result<LogConfig, WarpgateError> {
     let mut log = config.lock().await.store.log.clone();
     load(db).await?.apply_log(&mut log);
     Ok(log)

@@ -41,7 +41,12 @@ is deleted for good:
   provider sync records, and ticket requests other than those of tickets
   still in use and those whose approval is still in force. A ticket request
   cannot ask for longer than this retention, and an approval's grant ends
-  before the request is deleted.
+  before the request is deleted. While an approval is in force, a shorter
+  value cannot be saved (or reset to a shorter file value) if it would
+  delete the audit log of that request before its grant ends; the refusal
+  states the shortest value accepted. A longer value is always accepted. A
+  shorter value in the configuration file is not checked: it applies when
+  the file is read again.
 - `agents.reports.retention`: agent reports.
 
 Shortening a retention therefore deletes everything older than the new value

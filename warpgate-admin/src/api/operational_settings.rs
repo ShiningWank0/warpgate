@@ -5,7 +5,11 @@
 //!
 //! Viewing and changing them takes the instance settings permission
 //! (`ConfigEdit`). A change is recorded like any other change to the
-//! parameters row (`ResourceChanged1`).
+//! parameters row (`ResourceChanged1`); a refused save is not recorded.
+//!
+//! While a ticket request's approval is in force, the audit log retention
+//! cannot be shortened below the time from the filing of the request to the
+//! end of its grant, so that the audit log of a grant outlasts it.
 
 use std::collections::BTreeMap;
 
@@ -13,10 +17,12 @@ use poem_openapi::payload::Json;
 use poem_openapi::types::Any;
 use poem_openapi::{ApiResponse, Enum, Object, OpenApi};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde_json::Value;
-use warpgate_common::setting_overrides::{Setting, SettingOverrides};
+use warpgate_common::setting_overrides::{Setting, SettingOverrides, format_seconds};
+use warpgate_common::ticket_request_policy::may_save_audit_retention;
 use warpgate_common::{AdminPermission, WarpgateConfigStore, WarpgateError};
+use warpgate_core::approval_cancel::audit_retention_needed;
 use warpgate_core::resources::audit;
 use warpgate_db_entities::Parameters;
 
@@ -148,40 +154,102 @@ impl Api {
         admin.require(AdminPermission::ConfigEdit)?;
         let services = admin.services();
         let file = services.config.lock().await.store.clone();
-
-        let txn = warpgate_db_entities::begin_write(&services.db).await?;
-        let before = Parameters::Entity::find().one(&txn).await?.ok_or_else(|| {
-            WarpgateError::InconsistentState("the parameters row is missing".into())
-        })?;
-        let saved = match updated(&file, before.setting_overrides()?, &body.0) {
+        let saved = match save(&services.db, &file, &body.0).await? {
             Ok(saved) => saved,
             Err(message) => return Ok(UpdateResponse::BadRequest(Json(message))),
         };
-        Parameters::Entity::update_many()
-            .col_expr(
-                Parameters::Column::SettingOverrides,
-                Expr::value(serde_json::to_string(&saved)?),
-            )
-            .filter(Parameters::Column::Id.eq(before.id))
-            .exec(&txn)
-            .await?;
-        let after = Parameters::Entity::find_by_id(before.id)
-            .one(&txn)
-            .await?
-            .ok_or_else(|| {
-                WarpgateError::InconsistentState("the parameters row is missing".into())
-            })?;
-        txn.commit().await?;
         audit::updated(
             &services.db,
             admin.changed_by(),
-            &Audit(&before),
-            &Audit(&after),
+            &Audit(&saved.before),
+            &Audit(&saved.after),
         )
         .await;
 
-        Ok(UpdateResponse::Ok(Json(view(&file, &saved))))
+        Ok(UpdateResponse::Ok(Json(view(&file, &saved.values))))
     }
+}
+
+/// A save that went through: the parameters row before and after, and the
+/// saved values
+struct Saved {
+    before: Parameters::Model,
+    after: Parameters::Model,
+    values: SettingOverrides,
+}
+
+/// `log.audit_retention` in force with these saved values, in seconds
+fn audit_retention(file: &WarpgateConfigStore, saved: &SettingOverrides) -> i64 {
+    let mut log = file.log.clone();
+    saved.apply_log(&mut log);
+    i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Why a shorter audit log retention is refused: the shortest one accepted
+/// now (`needed`, or the one in force if that is shorter), rounded up to a
+/// whole hour so that the value stated is accepted
+fn audit_retention_refusal(current: i64, needed: i64) -> String {
+    let shortest = u64::try_from(needed.min(current)).unwrap_or(0);
+    format!(
+        "{} must be at least {} while ticket request approvals are in force",
+        Setting::LogAuditRetention.key(),
+        format_seconds(shortest.div_ceil(HOUR).saturating_mul(HOUR)),
+    )
+}
+
+const HOUR: u64 = 3600;
+
+/// Saves `update` in one write transaction, or says why it is refused
+/// (nothing saved). A shorter audit log retention is refused while it would
+/// delete the audit log of a ticket request whose approval is in force
+/// ([`may_save_audit_retention`]); the approval reads the retention in its
+/// own write transaction
+async fn save(
+    db: &DatabaseConnection,
+    file: &WarpgateConfigStore,
+    update: &OperationalSettingsUpdate,
+) -> Result<Result<Saved, String>, WarpgateError> {
+    let txn = warpgate_db_entities::begin_write(db).await?;
+    let before = Parameters::Entity::find()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| WarpgateError::InconsistentState("the parameters row is missing".into()))?;
+    let current = before.setting_overrides()?;
+    let values = match updated(file, current.clone(), update) {
+        Ok(values) => values,
+        Err(message) => return Ok(Err(message)),
+    };
+    let key = Setting::LogAuditRetention.key();
+    if update.values.contains_key(key) || update.reset.iter().any(|k| k == key) {
+        let current = audit_retention(file, &current);
+        let new = audit_retention(file, &values);
+        if new < current {
+            let needed = audit_retention_needed(&txn).await?;
+            if let Some(needed) = needed
+                && !may_save_audit_retention(new, current, Some(needed))
+            {
+                return Ok(Err(audit_retention_refusal(current, needed)));
+            }
+        }
+    }
+    Parameters::Entity::update_many()
+        .col_expr(
+            Parameters::Column::SettingOverrides,
+            Expr::value(serde_json::to_string(&values)?),
+        )
+        .filter(Parameters::Column::Id.eq(before.id))
+        .exec(&txn)
+        .await?;
+    let after = Parameters::Entity::find_by_id(before.id)
+        .one(&txn)
+        .await?
+        .ok_or_else(|| WarpgateError::InconsistentState("the parameters row is missing".into()))?;
+    txn.commit().await?;
+    Ok(Ok(Saved {
+        before,
+        after,
+        values,
+    }))
 }
 
 #[cfg(test)]
@@ -280,5 +348,249 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn the_refusal_states_a_value_that_is_accepted() {
+        const DAY: i64 = 86400;
+        let refused = audit_retention_refusal(365 * DAY, 3 * DAY);
+        assert_eq!(
+            refused,
+            "log.audit_retention must be at least 3d while ticket request approvals are in force"
+        );
+        // Rounded up to a whole hour, never down
+        assert!(audit_retention_refusal(365 * DAY, 3 * DAY + 1).contains("at least 73h "));
+        // The one in force is accepted when it is shorter
+        assert!(audit_retention_refusal(2 * DAY, 3 * DAY).contains("at least 2d "));
+    }
+
+    mod with_a_grant_in_force {
+        use sea_orm::{ActiveModelTrait, Database, Set};
+        use time::OffsetDateTime;
+        use uuid::Uuid;
+        use warpgate_common::{RoleId, UserId};
+        use warpgate_db_entities::Parameters::{
+            ConfigMigrationValues, set_config_migration_values,
+        };
+        use warpgate_db_entities::TicketRequest::TicketRequestStatus;
+        use warpgate_db_entities::{Role, RoleRequestGrant, TicketRequest, User};
+        use warpgate_db_migrations::migrate_database;
+
+        use super::*;
+
+        const DAY: u64 = 86400;
+
+        /// A database with one role request filed two days ago whose grant
+        /// ends in a day: the audit log retention it needs is three days
+        async fn setup() -> (DatabaseConnection, Uuid) {
+            set_config_migration_values(ConfigMigrationValues::default());
+            let db = Database::connect("sqlite::memory:").await.unwrap();
+            migrate_database(&db).await.unwrap();
+            let user_id = UserId(Uuid::new_v4());
+            User::ActiveModel {
+                id: Set(user_id),
+                username: Set("requester".into()),
+                description: Set(String::new()),
+                credential_policy: Set(json!({})),
+                rate_limit_bytes_per_second: Set(None),
+                ldap_server_id: Set(None),
+                ldap_object_uuid: Set(None),
+                allowed_ip_ranges: Set(Value::Null),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            let role_id = RoleId(Uuid::new_v4());
+            Role::ActiveModel {
+                id: Set(role_id),
+                name: Set("granted".into()),
+                description: Set(String::new()),
+                is_default: Set(false),
+                provider: Set(None),
+                any_command: Set(false),
+                secrets_unmasked: Set(false),
+                marked_heavy: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            // One clock read for both times
+            let now = OffsetDateTime::now_utc();
+            let request_id = Uuid::new_v4();
+            TicketRequest::ActiveModel {
+                id: Set(request_id),
+                user_id: Set(user_id),
+                target_id: Set(None),
+                role_id: Set(Some(role_id)),
+                requested_duration_seconds: Set(Some(3 * 86400)),
+                permanent: Set(false),
+                description: Set(String::new()),
+                status: Set(TicketRequestStatus::Approved),
+                resolved_by_user_id: Set(None),
+                ticket_id: Set(None),
+                created: Set(now - time::Duration::days(2)),
+                resolved_at: Set(Some(now - time::Duration::days(2))),
+                deny_reason: Set(None),
+                denied_via: Set(None),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            RoleRequestGrant::ActiveModel {
+                request_id: Set(request_id),
+                user_id: Set(user_id),
+                role_id: Set(role_id),
+                granted_at: Set(now - time::Duration::days(2)),
+                ends_at: Set(now + time::Duration::days(1)),
+                changed: Set(true),
+                assigned_standing: Set(false),
+                assigned_until: Set(None),
+                cancelled_at: Set(None),
+                cancelled_by_user_id: Set(None),
+                role_kept: Set(None),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            (db, request_id)
+        }
+
+        fn file(audit_retention_days: u64) -> WarpgateConfigStore {
+            let mut file = WarpgateConfigStore::default();
+            file.log.audit_retention = Duration::from_secs(audit_retention_days * DAY);
+            file
+        }
+
+        async fn stored(db: &DatabaseConnection) -> SettingOverrides {
+            warpgate_core::setting_overrides::load(db).await.unwrap()
+        }
+
+        async fn refused(
+            db: &DatabaseConnection,
+            file: &WarpgateConfigStore,
+            body: &OperationalSettingsUpdate,
+        ) -> String {
+            let before = stored(db).await;
+            let Err(message) = save(db, file, body).await.unwrap() else {
+                panic!("saved");
+            };
+            assert_eq!(stored(db).await, before, "a refusal saved something");
+            message
+        }
+
+        async fn accepted(
+            db: &DatabaseConnection,
+            file: &WarpgateConfigStore,
+            body: &OperationalSettingsUpdate,
+        ) {
+            if let Err(message) = save(db, file, body).await.unwrap() {
+                panic!("refused: {message}");
+            }
+        }
+
+        async fn end_grant(db: &DatabaseConnection, request_id: Uuid, cancel: bool) {
+            let grant = RoleRequestGrant::Entity::find_by_id(request_id)
+                .one(db)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut grant: RoleRequestGrant::ActiveModel = grant.into();
+            let past = OffsetDateTime::now_utc() - time::Duration::minutes(1);
+            if cancel {
+                grant.cancelled_at = Set(Some(past));
+            } else {
+                grant.ends_at = Set(past);
+            }
+            grant.update(db).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_shorter_value_below_the_needed_retention_is_refused() {
+            let (db, _) = setup().await;
+            let file = file(365);
+            let message = refused(
+                &db,
+                &file,
+                &update(json!({"log.audit_retention": "2d"}), &[]),
+            )
+            .await;
+            assert_eq!(
+                message,
+                "log.audit_retention must be at least 3d while ticket request approvals are in force"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_reset_to_a_shorter_file_value_is_refused() {
+            let (db, _) = setup().await;
+            let file = file(1);
+            accepted(
+                &db,
+                &file,
+                &update(json!({"log.audit_retention": "10d"}), &[]),
+            )
+            .await;
+            let message = refused(&db, &file, &update(json!({}), &["log.audit_retention"])).await;
+            assert!(message.contains("at least 3d "), "{message}");
+            assert_eq!(stored(&db).await.log_audit_retention, Some(10 * DAY));
+        }
+
+        #[tokio::test]
+        async fn exactly_the_needed_retention_is_accepted() {
+            let (db, _) = setup().await;
+            let file = file(365);
+            accepted(
+                &db,
+                &file,
+                &update(json!({"log.audit_retention": "3d"}), &[]),
+            )
+            .await;
+            assert_eq!(stored(&db).await.log_audit_retention, Some(3 * DAY));
+        }
+
+        /// The file's one day is in force, below the three days needed: a
+        /// longer value is accepted even though it is still below
+        #[tokio::test]
+        async fn lengthening_is_accepted_even_below_the_needed_retention() {
+            let (db, _) = setup().await;
+            let file = file(1);
+            accepted(
+                &db,
+                &file,
+                &update(json!({"log.audit_retention": "2d"}), &[]),
+            )
+            .await;
+            assert_eq!(stored(&db).await.log_audit_retention, Some(2 * DAY));
+        }
+
+        #[tokio::test]
+        async fn a_grant_that_ended_or_was_cancelled_needs_nothing() {
+            for cancel in [false, true] {
+                let (db, request_id) = setup().await;
+                let file = file(365);
+                end_grant(&db, request_id, cancel).await;
+                accepted(
+                    &db,
+                    &file,
+                    &update(json!({"log.audit_retention": "1d"}), &[]),
+                )
+                .await;
+                assert_eq!(stored(&db).await.log_audit_retention, Some(DAY));
+            }
+        }
+
+        /// With the retention in force already below the needed one (the
+        /// file's), saving or resetting another setting is not refused
+        #[tokio::test]
+        async fn other_settings_are_saved_as_before() {
+            let (db, _) = setup().await;
+            let file = file(1);
+            accepted(&db, &file, &update(json!({"log.retention": "2d"}), &[])).await;
+            accepted(&db, &file, &update(json!({}), &["log.retention"])).await;
+            let saved = stored(&db).await;
+            assert_eq!(saved.log_retention, None);
+            assert_eq!(saved.log_audit_retention, None);
+        }
     }
 }

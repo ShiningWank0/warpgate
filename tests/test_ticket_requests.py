@@ -674,6 +674,104 @@ class TestTicketRequests:
                 ticket_max_duration_seconds=None,
             )
 
+    def test_the_audit_retention_cannot_be_shortened_below_an_approval(
+        self,
+        shared_wg: WarpgateProcess,
+    ):
+        """While an approval is in force, the audit log retention cannot be
+        saved shorter than the time from the filing to the end of the grant:
+        the refusal saves nothing and states the shortest value accepted,
+        which is then accepted. Once the approval is cancelled, the shorter
+        value is accepted."""
+        url = f"https://localhost:{shared_wg.http_port}"
+
+        def settings(body):
+            return requests.put(
+                f"{url}/@warpgate/admin/api/operational-settings",
+                headers={"X-Warpgate-Token": "token-value"},
+                json=body,
+                verify=False,
+            )
+
+        def audit_retention():
+            resp = requests.get(
+                f"{url}/@warpgate/admin/api/operational-settings",
+                headers={"X-Warpgate-Token": "token-value"},
+                verify=False,
+            )
+            assert resp.status_code == 200, resp.text
+            row = next(
+                s for s in resp.json()["settings"] if s["key"] == "log.audit_retention"
+            )
+            return row["value"], row["source"]
+
+        with admin_client(url) as api:
+            user, role = self._setup_user_and_role(api)
+        _put_parameters(
+            url,
+            ticket_self_service_enabled=True,
+            ticket_default_duration_seconds=None,
+            ticket_max_duration_seconds=None,
+        )
+        resp = settings({"reset": ["log.audit_retention"]})
+        assert resp.status_code == 200, resp.text
+        in_force = audit_retention()
+        assert in_force[1] == "file"
+
+        request_id = None
+        try:
+            session = self._login(url, user.username)
+            resp = session.post(
+                f"{url}/@warpgate/api/ticket-requests",
+                json={
+                    "role_name": role.name,
+                    "description": "test",
+                    "duration_seconds": 2 * 86400,
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            request_id = resp.json()["request"]["id"]
+            with admin_client(url) as api:
+                api.approve_ticket_request(request_id)
+
+            # Filed and approved within the same hour: two days and a few
+            # seconds are needed, stated rounded up to 49 hours
+            for body in (
+                {"values": {"log.audit_retention": "1d"}},
+                {"values": {"log.audit_retention": "48h"}},
+            ):
+                resp = settings(body)
+                assert resp.status_code == 400, resp.text
+                assert "log.audit_retention must be at least 49h" in resp.text
+                assert audit_retention() == in_force
+
+            resp = settings({"values": {"log.audit_retention": "49h"}})
+            assert resp.status_code == 200, resp.text
+            assert audit_retention() == ("49h", "web")
+
+            # Saving another setting is not refused
+            resp = settings({"values": {"log.retention": "30d"}})
+            assert resp.status_code == 200, resp.text
+            resp = settings({"reset": ["log.retention"]})
+            assert resp.status_code == 200, resp.text
+
+            with admin_client(url) as api:
+                api.cancel_ticket_request(request_id)
+            request_id = None
+            resp = settings({"values": {"log.audit_retention": "1d"}})
+            assert resp.status_code == 200, resp.text
+        finally:
+            if request_id is not None:
+                with admin_client(url) as api:
+                    api.cancel_ticket_request(request_id)
+            resp = settings({"reset": ["log.audit_retention"]})
+            assert resp.status_code == 200, resp.text
+            _put_parameters(
+                url,
+                ticket_self_service_enabled=False,
+                ticket_max_duration_seconds=None,
+            )
+
     def test_default_duration_fills_an_omitted_one(
         self,
         shared_wg: WarpgateProcess,

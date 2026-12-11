@@ -5,7 +5,7 @@ mod ticket_request_policy;
 use ticket_request_policy::{
     Assignment, DurationError, GrantRefusal, MIN_REQUESTED_SECONDS, RoleRequestRefusal,
     default_duration, grant_duration, granted_expiry, max_duration, may_approve_role,
-    may_request_role, requested_duration, shown_maximum,
+    may_request_role, may_save_audit_retention, requested_duration, shown_maximum,
 };
 
 fn any_assignment() -> Assignment {
@@ -191,4 +191,29 @@ fn an_approval_never_shortens_or_unbounds_a_grant() {
             Assignment::Until(until) => assert!(until >= ends),
         },
     }
+}
+
+/// While approvals are in force, the audit log retention is never shortened
+/// below the longest of them (from the filing to the end of the grant), so
+/// that no grant outlasts the audit log of its request. A retention that is
+/// not shorter than the one in force is always accepted.
+#[kani::proof]
+fn a_shortened_audit_retention_covers_every_grant_in_force() {
+    let new: i64 = kani::any();
+    let current: i64 = kani::any();
+    let needed: Option<i64> = kani::any();
+    let accepted = may_save_audit_retention(new, current, needed);
+    if accepted && new < current {
+        if let Some(needed) = needed {
+            assert!(new >= needed);
+        }
+    }
+    if new >= current {
+        assert!(accepted);
+    }
+    if needed.is_none() {
+        assert!(accepted);
+    }
+    kani::cover!(!accepted);
+    kani::cover!(accepted && new < current && needed.is_some());
 }

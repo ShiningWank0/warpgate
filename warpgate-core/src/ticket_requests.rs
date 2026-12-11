@@ -94,11 +94,11 @@ fn eligible(row: &RequestableRole::Model, held: &HashSet<RoleId>) -> bool {
 /// `log.audit_retention` in force, in seconds: after it, the cleanup
 /// deletes a request (unless its approval is still in force), so no request
 /// asks for longer and no grant ends later
-async fn audit_retention_seconds(
+async fn audit_retention_seconds<C: sea_orm::ConnectionTrait>(
     config: &Mutex<WarpgateConfig>,
-    db: &sea_orm::DatabaseConnection,
+    db: &C,
 ) -> Result<i64, WarpgateError> {
-    let log = crate::setting_overrides::log_from(config, db).await?;
+    let log = crate::setting_overrides::log_in(config, db).await?;
     Ok(i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX))
 }
 
@@ -502,11 +502,12 @@ pub async fn approve_ticket_request(
     shown_digest: Option<&str>,
     via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
-    // Read before the write transaction: a retention changed while this
-    // runs is harmless, since the cleanup keeps a request whose approval is
-    // in force
-    let retention = audit_retention_seconds(config, db).await?;
     let txn = begin_write(db).await?;
+    // Read in the write transaction, so that a shorter retention saved in
+    // the admin interface either applies to this grant or sees it (the
+    // save is refused while it would delete the audit log of a grant in
+    // force: `approval_cancel::audit_retention_needed`)
+    let retention = audit_retention_seconds(config, &txn).await?;
 
     let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))

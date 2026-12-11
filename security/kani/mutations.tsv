@@ -22,6 +22,9 @@ ticket_requests	warpgate-common/src/ticket_request_policy.rs	return Err(Duration
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if duration < 1 {	    if false {
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	            if duration < max {	            if true {
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	(None, _) => return Err(GrantRefusal::NoTimeUnderMaximum),	(None, _) => 1,
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	if new < needed => new >= current,	if new < needed => true,
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	if new < needed => new >= current,	if new < needed => new > current,
+ticket_requests	warpgate-common/src/ticket_request_policy.rs	_ => true,	_ => false,
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	Some(max) if max < retention => max,	Some(max) => max,
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	    if left < MIN_REQUESTED_SECONDS {	    if false {
 ticket_requests	warpgate-common/src/ticket_request_policy.rs	let duration = if duration < left { duration } else { left };	let duration = duration;
