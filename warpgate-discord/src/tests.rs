@@ -1068,6 +1068,7 @@ async fn japanese_posts_and_refusals() {
         target: Set("audit".into()),
         values: Set(json!({"_type": "AgentRequestRefused1", "username": "agent-ci", "target_name": "db-replica"})),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -1632,6 +1633,7 @@ async fn a_burst_larger_than_a_page_is_queued_once_and_the_scan_moves_on() {
             target: Set("audit".into()),
             values: Set(json!({"_type": "AgentRequestRefused1"})),
             timestamp: Set(now),
+            stored_at: sea_orm::ActiveValue::NotSet,
             session_id: Set(None),
             username: Set(None),
             related_users: Set(None),
@@ -1848,13 +1850,19 @@ fn settings_are_checked() {
 }
 
 async fn audit_entry(db: &DatabaseConnection) -> Uuid {
+    audit_entry_at(db, OffsetDateTime::now_utc()).await
+}
+
+/// An alert logged at `logged`, stored now
+async fn audit_entry_at(db: &DatabaseConnection, logged: OffsetDateTime) -> Uuid {
     let id = Uuid::new_v4();
     LogEntry::ActiveModel {
         id: Set(id),
         text: Set("Agent credential refused outside the agent API".into()),
         target: Set("audit".into()),
         values: Set(json!({"_type": "AgentRequestRefused1"})),
-        timestamp: Set(OffsetDateTime::now_utc()),
+        timestamp: Set(logged),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -1975,6 +1983,116 @@ async fn switched_off_kinds_post_nothing_and_switching_on_does_not_replay() {
     let request_after = request(&db, agent, listed, 600, false).await;
     run().await;
     assert_eq!(posted(CHANNEL, request_after).await, 1);
+}
+
+/// Alerts are found by when their entry was stored: one logged 10 minutes
+/// ago and stored now is queued once; one logged before alerts were last
+/// seen off is not, also when stored after they were switched on; a row
+/// whose stored time is its event time (as the migration fills existing
+/// rows) is not queued.
+#[tokio::test]
+async fn alerts_are_found_by_when_they_were_stored() {
+    use sea_orm::PaginatorTrait;
+    use sea_orm::prelude::Expr;
+    use warpgate_db_entities::DiscordCursor;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls) = mock_rest().await;
+    let mut discord = discord_config();
+    discord.record_thread_comments = false;
+    discord.channels.alerts = Some("200".into());
+    discord.alert_events = vec!["AgentRequestRefused1".into()];
+    let bot = bot_with(&db, rest, discord);
+    let set = |edit: fn(&mut DiscordConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.discord) }
+    };
+    let run = || {
+        let bot = bot.clone();
+        async move {
+            notify::scan(&bot).await.unwrap();
+            notify::deliver_due(&bot).await.unwrap();
+        }
+    };
+    let posted = |id: Uuid| {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, b)| {
+                    m == "POST"
+                        && p == "channels/200/messages"
+                        && b.to_string().contains(&id.to_string())
+                })
+                .count()
+        }
+    };
+    let queued = |id: Uuid| {
+        let db = db.clone();
+        async move {
+            DiscordOutbox::Entity::find()
+                .filter(DiscordOutbox::Column::Kind.eq(notify::KIND_ALERT))
+                .filter(DiscordOutbox::Column::RefId.eq(id.to_string()))
+                .count(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    run().await;
+    // Alerts have been on for an hour
+    let now = OffsetDateTime::now_utc();
+    DiscordCursor::Entity::update_many()
+        .col_expr(
+            DiscordCursor::Column::Position,
+            Expr::value(now - time::Duration::hours(1)),
+        )
+        .filter(DiscordCursor::Column::Name.eq("audit:off"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    let late = audit_entry_at(&db, now - time::Duration::minutes(10)).await;
+    run().await;
+    run().await;
+    assert_eq!(queued(late).await, 1);
+    assert_eq!(posted(late).await, 1);
+
+    // Two overlapping scans: queued once
+    let ordinary = audit_entry(&db).await;
+    run().await;
+    run().await;
+    assert_eq!(queued(ordinary).await, 1);
+    assert_eq!(posted(ordinary).await, 1);
+
+    // Stored before the upgrade: the migration gave it its event time
+    let existing = audit_entry_at(&db, now - time::Duration::minutes(10)).await;
+    LogEntry::Entity::update_many()
+        .col_expr(
+            LogEntry::Column::StoredAt,
+            Expr::col(LogEntry::Column::Timestamp),
+        )
+        .filter(LogEntry::Column::Id.eq(existing))
+        .exec(&db)
+        .await
+        .unwrap();
+    run().await;
+    assert_eq!(queued(existing).await, 0);
+
+    // Logged before alerts were last seen off, stored after they were on
+    let before_off = OffsetDateTime::now_utc();
+    set(|c| c.posts.alerts = Some(false)).await;
+    run().await;
+    set(|c| c.posts.alerts = None).await;
+    run().await;
+    let while_off = audit_entry_at(&db, before_off).await;
+    run().await;
+    run().await;
+    assert_eq!(queued(while_off).await, 0);
+    assert_eq!(posted(while_off).await, 0);
 }
 
 #[test]
@@ -2356,6 +2474,7 @@ async fn alerts_and_report_notices_mask_registered_values() {
             "target_name": format!("host-{secret}"),
         })),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -5365,6 +5484,7 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
         target: Set("audit".into()),
         values: Set(json!({"_type": "AgentRequestRefused1"})),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
