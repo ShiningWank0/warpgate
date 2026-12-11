@@ -790,9 +790,9 @@ pub enum AuditEvent {
         /// build has line tables)
         backtrace: String,
     },
-    /// Log entries that did not fit in the queue to the database were not
-    /// stored; written once the queue has been worked off. The other log
-    /// outputs got them.
+    /// Log entries could not be stored in the database: the queue to it was
+    /// full, or their insert failed. Written once the queue has been worked
+    /// off. The other log outputs got them.
     LogEntriesNotStored {
         count: u64,
         first: OffsetDateTime,
@@ -2454,7 +2454,7 @@ impl AuditEvent {
                     count = *count,
                     first = %rfc3339(*first),
                     last = %rfc3339(*last),
-                    "Log entries did not fit in the queue and were not stored in the database"
+                    "Log entries could not be stored in the database"
                 );
             }
             Self::BackgroundTaskStarted {

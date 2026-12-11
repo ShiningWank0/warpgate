@@ -39,8 +39,8 @@ impl From<Stopped> for BackgroundTaskStop {
     }
 }
 
-/// Log entries that did not fit in the queue to the database since the
-/// last `LogEntriesNotStored1` entry. The other log outputs got them.
+/// Log entries that could not be stored in the database since the last
+/// `LogEntriesNotStored1` entry. The other log outputs got them.
 #[derive(Object)]
 pub struct NotStoredLogEntries {
     pub count: u64,

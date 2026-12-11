@@ -10874,7 +10874,7 @@
       "NotStoredLogEntries": {
         "type": "object",
         "title": "NotStoredLogEntries",
-        "description": "Log entries that did not fit in the queue to the database since the\nlast `LogEntriesNotStored1` entry. The other log outputs got them.",
+        "description": "Log entries that could not be stored in the database since the last\n`LogEntriesNotStored1` entry. The other log outputs got them.",
         "required": [
           "count",
           "first",
