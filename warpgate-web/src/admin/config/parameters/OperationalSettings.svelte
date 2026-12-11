@@ -17,6 +17,7 @@
     } from 'admin/lib/api'
     import { stringifyError } from 'common/errors'
     import {
+        describeFailure,
         formatSeconds,
         parseDuration,
         SETTING_KINDS,
@@ -131,6 +132,15 @@
         return { values }
     }
 
+    /** Why a save failed, in the page's language when it is a refusal */
+    function failure(e: unknown): Promise<string> {
+        const labels: Record<string, string> = {}
+        for (const field of fields) {
+            labels[field.key] = field.label
+        }
+        return describeFailure(e, labels, stringifyError)
+    }
+
     async function load() {
         error = null
         try {
@@ -151,7 +161,7 @@
             )
             saved = true
         } catch (e) {
-            error = await stringifyError(e)
+            error = await failure(e)
         }
     }
 
@@ -168,7 +178,7 @@
             showRow(next, key)
             saved = true
         } catch (e) {
-            error = await stringifyError(e)
+            error = await failure(e)
         }
     }
 

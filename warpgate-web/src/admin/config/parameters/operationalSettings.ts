@@ -116,3 +116,104 @@ export function formatSeconds(seconds: number): string {
     }
     return `${seconds}s`
 }
+
+/** A refused save, as the server sends it with status 422 */
+export interface Refusal {
+    reason: string
+    key: string
+    min: string | null
+    max: string | null
+    message: string
+}
+
+/** The refusal in a response body, or null when the body is not one */
+export function asRefusal(body: unknown): Refusal | null {
+    if (typeof body !== 'object' || body === null) {
+        return null
+    }
+    const b = body as Record<string, unknown>
+    const text = (v: unknown) => (typeof v === 'string' ? v : null)
+    const reason = text(b.reason)
+    const key = text(b.key)
+    const message = text(b.message)
+    if (reason === null || key === null || message === null) {
+        return null
+    }
+    return { reason, key, min: text(b.min), max: text(b.max), message }
+}
+
+/**
+ * The refusal as a sentence in the page's language, naming the setting by
+ * its label. Null for a reason this page does not know (a newer server)
+ * or one whose values are missing: the caller shows the server's English
+ * message then.
+ */
+export function refusalSentence(
+    refusal: Refusal,
+    label: string,
+): string | null {
+    const { min, max } = refusal
+    switch (refusal.reason) {
+        case 'unknown_setting':
+            return __t(`Unknown setting: ${label}`)
+        case 'saved_and_reset':
+            return __t(`${label} is both saved and reset.`)
+        case 'cannot_be_unlimited':
+            return __t(`${label} cannot be unlimited.`)
+        case 'not_a_duration':
+            return __t(`${label}: not a duration. Example: 30m, 12h, 7d`)
+        case 'out_of_range':
+            if (min === null || max === null) {
+                return null
+            }
+            return __t(`${label} must be between ${min} and ${max}.`)
+        case 'not_a_whole_number':
+            return __t(`${label} must be a whole number.`)
+        case 'not_true_or_false':
+            return __t(`${label} must be on or off.`)
+        case 'unlimited_while_ticket_max_ttl':
+            return __t(
+                `${label} cannot be unlimited while ssh.ticket_max_ttl is set in the configuration file.`,
+            )
+        case 'audit_retention_below_approvals':
+            if (min === null) {
+                return null
+            }
+            return __t(
+                `${label} must be at least ${min} while ticket request approvals are in force.`,
+            )
+        default:
+            return null
+    }
+}
+
+/**
+ * What the page shows for a failed save. A refusal (422) becomes a
+ * sentence in the page's language; a reason this page does not know shows
+ * the server's English message as the page showed it before. Anything else,
+ * or a body that cannot be read, goes to `fallback` untouched.
+ */
+export async function describeFailure(
+    error: unknown,
+    labels: Record<string, string>,
+    fallback: (error: unknown) => Promise<string>,
+): Promise<string> {
+    const response = (error as { response?: unknown } | null)?.response
+    if (response instanceof Response && response.status === 422) {
+        let refusal: Refusal | null = null
+        try {
+            refusal = asRefusal(await response.clone().json())
+        } catch {
+            refusal = null
+        }
+        if (refusal !== null) {
+            const label = labels[refusal.key] ?? refusal.key
+            const sentence = refusalSentence(refusal, label)
+            if (sentence) {
+                return sentence
+            }
+            return `API error: ${JSON.stringify(refusal.message)}`
+        }
+    }
+    return fallback(error)
+}

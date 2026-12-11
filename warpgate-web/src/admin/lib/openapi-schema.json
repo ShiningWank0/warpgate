@@ -6837,12 +6837,12 @@
               }
             }
           },
-          "400": {
-            "description": "",
+          "422": {
+            "description": "Refused: nothing was saved",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/OperationalSettingRefusal"
                 }
               }
             }
@@ -10903,6 +10903,52 @@
           "DefaultOff",
           "ForcedOn",
           "ForcedOff"
+        ]
+      },
+      "OperationalSettingRefusal": {
+        "type": "object",
+        "title": "OperationalSettingRefusal",
+        "description": "A refused save: nothing was saved",
+        "required": [
+          "reason",
+          "key",
+          "message"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/OperationalSettingRefusalReason"
+          },
+          "key": {
+            "type": "string",
+            "description": "The setting the refusal is about, as sent"
+          },
+          "min": {
+            "type": "string",
+            "description": "The lower bound, written as the page writes values (`1d`, `49h`,\n`1`), when the reason has one"
+          },
+          "max": {
+            "type": "string",
+            "description": "The upper bound, in the same form, when the reason has one"
+          },
+          "message": {
+            "type": "string",
+            "description": "The refusal in English"
+          }
+        }
+      },
+      "OperationalSettingRefusalReason": {
+        "type": "string",
+        "description": "Why a save is refused",
+        "enum": [
+          "unknown_setting",
+          "saved_and_reset",
+          "cannot_be_unlimited",
+          "not_a_duration",
+          "out_of_range",
+          "not_a_whole_number",
+          "not_true_or_false",
+          "unlimited_while_ticket_max_ttl",
+          "audit_retention_below_approvals"
         ]
       },
       "OperationalSettingSource": {

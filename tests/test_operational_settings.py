@@ -108,23 +108,71 @@ class TestOperationalSettings:
         wg = _start(processes)
         call = _caller(wg)
 
-        for body, needle in [
-            ({"values": {"log.send_to": "x"}}, "unknown setting"),
-            ({"values": {"log.retention": "1h"}}, "between 1d and 3650d"),
-            ({"values": {"log.retention": "soon"}}, "not a duration"),
-            ({"values": {"agents.reports.max_per_agent": 0}}, "between 1 and 1000000"),
-            ({"values": {"log.retention": None}}, "cannot be unlimited"),
+        for body, reason, key, message in [
+            (
+                {"values": {"log.send_to": "x"}},
+                "unknown_setting",
+                "log.send_to",
+                "unknown setting: log.send_to",
+            ),
+            (
+                {"values": {"log.retention": "1h"}},
+                "out_of_range",
+                "log.retention",
+                "log.retention must be between 1d and 3650d",
+            ),
+            (
+                {"values": {"log.retention": "soon"}},
+                "not_a_duration",
+                "log.retention",
+                "log.retention: not a duration (e.g. 30m, 12h, 7d)",
+            ),
+            (
+                {"values": {"agents.reports.max_per_agent": 0}},
+                "out_of_range",
+                "agents.reports.max_per_agent",
+                "agents.reports.max_per_agent must be between 1 and 1000000",
+            ),
+            (
+                {"values": {"log.retention": None}},
+                "cannot_be_unlimited",
+                "log.retention",
+                "log.retention cannot be unlimited",
+            ),
             (
                 {"values": {"log.retention": "3d"}, "reset": ["log.retention"]},
-                "both saved and reset",
+                "saved_and_reset",
+                "log.retention",
+                "log.retention is both saved and reset",
             ),
             # `ssh.ticket_max_ttl` is set in the file
-            ({"values": {"ssh.session_max_age": None}}, "ssh.ticket_max_ttl"),
-            ({"values": {"ssh.session_open_timeout": None}}, "ssh.ticket_max_ttl"),
+            (
+                {"values": {"ssh.session_max_age": None}},
+                "unlimited_while_ticket_max_ttl",
+                "ssh.session_max_age",
+                "ssh.session_max_age cannot be unlimited while ssh.ticket_max_ttl"
+                " is set in the configuration file",
+            ),
+            (
+                {"values": {"ssh.session_open_timeout": None}},
+                "unlimited_while_ticket_max_ttl",
+                "ssh.session_open_timeout",
+                "ssh.session_open_timeout cannot be unlimited while"
+                " ssh.ticket_max_ttl is set in the configuration file",
+            ),
         ]:
             resp = call("PUT", "/admin/api/operational-settings", json=body)
-            assert resp.status_code == 400, (body, resp.text)
-            assert needle in resp.text, (body, resp.text)
+            assert resp.status_code == 422, (body, resp.text)
+            refusal = resp.json()
+            assert refusal["reason"] == reason, (body, refusal)
+            assert refusal["key"] == key, (body, refusal)
+            assert refusal["message"] == message, (body, refusal)
+        resp = call(
+            "PUT",
+            "/admin/api/operational-settings",
+            json={"values": {"log.retention": "1h"}},
+        )
+        assert (resp.json()["min"], resp.json()["max"]) == ("1d", "3650d")
 
         view = call("GET", "/admin/api/operational-settings").json()
         assert all(s["source"] == "file" for s in view["settings"]), view

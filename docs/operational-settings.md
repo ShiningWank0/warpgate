@@ -52,6 +52,14 @@ is deleted for good:
 Shortening a retention therefore deletes everything older than the new value
 at the next pass.
 
+## Refused saves
+
+A refused save changes nothing and answers `422` with the reason
+(`reason`), the setting (`key`), the bounds where the reason has them (`min`,
+`max`, written like the values on the page, such as `1d` or `49h`) and the
+refusal in English (`message`). The admin interface shows the refusal in the
+language it is set to.
+
 ## Audit
 
 A change is recorded as `ResourceChanged1` on the parameters

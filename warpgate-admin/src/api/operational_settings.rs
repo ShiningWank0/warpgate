@@ -19,7 +19,7 @@ use poem_openapi::{ApiResponse, Enum, Object, OpenApi};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde_json::Value;
-use warpgate_common::setting_overrides::{Setting, SettingOverrides, format_seconds};
+use warpgate_common::setting_overrides::{Refusal, Setting, SettingOverrides, format_seconds};
 use warpgate_common::ticket_request_policy::may_save_audit_retention;
 use warpgate_common::{AdminPermission, WarpgateConfigStore, WarpgateError};
 use warpgate_core::approval_cancel::audit_retention_needed;
@@ -77,12 +77,86 @@ enum GetResponse {
     Ok(Json<OperationalSettingsView>),
 }
 
+/// Why a save is refused
+#[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[oai(rename = "OperationalSettingRefusalReason", rename_all = "snake_case")]
+enum RefusalReason {
+    /// No such setting (`key`)
+    UnknownSetting,
+    /// `key` is both given a value and reset
+    SavedAndReset,
+    /// `key` cannot be unlimited
+    CannotBeUnlimited,
+    /// The value of `key` is not a duration
+    NotADuration,
+    /// The value of `key` is not between `min` and `max`
+    OutOfRange,
+    /// The value of `key` is not a whole number
+    NotAWholeNumber,
+    /// The value of `key` is not true or false
+    NotTrueOrFalse,
+    /// `key` cannot be unlimited while `ssh.ticket_max_ttl` is set in the
+    /// configuration file
+    UnlimitedWhileTicketMaxTtl,
+    /// `key` (the audit log retention) must be at least `min` while ticket
+    /// request approvals are in force
+    AuditRetentionBelowApprovals,
+}
+
+/// A refused save: nothing was saved
+#[derive(Object)]
+#[oai(rename = "OperationalSettingRefusal")]
+struct RefusalView {
+    reason: RefusalReason,
+    /// The setting the refusal is about, as sent
+    key: String,
+    /// The lower bound, written as the page writes values (`1d`, `49h`,
+    /// `1`), when the reason has one
+    min: Option<String>,
+    /// The upper bound, in the same form, when the reason has one
+    max: Option<String>,
+    /// The refusal in English
+    message: String,
+}
+
+impl From<Refusal> for RefusalView {
+    fn from(refusal: Refusal) -> Self {
+        let message = refusal.to_string();
+        let key = refusal.key().to_string();
+        let (reason, min, max) = match refusal {
+            Refusal::UnknownSetting { .. } => (RefusalReason::UnknownSetting, None, None),
+            Refusal::SavedAndReset { .. } => (RefusalReason::SavedAndReset, None, None),
+            Refusal::CannotBeUnlimited { .. } => (RefusalReason::CannotBeUnlimited, None, None),
+            Refusal::NotADuration { .. } => (RefusalReason::NotADuration, None, None),
+            Refusal::OutOfRange { min, max, .. } => {
+                (RefusalReason::OutOfRange, Some(min), Some(max))
+            }
+            Refusal::NotAWholeNumber { .. } => (RefusalReason::NotAWholeNumber, None, None),
+            Refusal::NotTrueOrFalse { .. } => (RefusalReason::NotTrueOrFalse, None, None),
+            Refusal::UnlimitedWhileTicketMaxTtl { .. } => {
+                (RefusalReason::UnlimitedWhileTicketMaxTtl, None, None)
+            }
+            Refusal::AuditRetentionBelowApprovals { min, .. } => {
+                (RefusalReason::AuditRetentionBelowApprovals, Some(min), None)
+            }
+        };
+        Self {
+            reason,
+            key,
+            min,
+            max,
+            message,
+        }
+    }
+}
+
 #[derive(ApiResponse)]
 enum UpdateResponse {
     #[oai(status = 200)]
     Ok(Json<OperationalSettingsView>),
-    #[oai(status = 400)]
-    BadRequest(Json<String>),
+    /// Refused: nothing was saved
+    #[oai(status = 422)]
+    Refused(Json<RefusalView>),
 }
 
 fn view(file: &WarpgateConfigStore, saved: &SettingOverrides) -> OperationalSettingsView {
@@ -111,11 +185,14 @@ fn updated(
     file: &WarpgateConfigStore,
     mut saved: SettingOverrides,
     update: &OperationalSettingsUpdate,
-) -> Result<SettingOverrides, String> {
-    let setting =
-        |key: &str| Setting::from_key(key).ok_or_else(|| format!("unknown setting: {key}"));
+) -> Result<SettingOverrides, Refusal> {
+    let setting = |key: &str| {
+        Setting::from_key(key).ok_or_else(|| Refusal::UnknownSetting {
+            key: key.to_string(),
+        })
+    };
     if let Some(key) = update.values.keys().find(|k| update.reset.contains(k)) {
-        return Err(format!("{key} is both saved and reset"));
+        return Err(Refusal::SavedAndReset { key: key.clone() });
     }
     for key in &update.reset {
         saved.reset(setting(key)?);
@@ -157,7 +234,7 @@ impl Api {
         let file = services.config.lock().await.store.clone();
         let saved = match save(&services.db, &file, &body.0).await? {
             Ok(saved) => saved,
-            Err(message) => return Ok(UpdateResponse::BadRequest(Json(message))),
+            Err(refusal) => return Ok(UpdateResponse::Refused(Json(refusal.into()))),
         };
         audit::updated(
             &services.db,
@@ -189,13 +266,12 @@ fn audit_retention(file: &WarpgateConfigStore, saved: &SettingOverrides) -> i64 
 /// Why a shorter audit log retention is refused: the shortest one accepted
 /// now (`needed`, or the one in force if that is shorter), rounded up to a
 /// whole hour so that the value stated is accepted
-fn audit_retention_refusal(current: i64, needed: i64) -> String {
+fn audit_retention_refusal(current: i64, needed: i64) -> Refusal {
     let shortest = u64::try_from(needed.min(current)).unwrap_or(0);
-    format!(
-        "{} must be at least {} while ticket request approvals are in force",
-        Setting::LogAuditRetention.key(),
-        format_seconds(shortest.div_ceil(HOUR).saturating_mul(HOUR)),
-    )
+    Refusal::AuditRetentionBelowApprovals {
+        key: Setting::LogAuditRetention.key().to_string(),
+        min: format_seconds(shortest.div_ceil(HOUR).saturating_mul(HOUR)),
+    }
 }
 
 const HOUR: u64 = 3600;
@@ -217,13 +293,13 @@ async fn save(
     db: &DatabaseConnection,
     file: &WarpgateConfigStore,
     update: &OperationalSettingsUpdate,
-) -> Result<Result<Saved, String>, WarpgateError> {
+) -> Result<Result<Saved, Refusal>, WarpgateError> {
     let txn = warpgate_db_entities::begin_write(db).await?;
     let before = parameters_for_update(&txn).await?;
     let current = before.setting_overrides()?;
     let values = match updated(file, current.clone(), update) {
         Ok(values) => values,
-        Err(message) => return Ok(Err(message)),
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let key = Setting::LogAuditRetention.key();
     if update.values.contains_key(key) || update.reset.iter().any(|k| k == key) {
@@ -309,29 +385,131 @@ mod tests {
         assert_eq!(row.value.0, json!("10d"));
     }
 
+    /// Each refusal carries its reason, the key and the values of its
+    /// sentence; `message` is the English sentence as before
     #[test]
-    fn refusals_save_nothing() {
-        let file = WarpgateConfigStore::default();
-        let saved = SettingOverrides::default();
-        for (body, needle) in [
-            (update(json!({"log.send_to": "x"}), &[]), "unknown setting"),
-            (update(json!({}), &["database_url"]), "unknown setting"),
+    fn refusals_carry_their_reason_and_values() {
+        let mut ttl = WarpgateConfigStore::default();
+        ttl.ssh.ticket_max_ttl = Some(Duration::from_secs(300));
+        let plain = WarpgateConfigStore::default();
+        for (file, body, reason, key, min, max, message) in [
             (
+                &plain,
+                update(json!({"log.send_to": "x"}), &[]),
+                RefusalReason::UnknownSetting,
+                "log.send_to",
+                None,
+                None,
+                "unknown setting: log.send_to",
+            ),
+            (
+                &plain,
+                update(json!({}), &["database_url"]),
+                RefusalReason::UnknownSetting,
+                "database_url",
+                None,
+                None,
+                "unknown setting: database_url",
+            ),
+            (
+                &plain,
                 update(json!({"log.retention": "3d"}), &["log.retention"]),
-                "both saved and reset",
+                RefusalReason::SavedAndReset,
+                "log.retention",
+                None,
+                None,
+                "log.retention is both saved and reset",
             ),
-            (update(json!({"log.retention": "1h"}), &[]), "between"),
             (
+                &plain,
+                update(json!({"log.retention": null}), &[]),
+                RefusalReason::CannotBeUnlimited,
+                "log.retention",
+                None,
+                None,
+                "log.retention cannot be unlimited",
+            ),
+            (
+                &plain,
                 update(json!({"log.retention": "soon"}), &[]),
-                "not a duration",
+                RefusalReason::NotADuration,
+                "log.retention",
+                None,
+                None,
+                "log.retention: not a duration (e.g. 30m, 12h, 7d)",
             ),
             (
+                &plain,
+                update(json!({"log.retention": 86400}), &[]),
+                RefusalReason::NotADuration,
+                "log.retention",
+                None,
+                None,
+                "log.retention: not a duration (e.g. 30m, 12h, 7d)",
+            ),
+            (
+                &plain,
+                update(json!({"log.retention": "1h"}), &[]),
+                RefusalReason::OutOfRange,
+                "log.retention",
+                Some("1d"),
+                Some("3650d"),
+                "log.retention must be between 1d and 3650d",
+            ),
+            (
+                &plain,
+                update(json!({"ssh.session_open_timeout": "9s"}), &[]),
+                RefusalReason::OutOfRange,
+                "ssh.session_open_timeout",
+                Some("10s"),
+                Some("1d"),
+                "ssh.session_open_timeout must be between 10s and 1d",
+            ),
+            (
+                &plain,
                 update(json!({"agents.reports.max_per_agent": 0}), &[]),
-                "between",
+                RefusalReason::OutOfRange,
+                "agents.reports.max_per_agent",
+                Some("1"),
+                Some("1000000"),
+                "agents.reports.max_per_agent must be between 1 and 1000000",
+            ),
+            (
+                &plain,
+                update(json!({"agents.reports.max_per_agent": "5"}), &[]),
+                RefusalReason::NotAWholeNumber,
+                "agents.reports.max_per_agent",
+                None,
+                None,
+                "agents.reports.max_per_agent: not a whole number",
+            ),
+            (
+                &plain,
+                update(json!({"ssh.shell_command_detection": "yes"}), &[]),
+                RefusalReason::NotTrueOrFalse,
+                "ssh.shell_command_detection",
+                None,
+                None,
+                "ssh.shell_command_detection: not true or false",
+            ),
+            (
+                &ttl,
+                update(json!({"ssh.session_max_age": null}), &[]),
+                RefusalReason::UnlimitedWhileTicketMaxTtl,
+                "ssh.session_max_age",
+                None,
+                None,
+                "ssh.session_max_age cannot be unlimited while ssh.ticket_max_ttl is set in the configuration file",
             ),
         ] {
-            let refused = updated(&file, saved.clone(), &body).unwrap_err();
-            assert!(refused.contains(needle), "{refused}");
+            let refused: RefusalView = updated(file, SettingOverrides::default(), &body)
+                .unwrap_err()
+                .into();
+            assert_eq!(refused.reason, reason, "{message}");
+            assert_eq!(refused.key, key, "{message}");
+            assert_eq!(refused.min.as_deref(), min, "{message}");
+            assert_eq!(refused.max.as_deref(), max, "{message}");
+            assert_eq!(refused.message, message);
         }
     }
 
@@ -344,7 +522,8 @@ mod tests {
             SettingOverrides::default(),
             &update(json!({"ssh.session_max_age": null}), &[]),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(refused.contains("ssh.ticket_max_ttl"), "{refused}");
         assert!(
             updated(
@@ -359,15 +538,24 @@ mod tests {
     #[test]
     fn the_refusal_states_a_value_that_is_accepted() {
         const DAY: i64 = 86400;
-        let refused = audit_retention_refusal(365 * DAY, 3 * DAY);
+        let refused: RefusalView = audit_retention_refusal(365 * DAY, 3 * DAY).into();
+        assert_eq!(refused.reason, RefusalReason::AuditRetentionBelowApprovals);
+        assert_eq!(refused.key, "log.audit_retention");
+        assert_eq!(refused.min.as_deref(), Some("3d"));
+        assert_eq!(refused.max, None);
         assert_eq!(
-            refused,
+            refused.message,
             "log.audit_retention must be at least 3d while ticket request approvals are in force"
         );
+        let min = |current, needed| {
+            RefusalView::from(audit_retention_refusal(current, needed))
+                .min
+                .unwrap()
+        };
         // Rounded up to a whole hour, never down
-        assert!(audit_retention_refusal(365 * DAY, 3 * DAY + 1).contains("at least 73h "));
+        assert_eq!(min(365 * DAY, 3 * DAY + 1), "73h");
         // The one in force is accepted when it is shorter
-        assert!(audit_retention_refusal(2 * DAY, 3 * DAY).contains("at least 2d "));
+        assert_eq!(min(2 * DAY, 3 * DAY), "2d");
     }
 
     mod with_a_grant_in_force {
@@ -478,11 +666,14 @@ mod tests {
             body: &OperationalSettingsUpdate,
         ) -> String {
             let before = stored(db).await;
-            let Err(message) = save(db, file, body).await.unwrap() else {
+            let Err(refusal) = save(db, file, body).await.unwrap() else {
                 panic!("saved");
             };
             assert_eq!(stored(db).await, before, "a refusal saved something");
-            message
+            let view = RefusalView::from(refusal);
+            assert_eq!(view.reason, RefusalReason::AuditRetentionBelowApprovals);
+            assert_eq!(view.key, "log.audit_retention");
+            view.message
         }
 
         async fn accepted(
@@ -538,7 +729,10 @@ mod tests {
             )
             .await;
             let message = refused(&db, &file, &update(json!({}), &["log.audit_retention"])).await;
-            assert!(message.contains("at least 3d "), "{message}");
+            assert_eq!(
+                message,
+                "log.audit_retention must be at least 3d while ticket request approvals are in force"
+            );
             assert_eq!(stored(&db).await.log_audit_retention, Some(10 * DAY));
         }
 

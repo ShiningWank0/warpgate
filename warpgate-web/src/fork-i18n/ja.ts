@@ -777,6 +777,21 @@ const ja: Record<string, string> = {
     'Not a duration. Example: 30m, 12h, 7d':
         '期間として読めません。例：30m、12h、7d',
     'Must be between {0} and {1}.': '{0} から {1} の範囲で指定してください。',
+    // admin/config/parameters/operationalSettings.ts (refused saves)
+    'Unknown setting: {0}': '不明な設定です：{0}',
+    '{0} is both saved and reset.':
+        '{0} の保存と設定ファイルへの戻しは同時にできません。',
+    '{0} cannot be unlimited.': '{0} は無制限にできません。',
+    '{0}: not a duration. Example: 30m, 12h, 7d':
+        '{0}：期間として読めません。例：30m、12h、7d',
+    '{0} must be between {1} and {2}.':
+        '{0} は {1} から {2} の範囲で指定してください。',
+    '{0} must be a whole number.': '{0} は整数で指定してください。',
+    '{0} must be on or off.': '{0} はオンかオフで指定してください。',
+    '{0} cannot be unlimited while ssh.ticket_max_ttl is set in the configuration file.':
+        '設定ファイルで ssh.ticket_max_ttl が設定されているため、{0} は無制限にできません。',
+    '{0} must be at least {1} while ticket request approvals are in force.':
+        '承認済みの申請が有効な間は、{0} を {1} 以上にしてください。',
     // admin/config/parameters/Ui.svelte
     'Custom logo': 'カスタムロゴ',
     'Web clients': 'Web クライアント',

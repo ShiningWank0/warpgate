@@ -741,8 +741,15 @@ class TestTicketRequests:
                 {"values": {"log.audit_retention": "48h"}},
             ):
                 resp = settings(body)
-                assert resp.status_code == 400, resp.text
-                assert "log.audit_retention must be at least 49h" in resp.text
+                assert resp.status_code == 422, resp.text
+                refusal = resp.json()
+                assert refusal["reason"] == "audit_retention_below_approvals"
+                assert refusal["key"] == "log.audit_retention"
+                assert refusal["min"] == "49h"
+                assert refusal["message"] == (
+                    "log.audit_retention must be at least 49h"
+                    " while ticket request approvals are in force"
+                )
                 assert audit_retention() == in_force
 
             resp = settings({"values": {"log.audit_retention": "49h"}})
