@@ -1945,13 +1945,19 @@ const VULNS: &str = "C0VULNS";
 const BODY: &str = "SECRET-REPORT-BODY";
 
 async fn audit(db: &DatabaseConnection, event: &str) -> Uuid {
+    audit_at(db, event, OffsetDateTime::now_utc()).await
+}
+
+/// An audit entry logged at `logged`, stored now
+async fn audit_at(db: &DatabaseConnection, event: &str, logged: OffsetDateTime) -> Uuid {
     let id = Uuid::new_v4();
     LogEntry::ActiveModel {
         id: Set(id),
         text: Set("Agent credential refused outside the agent API".into()),
         target: Set("audit".into()),
         values: Set(json!({"_type": event, "username": "agent-ci", "target_name": "db-replica"})),
-        timestamp: Set(OffsetDateTime::now_utc()),
+        timestamp: Set(logged),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -1994,6 +2000,110 @@ async fn posts_about(api: &FakeApi, channel: &str, id: Uuid) -> usize {
         .iter()
         .filter(|c| c.body["channel"] == channel && c.body.to_string().contains(&id.to_string()))
         .count()
+}
+
+/// Alerts are found by when their entry was stored: one logged 10 minutes
+/// ago and stored now is queued once; one logged before alerts were last
+/// seen off is not, also when stored after they were switched on; a row
+/// whose stored time is its event time (as the migration fills existing
+/// rows) is not queued.
+#[tokio::test]
+async fn alerts_are_found_by_when_they_were_stored() {
+    use sea_orm::PaginatorTrait;
+    use sea_orm::prelude::Expr;
+    use warpgate_db_entities::{SlackCursor, SlackOutbox};
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    let bot = bot_with(&db, &net, config);
+    let set = |edit: fn(&mut SlackConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.slack) }
+    };
+    let queued = |id: Uuid| {
+        let db = db.clone();
+        async move {
+            SlackOutbox::Entity::find()
+                .filter(SlackOutbox::Column::Kind.eq(notices::KIND_ALERT))
+                .filter(SlackOutbox::Column::RefId.eq(id.to_string()))
+                .count(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    notify::run_once(&bot).await.unwrap();
+    // Alerts have been on for an hour
+    let now = OffsetDateTime::now_utc();
+    SlackCursor::Entity::update_many()
+        .col_expr(
+            SlackCursor::Column::Position,
+            Expr::value(now - time::Duration::hours(1)),
+        )
+        .filter(SlackCursor::Column::Name.eq("audit:off"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    let late = audit_at(
+        &db,
+        "AgentRequestRefused1",
+        now - time::Duration::minutes(10),
+    )
+    .await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(late).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, late).await, 1);
+
+    // Two overlapping scans: queued once
+    let ordinary = audit(&db, "AgentRequestRefused1").await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(ordinary).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, ordinary).await, 1);
+
+    // Stored before the upgrade: the migration gave it its event time
+    let existing = audit_at(
+        &db,
+        "AgentRequestRefused1",
+        now - time::Duration::minutes(10),
+    )
+    .await;
+    LogEntry::Entity::update_many()
+        .col_expr(
+            LogEntry::Column::StoredAt,
+            Expr::col(LogEntry::Column::Timestamp),
+        )
+        .filter(LogEntry::Column::Id.eq(existing))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(existing).await, 0);
+
+    // Logged before alerts were last seen off, stored after they were on
+    let before_off = OffsetDateTime::now_utc();
+    set(|c| c.posts.alerts = Some(false)).await;
+    notify::run_once(&bot).await.unwrap();
+    set(|c| c.posts.alerts = None).await;
+    notify::run_once(&bot).await.unwrap();
+    let while_off = audit_at(&db, "AgentRequestRefused1", before_off).await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(while_off).await, 0);
+    assert_eq!(posts_about(&fake, ALERTS, while_off).await, 0);
 }
 
 #[tokio::test]
@@ -2475,6 +2585,7 @@ async fn alerts_and_report_notices_mask_registered_values() {
             "target_name": format!("host-{secret}"),
         })),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -4321,6 +4432,7 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
         target: Set("audit".into()),
         values: Set(json!({"_type": "AgentRequestRefused1"})),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
