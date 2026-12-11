@@ -268,23 +268,43 @@ mod tests {
 
     use super::*;
 
-    /// Moves the clock by `by` before its first event (a key of the code),
-    /// then the viewer goes away.
+    /// One key of the code, at `key_at`, then the viewer goes away.
+    ///
+    /// `run_hold_screen` polls `next` inside `select!` and drops it when
+    /// another branch wins, so it keeps nothing in the future: the clock is
+    /// moved to a fixed instant (a repeat moves only what is left), a drop
+    /// guard always resumes it, and the key is handed out only as `next`
+    /// returns.
     struct LateKey {
-        by: Duration,
-        sent: bool,
+        key_at: tokio::time::Instant,
+        keys: usize,
+        /// Calls of `next` after the key: the hold went on past it
+        calls_after_key: usize,
+    }
+
+    /// Resumes the clock when dropped, also when `next` is cancelled
+    struct ResumeClock;
+
+    impl Drop for ResumeClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
     }
 
     impl HoldInputSource for LateKey {
         async fn next(&mut self) -> HoldEvent {
-            if self.sent {
+            if self.keys > 0 {
+                self.calls_after_key += 1;
                 return HoldEvent::Disconnected;
             }
-            self.sent = true;
-            // Paused only to move the clock; the database runs on real time
-            tokio::time::pause();
-            tokio::time::advance(self.by).await;
-            tokio::time::resume();
+            let now = tokio::time::Instant::now();
+            if self.key_at > now {
+                // Paused only to move the clock; the database runs on real time
+                tokio::time::pause();
+                let _resume = ResumeClock;
+                tokio::time::advance(self.key_at - now).await;
+            }
+            self.keys += 1;
             HoldEvent::Otp(OtpAction::Digit('1'))
         }
     }
@@ -338,24 +358,27 @@ mod tests {
     }
 
     /// The hold starts one second before the state's timeout; the viewer's
-    /// first key comes `key_after` later.
-    async fn hold_with_key_after(key_after: Duration) -> AuthResult {
+    /// key comes `key_after` later. Returns the state's result and the key
+    /// source.
+    async fn hold_with_key_after(key_after: Duration) -> (AuthResult, LateKey) {
         let services = sqlite_services().await.unwrap();
         let (session_id, state) = waiting_state(&services).await;
         tokio::time::pause();
         tokio::time::advance(*TIMEOUT - Duration::from_secs(1)).await;
         tokio::time::resume();
 
+        let mut keys = LateKey {
+            key_at: tokio::time::Instant::now() + key_after,
+            keys: 0,
+            calls_after_key: 0,
+        };
         let outcome = run_hold_screen(
             &services,
             session_id,
             Protocol::Rdp,
             "someone",
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            &mut LateKey {
-                by: key_after,
-                sent: false,
-            },
+            &mut keys,
             &mut NoPainter,
             Deadline::until_auth_state_expires(),
         )
@@ -363,22 +386,27 @@ mod tests {
         .unwrap();
         assert!(outcome.is_none());
         let result = state.lock().await.verify();
-        result
+        (result, keys)
     }
 
     #[tokio::test]
     async fn a_key_before_the_state_s_timeout_is_taken() {
+        let (result, keys) = hold_with_key_after(Duration::ZERO).await;
+        assert_eq!(keys.keys, 1);
+        // Past the check: the hold went on to read the next event
+        assert_eq!(keys.calls_after_key, 1);
         assert!(matches!(
-            hold_with_key_after(Duration::ZERO).await,
+            result,
             AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval)
         ));
     }
 
     #[tokio::test]
     async fn a_key_after_the_state_s_timeout_ends_the_hold() {
-        assert!(matches!(
-            hold_with_key_after(Duration::from_secs(1)).await,
-            AuthResult::Rejected
-        ));
+        let (result, keys) = hold_with_key_after(Duration::from_secs(1)).await;
+        assert_eq!(keys.keys, 1);
+        // The hold ended at the key
+        assert_eq!(keys.calls_after_key, 0);
+        assert!(matches!(result, AuthResult::Rejected));
     }
 }
