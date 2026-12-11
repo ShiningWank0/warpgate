@@ -141,6 +141,16 @@ pub async fn enqueue(
     kind: &str,
     ref_id: &str,
 ) -> Result<(), sea_orm::DbErr> {
+    enqueue_at(db, kind, ref_id, None).await
+}
+
+/// Queues a post; `event_at` is when an alert's event happened
+async fn enqueue_at(
+    db: &impl ConnectionTrait,
+    kind: &str,
+    ref_id: &str,
+    event_at: Option<OffsetDateTime>,
+) -> Result<(), sea_orm::DbErr> {
     let now = OffsetDateTime::now_utc();
     DiscordOutbox::Entity::insert(DiscordOutbox::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -151,6 +161,7 @@ pub async fn enqueue(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(event_at),
     })
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
@@ -177,6 +188,7 @@ pub async fn queue_reply(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(None),
     })
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
@@ -353,7 +365,13 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
                     .as_str()
                     .is_some_and(|t| s.alert_events.contains(t))
                 {
-                    enqueue(&bot.db, KIND_ALERT, &entry.id.to_string()).await?;
+                    enqueue_at(
+                        &bot.db,
+                        KIND_ALERT,
+                        &entry.id.to_string(),
+                        Some(entry.timestamp),
+                    )
+                    .await?;
                 }
             }
         }
@@ -1047,6 +1065,44 @@ enum Done {
     GaveUp,
 }
 
+/// `due` with its alerts replaced, in their places, by the due alerts whose
+/// events happened first: which rows are sent and how many stay as they
+/// were, and alerts go out in the order their events happened. Ties: by
+/// the outbox row's id. The query reads `idx_discord_outbox_alert_order`.
+async fn alerts_in_event_order(
+    bot: &Bot,
+    due: Vec<DiscordOutbox::Model>,
+    now: OffsetDateTime,
+) -> Result<Vec<DiscordOutbox::Model>, sea_orm::DbErr> {
+    let slots = due.iter().filter(|item| item.kind == KIND_ALERT).count();
+    if slots == 0 {
+        return Ok(due);
+    }
+    let mut first = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::Kind.eq(KIND_ALERT))
+        .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+        .filter(DiscordOutbox::Column::GaveUpAt.is_null())
+        .filter(DiscordOutbox::Column::NextAttemptAt.lte(now))
+        .order_by_asc(DiscordOutbox::Column::EventAt)
+        .order_by_asc(DiscordOutbox::Column::Id)
+        .limit(slots as u64)
+        .all(&bot.db)
+        .await?
+        .into_iter();
+    // A slot left without an alert (another node sent it meanwhile) is
+    // dropped
+    Ok(due
+        .into_iter()
+        .filter_map(|item| {
+            if item.kind == KIND_ALERT {
+                first.next()
+            } else {
+                Some(item)
+            }
+        })
+        .collect())
+}
+
 /// Posts due outbox rows.
 pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
     // Paused while the integration is off or its settings do not validate
@@ -1062,6 +1118,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
         .limit(DELIVERY_BATCH)
         .all(&bot.db)
         .await?;
+    let due = alerts_in_event_order(bot, due, now).await?;
     for item in due {
         // Claim the row; the claim also schedules its retry
         let retry_at = now + Duration::seconds(10 * 2i64.pow(item.attempts.clamp(0, 8) as u32));

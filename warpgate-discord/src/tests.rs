@@ -45,15 +45,32 @@ const OUTSIDER: &str = "222";
 const REQUESTER: &str = "333";
 const BYSTANDER: &str = "555";
 
+/// A message whose body contains this text is refused with a server error
+#[derive(Clone, Default)]
+struct FailWith(Arc<Mutex<Option<String>>>);
+
 #[handler]
 async fn create_message(
     Path(channel): Path<String>,
     Json(body): Json<Value>,
     calls: Data<&Calls>,
-) -> Json<Value> {
+    fail: Data<&FailWith>,
+) -> poem::Result<Json<Value>> {
+    let refused = fail
+        .0
+        .0
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|text| body.to_string().contains(text.as_str()));
     let mut calls = calls.lock().await;
     calls.push(("POST".into(), format!("channels/{channel}/messages"), body));
-    Json(json!({"id": format!("{}", 5000 + calls.len())}))
+    if refused {
+        return Err(poem::Error::from_status(
+            poem::http::StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    Ok(Json(json!({"id": format!("{}", 5000 + calls.len())})))
 }
 
 #[handler]
@@ -118,7 +135,14 @@ async fn gateway_bot() -> Json<Value> {
 }
 
 async fn mock_rest() -> (Url, Calls) {
+    let (url, calls, _) = mock_rest_failing().await;
+    (url, calls)
+}
+
+/// [`mock_rest`] whose channel messages can be made to fail
+async fn mock_rest_failing() -> (Url, Calls, FailWith) {
     let calls: Calls = Arc::default();
+    let fail = FailWith::default();
     let acceptor = PoemListener::bind("127.0.0.1:0")
         .into_acceptor()
         .await
@@ -134,11 +158,13 @@ async fn mock_rest() -> (Url, Calls) {
         .at("/api/v10/interactions/:i/:t/callback", post(callback))
         .at("/api/v10/webhooks/:a/:t", post(followup))
         .at("/api/v10/gateway/bot", get(gateway_bot))
-        .data(calls.clone());
+        .data(calls.clone())
+        .data(fail.clone());
     tokio::spawn(poem::Server::new_with_acceptor(acceptor).run(app));
     (
         Url::parse(&format!("http://{addr}/api/v10/")).unwrap(),
         calls,
+        fail,
     )
 }
 
@@ -2093,6 +2119,119 @@ async fn alerts_are_found_by_when_they_were_stored() {
     run().await;
     assert_eq!(queued(while_off).await, 0);
     assert_eq!(posted(while_off).await, 0);
+}
+
+/// Alerts queued by one scan are posted in the order their events happened,
+/// whatever order they were stored in. One that fails does not hold back
+/// the others and is retried as before. A report notice queued with them is
+/// posted as before.
+#[tokio::test]
+async fn alerts_are_posted_in_the_order_their_events_happened() {
+    use sea_orm::prelude::Expr;
+    use warpgate_db_entities::DiscordCursor;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, calls, fail) = mock_rest_failing().await;
+    let mut discord = discord_config();
+    discord.record_thread_comments = false;
+    discord.channels.alerts = Some("200".into());
+    discord.channels.work_logs = Some("300".into());
+    discord.alert_events = vec!["AgentRequestRefused1".into()];
+    let bot = bot_with(&db, rest, discord);
+    let run = || {
+        let bot = bot.clone();
+        async move {
+            notify::scan(&bot).await.unwrap();
+            notify::deliver_due(&bot).await.unwrap();
+        }
+    };
+    let posts = |channel: &'static str, id: Uuid| {
+        let calls = calls.clone();
+        async move {
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|(m, p, b)| {
+                    m == "POST"
+                        && p == &format!("channels/{channel}/messages")
+                        && b.to_string().contains(&id.to_string())
+                })
+                .count()
+        }
+    };
+
+    run().await;
+    let now = OffsetDateTime::now_utc();
+    // Alerts have been on for an hour
+    DiscordCursor::Entity::update_many()
+        .col_expr(
+            DiscordCursor::Column::Position,
+            Expr::value(now - time::Duration::hours(1)),
+        )
+        .filter(DiscordCursor::Column::Name.eq("audit:off"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    // Stored in this order; the events happened 3, 1, 5, 2, 4 minutes ago
+    let mut alerts = vec![];
+    for minutes in [3, 1, 5, 2, 4] {
+        let logged = now - time::Duration::minutes(minutes);
+        alerts.push((minutes, audit_entry_at(&db, logged).await));
+    }
+    let log = work_log(&db).await;
+    alerts.sort_by_key(|(minutes, _)| std::cmp::Reverse(*minutes));
+    let in_event_order: Vec<Uuid> = alerts.iter().map(|(_, id)| *id).collect();
+    let first = in_event_order[0];
+    *fail.0.lock().await = Some(first.to_string());
+
+    run().await;
+    let posted: Vec<Uuid> = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(m, p, _)| m == "POST" && p == "channels/200/messages")
+        .filter_map(|(_, _, b)| {
+            in_event_order
+                .iter()
+                .copied()
+                .find(|id| b.to_string().contains(&id.to_string()))
+        })
+        .collect();
+    // The first was tried first and failed; the rest followed in order
+    assert_eq!(posted, in_event_order);
+    assert_eq!(posts("300", log).await, 1);
+    let failed = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::RefId.eq(first.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.attempts, 1);
+    assert_eq!(failed.delivered_at, None);
+    assert!(failed.next_attempt_at > now);
+
+    // Its retry, once due, posts it
+    *fail.0.lock().await = None;
+    DiscordOutbox::Entity::update_many()
+        .col_expr(DiscordOutbox::Column::NextAttemptAt, Expr::value(now))
+        .filter(DiscordOutbox::Column::Id.eq(failed.id))
+        .exec(&db)
+        .await
+        .unwrap();
+    run().await;
+    let retried = DiscordOutbox::Entity::find_by_id(failed.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.attempts, 2);
+    assert!(retried.delivered_at.is_some());
+    for id in &in_event_order {
+        assert_eq!(posts("200", *id).await, 2 - usize::from(*id != first));
+    }
 }
 
 #[test]
@@ -5353,6 +5492,7 @@ async fn a_deleted_request_is_passed_over() {
             delivered_at: Set(None),
             gave_up_at: Set(None),
             attempts: Set(0),
+            event_at: Set(None),
         }
         .insert(&db)
         .await

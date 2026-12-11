@@ -18,6 +18,9 @@ pub struct Model {
     /// it is not tried again. Not delivered.
     pub gave_up_at: Option<OffsetDateTime>,
     pub attempts: i32,
+    /// When the event happened, for an alert (its log entry's `timestamp`):
+    /// due alerts are posted in this order. `None` for other kinds.
+    pub event_at: Option<OffsetDateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

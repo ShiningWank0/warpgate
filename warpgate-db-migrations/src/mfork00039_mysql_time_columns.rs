@@ -65,6 +65,7 @@ pub const TABLES: &[(&str, &[(&str, bool)])] = &[
             ("next_attempt_at", false),
             ("delivered_at", true),
             ("gave_up_at", true),
+            ("event_at", true),
         ],
     ),
     ("discord_posts", &[("created", false)]),
@@ -128,6 +129,7 @@ pub const TABLES: &[(&str, &[(&str, bool)])] = &[
             ("next_attempt_at", false),
             ("delivered_at", true),
             ("gave_up_at", true),
+            ("event_at", true),
         ],
     ),
     (

@@ -518,6 +518,7 @@ pub async fn queue(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(None),
     })
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
