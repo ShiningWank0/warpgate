@@ -14,7 +14,9 @@
 //!   is what the column means. The column has the same type as `timestamp`
 //!   (`timestamp with time zone`; MySQL `timestamp`, whole seconds, as is
 //!   `CURRENT_TIMESTAMP`). Existing rows first get the default when the
-//!   column is added, then their `timestamp`.
+//!   column is added, then their `timestamp`. The fill names `timestamp` so
+//!   that it keeps its value on servers that update a table's first
+//!   timestamp column automatically.
 //! - SQLite: a fixed time in 1970, because SQLite cannot add a column whose
 //!   default is not a constant (nor change a default without rebuilding the
 //!   table). An entry stored with it is never posted as an alert. Only one
@@ -52,10 +54,13 @@ fn add_column(backend: DbBackend) -> TableAlterStatement {
         .to_owned()
 }
 
-/// Existing rows: stored when they were logged, as far as is known
+/// Existing rows: stored when they were logged, as far as is known.
+/// `timestamp` is set to itself so that it keeps its value (see the module
+/// documentation).
 fn fill() -> UpdateStatement {
     Query::update()
         .table(Log::Table)
+        .value(Log::Timestamp, Expr::col(Log::Timestamp))
         .value(Log::StoredAt, Expr::col(Log::Timestamp))
         .to_owned()
 }
@@ -154,11 +159,15 @@ mod tests {
         );
         assert_eq!(
             fill().to_string(PostgresQueryBuilder),
-            r#"UPDATE "log" SET "stored_at" = "timestamp""#
+            r#"UPDATE "log" SET "timestamp" = "timestamp", "stored_at" = "timestamp""#
         );
         assert_eq!(
             fill().to_string(MysqlQueryBuilder),
-            "UPDATE `log` SET `stored_at` = `timestamp`"
+            "UPDATE `log` SET `timestamp` = `timestamp`, `stored_at` = `timestamp`"
+        );
+        assert_eq!(
+            fill().to_string(SqliteQueryBuilder),
+            r#"UPDATE "log" SET "timestamp" = "timestamp", "stored_at" = "timestamp""#
         );
     }
 
@@ -209,6 +218,10 @@ mod tests {
         migrate_database_up(&db, steps).await.unwrap();
         assert_eq!(
             text(&db, "SELECT stored_at FROM log").await.as_deref(),
+            Some(logged)
+        );
+        assert_eq!(
+            text(&db, "SELECT timestamp FROM log").await.as_deref(),
             Some(logged)
         );
         let index = "SELECT group_concat(name) FROM pragma_index_list('log')";
