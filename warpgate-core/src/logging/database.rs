@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex as SyncMutex, PoisonError};
 
 use sea_orm::query::JsonValue;
@@ -23,9 +24,21 @@ use crate::background_tasks;
 /// about 1 KB in memory.
 pub const QUEUE_CAPACITY: usize = 10_000;
 
-/// Entries that did not fit in the queue and were not stored in the
-/// database. The other log outputs (console, JSON, forwarding) still got
-/// them.
+/// How many bytes the waiting entries may take at most, by [`entry_size`].
+/// Whichever bound is reached first holds.
+pub const QUEUE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// What [`entry_size`] adds for an entry besides its text: the entry itself
+/// and its place in the queue
+const ENTRY_COST: usize = 512;
+
+/// What [`entry_size`] adds for each node of an entry's values besides its
+/// text: the node and its place in the map
+const NODE_COST: usize = 64;
+
+/// Entries that could not be stored in the database: not admitted to the
+/// queue (it was full) or their insert failed. The other log outputs
+/// (console, JSON, forwarding) still got them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotStored {
     pub count: u64,
@@ -33,12 +46,21 @@ pub struct NotStored {
     pub last: OffsetDateTime,
 }
 
+/// An entry in the queue, with the bytes reserved for it
+struct Queued {
+    entry: LogEntry::ActiveModel,
+    bytes: usize,
+}
+
 /// Entries wait here until [`install_database_logger`] or
-/// [`flush_database_logger`] stores them, up to a number; the rest are not
-/// stored and are counted (see [`LogQueue::admit`]).
+/// [`flush_database_logger`] stores them, up to a number and a size; the
+/// rest are not stored and are counted (see [`LogQueue::admit`]).
 struct LogQueue {
-    sender: Sender<LogEntry::ActiveModel>,
-    receiver: Mutex<Receiver<LogEntry::ActiveModel>>,
+    sender: Sender<Queued>,
+    receiver: Mutex<Receiver<Queued>>,
+    /// Bytes reserved for the entries in the queue, by [`entry_size`]
+    bytes: AtomicUsize,
+    max_bytes: usize,
     not_stored: SyncMutex<Option<NotStored>>,
     /// The `LogEntriesNotStored1` entry whose insert failed: inserted after
     /// the next stored entry, also by a writer started again
@@ -50,11 +72,13 @@ struct LogQueue {
 }
 
 impl LogQueue {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, max_bytes: usize) -> Self {
         let (sender, receiver) = channel(capacity);
         Self {
             sender,
             receiver: Mutex::new(receiver),
+            bytes: AtomicUsize::new(0),
+            max_bytes,
             not_stored: SyncMutex::new(None),
             line: SyncMutex::new(None),
             #[cfg(test)]
@@ -63,35 +87,70 @@ impl LogQueue {
     }
 
     /// Whether `entry` is admitted to the queue: the one place that decides.
-    /// An entry that is not admitted is dropped (the new one, not one that
-    /// waits) and counted. Runs inside a log event: it never blocks, waits
-    /// or logs.
+    /// It is admitted if the queue has room for one more entry and for its
+    /// size. An entry that is not admitted is dropped (the new one, not one
+    /// that waits) and counted. Runs inside a log event: it never blocks,
+    /// waits or logs.
     fn admit(&self, entry: LogEntry::ActiveModel) -> bool {
-        match self.sender.try_send(entry) {
+        let bytes = entry_size(&entry);
+        // Reserved before the entry is queued, so entries logged at the same
+        // time cannot pass the bound together
+        let reserved = self
+            .bytes
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(bytes).filter(|n| *n <= self.max_bytes)
+            })
+            .is_ok();
+        if !reserved {
+            self.count_not_stored();
+            return false;
+        }
+        match self.sender.try_send(Queued { entry, bytes }) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
-                let now = OffsetDateTime::now_utc();
-                let mut not_stored = self
-                    .not_stored
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *not_stored = Some(match *not_stored {
-                    Some(n) => NotStored {
-                        count: n.count.saturating_add(1),
-                        first: n.first,
-                        last: now,
-                    },
-                    None => NotStored {
-                        count: 1,
-                        first: now,
-                        last: now,
-                    },
-                });
+                self.release(bytes);
+                self.count_not_stored();
                 false
             }
             // The receiver lives as long as the queue
-            Err(TrySendError::Closed(_)) => false,
+            Err(TrySendError::Closed(_)) => {
+                self.release(bytes);
+                false
+            }
         }
+    }
+
+    /// Takes the next entry out of the queue, if one waits, and releases its
+    /// bytes, whatever then happens to it
+    fn take(&self, receiver: &mut Receiver<Queued>) -> Option<LogEntry::ActiveModel> {
+        let Queued { entry, bytes } = receiver.try_recv().ok()?;
+        self.release(bytes);
+        Some(entry)
+    }
+
+    fn release(&self, bytes: usize) {
+        self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+    }
+
+    /// Counts one entry that is not stored, at this time
+    fn count_not_stored(&self) {
+        let now = OffsetDateTime::now_utc();
+        let mut not_stored = self
+            .not_stored
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *not_stored = Some(match *not_stored {
+            Some(n) => NotStored {
+                count: n.count.saturating_add(1),
+                first: n.first,
+                last: now,
+            },
+            None => NotStored {
+                count: 1,
+                first: now,
+                last: now,
+            },
+        });
     }
 
     fn not_stored(&self) -> Option<NotStored> {
@@ -113,7 +172,40 @@ impl LogQueue {
     }
 }
 
-static QUEUE: LazyLock<LogQueue> = LazyLock::new(|| LogQueue::new(QUEUE_CAPACITY));
+static QUEUE: LazyLock<LogQueue> = LazyLock::new(|| LogQueue::new(QUEUE_CAPACITY, QUEUE_MAX_BYTES));
+
+/// The bytes an entry is counted as in the queue: the length of each of its
+/// texts, its values node by node (keys and texts by length, a fixed cost
+/// per node), and a fixed cost for the entry. Cheap: it runs inside a log
+/// event.
+fn entry_size(entry: &LogEntry::ActiveModel) -> usize {
+    fn text(value: &sea_orm::ActiveValue<String>) -> usize {
+        value.try_as_ref().map_or(0, String::len)
+    }
+    fn optional(value: &sea_orm::ActiveValue<Option<String>>) -> usize {
+        value
+            .try_as_ref()
+            .and_then(Option::as_ref)
+            .map_or(0, String::len)
+    }
+    fn json(value: &JsonValue) -> usize {
+        NODE_COST
+            + match value {
+                JsonValue::String(text) => text.len(),
+                JsonValue::Array(items) => items.iter().map(json).sum(),
+                JsonValue::Object(map) => map.iter().map(|(k, v)| k.len() + json(v)).sum(),
+                JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => 0,
+            }
+    }
+    ENTRY_COST
+        + text(&entry.text)
+        + text(&entry.target)
+        + optional(&entry.username)
+        + optional(&entry.related_users)
+        + optional(&entry.related_access_roles)
+        + optional(&entry.related_admin_roles)
+        + entry.values.try_as_ref().map_or(0, json)
+}
 
 /// The entries not stored since the last `LogEntriesNotStored1` line, if any
 pub fn not_stored() -> Option<NotStored> {
@@ -201,32 +293,50 @@ async fn write_entries(queue: &'static LogQueue, database: DatabaseConnection) {
     // A tokio lock is released (not poisoned) when the task stops, so a run
     // started again takes it
     let mut receiver = queue.receiver.lock().await;
-    while let Some(entry) = receiver.recv().await {
+    while let Some(Queued { entry, bytes }) = receiver.recv().await {
+        queue.release(bytes);
         #[cfg(test)]
         if queue.panic_at.is_some() && entry.text.try_as_ref().map(String::as_str) == queue.panic_at
         {
             panic!("cannot store this entry");
         }
+        // Not retried and not kept: counted, and the cause stays in the
+        // server's log
         if let Err(error) = entry.insert(&database).await {
             error!(?error, "Failed to store log entry");
+            queue.count_not_stored();
             continue;
         }
-        // Once storing has caught up, one line for what was not stored
-        let waiting = queue.line().take();
-        let line = waiting.or_else(|| {
-            receiver
-                .is_empty()
-                .then(|| queue.take_not_stored())
-                .flatten()
-                .and_then(not_stored_line)
-        });
-        if let Some(line) = line
-            && let Err(error) = line.clone().insert(&database).await
-        {
+        if let Err(error) = store_line(queue, &database, receiver.is_empty()).await {
             error!(?error, "Failed to store log entry");
-            *queue.line() = Some(line);
         }
     }
+}
+
+/// Called after an entry is stored. Stores the `LogEntriesNotStored1` line
+/// whose insert failed before, if one waits; else, once storing has caught
+/// up, one line for what was not stored so far. A line whose insert fails
+/// waits for the next call.
+async fn store_line(
+    queue: &LogQueue,
+    database: &DatabaseConnection,
+    caught_up: bool,
+) -> Result<(), DbErr> {
+    let waiting = queue.line().take();
+    let line = waiting.or_else(|| {
+        caught_up
+            .then(|| queue.take_not_stored())
+            .flatten()
+            .and_then(not_stored_line)
+    });
+    let Some(line) = line else {
+        return Ok(());
+    };
+    if let Err(error) = line.clone().insert(database).await {
+        *queue.line() = Some(line);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Logs `LogEntriesNotStored1` and returns its database entry, which the
@@ -243,7 +353,8 @@ fn not_stored_line(not_stored: NotStored) -> Option<LogEntry::ActiveModel> {
 }
 
 /// Stores the entries logged so far, for a command that exits without running
-/// [`install_database_logger`].
+/// [`install_database_logger`], then the `LogEntriesNotStored1` line if
+/// entries could not be stored.
 pub async fn flush_database_logger(database: &DatabaseConnection) -> Result<(), DbErr> {
     flush(&QUEUE, database).await
 }
@@ -253,10 +364,10 @@ async fn flush(queue: &LogQueue, database: &DatabaseConnection) -> Result<(), Db
     let Ok(mut receiver) = queue.receiver.try_lock() else {
         return Ok(());
     };
-    while let Ok(entry) = receiver.try_recv() {
+    while let Some(entry) = queue.take(&mut receiver) {
         entry.insert(database).await?;
     }
-    Ok(())
+    store_line(queue, database, true).await
 }
 
 fn values_to_log_entry_data(
@@ -320,9 +431,31 @@ mod tests {
 
     /// A queue of this test's own, never the process-wide one
     fn queue(capacity: usize, panic_at: Option<&'static str>) -> &'static LogQueue {
-        let mut queue = LogQueue::new(capacity);
+        sized_queue(capacity, QUEUE_MAX_BYTES, panic_at)
+    }
+
+    fn sized_queue(
+        capacity: usize,
+        max_bytes: usize,
+        panic_at: Option<&'static str>,
+    ) -> &'static LogQueue {
+        let mut queue = LogQueue::new(capacity, max_bytes);
         queue.panic_at = panic_at;
         Box::leak(Box::new(queue))
+    }
+
+    fn held(queue: &LogQueue) -> usize {
+        queue.bytes.load(Ordering::Acquire)
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never {what}");
     }
 
     fn entry(message: &str) -> LogEntry::ActiveModel {
@@ -391,8 +524,153 @@ mod tests {
         for _ in 0..2000 {
             assert!(queue.admit(entry("event")));
         }
+        assert!(held(queue) > 0);
         flush(queue, &db).await.unwrap();
         assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 2000);
+        assert_eq!(held(queue), 0);
+    }
+
+    /// After storing the queue, `flush` writes the one line for what was not
+    /// stored, in the database and in the other outputs once each.
+    #[tokio::test]
+    async fn flush_writes_the_not_stored_line() {
+        let db = db().await;
+        let queue = queue(2, None);
+        let _routed = route_to(queue);
+        for _ in 0..4 {
+            info!(target: "audit", _type = "TestFlushed1", "an event");
+        }
+        let counted = queue.not_stored().unwrap();
+        assert_eq!(counted.count, 2);
+
+        flush(queue, &db).await.unwrap();
+        let stored = stored(&db).await;
+        let types: Vec<&str> = stored.iter().map(type_of).collect();
+        assert_eq!(
+            types,
+            ["TestFlushed1", "TestFlushed1", "LogEntriesNotStored1"]
+        );
+        assert_eq!(stored[2].values["count"], "2");
+        let first = counted.first.format(&Rfc3339).unwrap();
+        assert_eq!(stored[2].values["first"], first);
+        let lines: Vec<_> = seen("first", &first)
+            .into_iter()
+            .filter(|v| v.get("_type").map(String::as_str) == Some("LogEntriesNotStored1"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(queue.not_stored(), None);
+
+        // Nothing more to write the next time
+        flush(queue, &db).await.unwrap();
+        assert_eq!(self::stored(&db).await.len(), 3);
+    }
+
+    /// An entry is admitted only while the bytes held stay within the bound;
+    /// one larger than the bound alone never is. Both are counted.
+    #[tokio::test]
+    async fn entries_over_the_byte_bound_are_counted() {
+        let size = entry_size(&entry("event"));
+        let queue = sized_queue(10, 2 * size, None);
+        assert!(queue.admit(entry("event")));
+        assert!(queue.admit(entry("event")));
+        assert_eq!(held(queue), 2 * size);
+        assert!(!queue.admit(entry("event")));
+        assert_eq!(held(queue), 2 * size);
+        assert_eq!(queue.not_stored().unwrap().count, 1);
+
+        let small = sized_queue(10, size - 1, None);
+        assert!(!small.admit(entry("event")));
+        assert_eq!(held(small), 0);
+        assert_eq!(small.not_stored().unwrap().count, 1);
+    }
+
+    /// The estimate grows with every text and value of the entry.
+    #[test]
+    fn the_size_counts_texts_and_values() {
+        let base = entry_size(&entry("event"));
+        assert!(base >= ENTRY_COST + "event".len() + "audit".len());
+        let mut values = SerializedRecordValues::new();
+        values.insert("message", "event".into());
+        values.insert("detail", "x".repeat(4096));
+        let larger = values_to_log_entry_data(values, "audit".into()).unwrap();
+        assert!(entry_size(&larger) >= base + "detail".len() + 4096 + NODE_COST);
+    }
+
+    /// Entries logged at the same time on many threads never pass the bound
+    /// together, and no reservation is lost.
+    #[test]
+    fn concurrent_entries_stay_within_the_byte_bound() {
+        let size = entry_size(&entry("event"));
+        let queue = sized_queue(QUEUE_CAPACITY, 10 * size, None);
+        let admitted: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| (0..100).filter(|_| queue.admit(entry("event"))).count()))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(admitted, 10);
+        assert_eq!(held(queue), 10 * size);
+        assert_eq!(queue.not_stored().unwrap().count, 790);
+    }
+
+    /// Refused by the count bound: the bytes reserved for it are given back.
+    #[test]
+    fn a_full_queue_gives_the_reserved_bytes_back() {
+        let size = entry_size(&entry("event"));
+        let queue = queue(1, None);
+        assert!(queue.admit(entry("event")));
+        assert!(!queue.admit(entry("event")));
+        assert_eq!(held(queue), size);
+    }
+
+    /// An entry whose insert fails is counted, not retried and not kept; its
+    /// bytes are given back; the line counts it once storing works again.
+    #[tokio::test]
+    async fn a_failed_insert_is_counted_in_the_line() {
+        let db = db().await;
+        let queue = queue(4, None);
+        let _routed = route_to(queue);
+        // The same entry twice: the second insert fails
+        let twice = entry("twice");
+        assert!(queue.admit(twice.clone()));
+        assert!(queue.admit(twice));
+        let writer = tokio::spawn(write_entries(queue, db.clone()));
+        until("counted", || queue.not_stored().is_some()).await;
+        assert_eq!(queue.not_stored().unwrap().count, 1);
+        assert_eq!(held(queue), 0);
+        assert_eq!(stored(&db).await.len(), 1);
+
+        info!(target: "audit", _type = "TestAfterFailure1", "an event");
+        let stored = until_stored(&db, 3).await;
+        let types: Vec<&str> = stored.iter().map(type_of).collect();
+        assert_eq!(types[2], "LogEntriesNotStored1");
+        assert_eq!(stored[2].values["count"], "1");
+        assert_eq!(queue.not_stored(), None);
+        assert_eq!(held(queue), 0);
+        writer.abort();
+    }
+
+    /// While the database stays down every insert fails and is counted;
+    /// no line is made, and nothing but the count grows.
+    #[tokio::test]
+    async fn a_database_that_stays_down_only_grows_the_count() {
+        use sea_orm::ConnectionTrait;
+        let db = db().await;
+        db.execute_unprepared("DROP TABLE log").await.unwrap();
+        let queue = queue(4, None);
+        let writer = tokio::spawn(write_entries(queue, db.clone()));
+        for n in 1..=20 {
+            while !queue.admit(entry("event")) {
+                tokio::task::yield_now().await;
+            }
+            until("counted", || {
+                queue.not_stored().is_some_and(|counted| counted.count == n)
+            })
+            .await;
+        }
+        assert!(queue.line().is_none());
+        assert_eq!(held(queue), 0);
+        writer.abort();
     }
 
     /// The new entry is the one not admitted; the waiting ones stay, and the
@@ -414,7 +692,7 @@ mod tests {
         assert!(second.last >= first.last);
 
         let mut receiver = queue.receiver.try_lock().unwrap();
-        let texts: Vec<String> = std::iter::from_fn(|| receiver.try_recv().ok())
+        let texts: Vec<String> = std::iter::from_fn(|| queue.take(&mut receiver))
             .map(|e| e.text.unwrap())
             .collect();
         assert_eq!(texts, ["one", "two"]);
@@ -520,6 +798,7 @@ mod tests {
         // The stop record and two events wait; two are counted
         assert_eq!(queue.not_stored().unwrap().count, 2);
         assert!(stored(&db).await.is_empty());
+        assert!(held(queue) > 0);
 
         start(TASK).unwrap();
         let stored = until_stored(&db, 4).await;
@@ -535,6 +814,8 @@ mod tests {
         );
         assert_eq!(stored[3].values["count"], "2");
         assert_eq!(background_tasks::stopped(TASK), None);
+        // The entry it stopped at and the ones stored since: all given back
+        assert_eq!(held(queue), 0);
         kept.abort();
         let _ = kept.await;
         forget(TASK);
