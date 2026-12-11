@@ -482,14 +482,14 @@ mod tests {
         }
     }
 
-    /// Returns the client, and the session's authentication-failed events
-    /// for a timed-out state and for a wrong credential.
     /// Which password the client sends
     enum Sends {
         TheUsersPassword,
         AWrongPassword,
     }
 
+    /// Returns the client, and the session's authentication-failed events
+    /// for a timed-out state and for a wrong credential.
     async fn login_with_password_after(
         sends: Sends,
         password_after: Duration,
