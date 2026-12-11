@@ -777,6 +777,11 @@ const ja: Record<string, string> = {
     'Not a duration. Example: 30m, 12h, 7d':
         '期間として読めません。例：30m、12h、7d',
     'Must be between {0} and {1}.': '{0} から {1} の範囲で指定してください。',
+    // admin/config/parameters/operationalSettings.ts (durations in sentences)
+    '{0}d': '{0}日',
+    '{0}h': '{0}時間',
+    '{0}m': '{0}分',
+    '{0}s': '{0}秒',
     // admin/config/parameters/operationalSettings.ts (refused saves)
     'Unknown setting: {0}': '不明な設定です：{0}',
     '{0} is both saved and reset.':

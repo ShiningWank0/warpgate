@@ -18,7 +18,7 @@
     import { stringifyError } from 'common/errors'
     import {
         describeFailure,
-        formatSeconds,
+        durationText,
         parseDuration,
         SETTING_KINDS,
     } from './operationalSettings'
@@ -91,8 +91,8 @@
             }
         }
         if (seconds < kind.min || seconds > kind.max) {
-            const min = formatSeconds(kind.min)
-            const max = formatSeconds(kind.max)
+            const min = durationText(kind.min)
+            const max = durationText(kind.max)
             return { refused: __t(`Must be between ${min} and ${max}.`) }
         }
         return { value: text }

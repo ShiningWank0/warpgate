@@ -117,6 +117,44 @@ export function formatSeconds(seconds: number): string {
     return `${seconds}s`
 }
 
+/**
+ * A length of time for a sentence, in the page's language: `1d` in
+ * English, 「1日」 in Japanese. The same unit as `formatSeconds`. What
+ * the admin types and what the inputs show stay in the `1d` form.
+ */
+export function durationText(seconds: number): string {
+    // Keys of one letter are not collected from template literals, so these
+    // are passed as they are (listed in fork-i18n/dynamic-texts.txt)
+    if (seconds !== 0 && seconds % DAY === 0) {
+        return __t('{0}d', seconds / DAY)
+    }
+    if (seconds !== 0 && seconds % HOUR === 0) {
+        return __t('{0}h', seconds / HOUR)
+    }
+    if (seconds !== 0 && seconds % MINUTE === 0) {
+        return __t('{0}m', seconds / MINUTE)
+    }
+    return __t('{0}s', seconds)
+}
+
+/**
+ * A bound the server sent (`49h`, `1d`, or a count such as `1000000`) for
+ * a sentence: a duration of a duration setting through `durationText`,
+ * anything else (a count, a key this page does not know, a value that does
+ * not parse) exactly as sent.
+ */
+export function boundText(key: string, value: string): string {
+    try {
+        if (SETTING_KINDS[key]?.type !== 'duration') {
+            return value
+        }
+        const seconds = parseDuration(value)
+        return seconds === null ? value : durationText(seconds)
+    } catch {
+        return value
+    }
+}
+
 /** A refused save, as the server sends it with status 422 */
 export interface Refusal {
     reason: string
@@ -152,7 +190,10 @@ export function refusalSentence(
     refusal: Refusal,
     label: string,
 ): string | null {
-    const { min, max } = refusal
+    const bound = (value: string | null) =>
+        value === null ? null : boundText(refusal.key, value)
+    const min = bound(refusal.min)
+    const max = bound(refusal.max)
     switch (refusal.reason) {
         case 'unknown_setting':
             return __t(`Unknown setting: ${label}`)
