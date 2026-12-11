@@ -157,6 +157,9 @@ mod mfork00035_drop_ticket_request_notifications;
 mod mfork00036_setting_overrides;
 mod mfork00037_log_stored_at;
 mod mfork00038_outbox_event_at;
+mod mfork00039_mysql_time_columns;
+#[cfg(test)]
+mod mysql_schema;
 
 pub(crate) mod helpers;
 
@@ -311,6 +314,7 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00036_setting_overrides::Migration),
             Box::new(mfork00037_log_stored_at::Migration),
             Box::new(mfork00038_outbox_event_at::Migration),
+            Box::new(mfork00039_mysql_time_columns::Migration),
         ]
     }
 }
@@ -552,7 +556,7 @@ mod tests {
     }
 
     /// Fork migrations added after the fork merged upstream v0.31.1
-    const FORK_AFTER_V0311: [&str; 28] = [
+    const FORK_AFTER_V0311: [&str; 29] = [
         "mfork00008_slack",
         "mfork00009_chat_integration_settings",
         "mfork00010_slack_outbox",
@@ -581,6 +585,7 @@ mod tests {
         "mfork00036_setting_overrides",
         "mfork00037_log_stored_at",
         "mfork00038_outbox_event_at",
+        "mfork00039_mysql_time_columns",
     ];
 
     /// The migration list the fork shipped before it merged upstream v0.31.1:

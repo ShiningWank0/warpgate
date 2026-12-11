@@ -25,6 +25,7 @@ warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
 
 [dev-dependencies]
+sea-orm = { workspace = true, features = ["with-uuid", "with-json", "mock"] }
 tempfile = "3"
 
 [features]
