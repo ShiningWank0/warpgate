@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
-use warpgate_common::auth::{AuthResult, AuthStateUserInfo, RememberApprovalBy};
+use warpgate_common::auth::{AuthResult, AuthState, AuthStateUserInfo, RememberApprovalBy};
 use warpgate_common::{
     SpecificTarget, Target, TargetId, TargetKubernetesOptions, TargetSessionId, UserId,
     UserSessionId, WarpgateError,
@@ -658,12 +658,19 @@ async fn open_session(
         mut authorization,
     } = local;
     let session_id = handle.lock().await.user_session_id();
+    // The auth state of this attempt, if it asks for a web approval
+    let mut attempt = None;
 
     let resolved = match identity {
         // Closing the session cancels a pending web approval.
         KubernetesIdentity::User { user, .. } => closed
             .run_until_cancelled(Box::pin(authorize_kubernetes_target(
-                request, &user, target, session_id, services,
+                request,
+                &user,
+                target,
+                session_id,
+                services,
+                &mut attempt,
             )))
             .await
             .unwrap_or_else(|| Err(unauthorized())),
@@ -713,7 +720,7 @@ async fn open_session(
                 Err(error) => {
                     *authorization = Authorization::Denied;
                     correlator.lock().await.evict(key, &slot);
-                    settle_failed_attempt(services, &handle, session_id).await;
+                    settle_failed_attempt(services, &handle, session_id, attempt.as_ref()).await;
                     Err(match error {
                         WarpgateError::UserSessionEnded => unauthorized(),
                         error => error.into(),
@@ -727,7 +734,7 @@ async fn open_session(
             // can prompt again.
             *authorization = Authorization::Denied;
             correlator.lock().await.evict(key, &slot);
-            settle_failed_attempt(services, &handle, session_id).await;
+            settle_failed_attempt(services, &handle, session_id, attempt.as_ref()).await;
             Err(error)
         }
     }
@@ -849,18 +856,18 @@ async fn join_session(
 /// discarded along with the handle. Either way nothing will come back to the
 /// attempt, so its auth state must not outlive it as an approvable orphan (see
 /// [`join_session`] for the pending-approval insertion race).
+///
+/// The outcome is read from the attempt's own auth state (`attempt`), not
+/// looked up in the store, so whether the session is kept does not depend on
+/// how long the attempt took.
 async fn settle_failed_attempt(
     services: &Services,
     handle: &Arc<Mutex<WarpgateServerHandle>>,
     session_id: UserSessionId,
+    attempt: Option<&Arc<Mutex<AuthState>>>,
 ) {
-    let state = {
-        let mut store = services.auth_state_store.lock().await;
-        let state = store.get(&session_id);
-        store.remove(&session_id);
-        state
-    };
-    if let Some(state) = state
+    services.auth_state_store.lock().await.remove(&session_id);
+    if let Some(state) = attempt
         && matches!(
             state.lock().await.verify(),
             AuthResult::Rejected | AuthResult::Accepted { .. }
@@ -1025,7 +1032,145 @@ impl RequestCorrelator {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use uuid::Uuid;
+    use warpgate_common::auth::{CredentialKind, CredentialPolicy, CredentialPolicyResponse};
+    use warpgate_common::{GlobalParams, Protocol, UserId, WarpgateConfig, WarpgateConfigStore};
+    use warpgate_core::cluster::Cluster;
+    use warpgate_core::login_protection::LoginProtectionService;
+    use warpgate_core::rate_limiting::RateLimiterRegistry;
+    use warpgate_core::{
+        ApprovalRequestSink, DatabaseConfigProvider, SecretBackendRegistry, UserSessionStateInit,
+    };
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_entities::UserSession;
+    use warpgate_db_migrations::migrate_database;
+
     use super::*;
+
+    struct RequireWebApproval;
+
+    impl CredentialPolicy for RequireWebApproval {
+        fn is_sufficient(
+            &self,
+            _protocol: Protocol,
+            valid_credentials: &HashSet<CredentialKind>,
+        ) -> CredentialPolicyResponse {
+            if valid_credentials.contains(&CredentialKind::WebUserApproval) {
+                CredentialPolicyResponse::Ok
+            } else {
+                CredentialPolicyResponse::Need(
+                    [CredentialKind::WebUserApproval].into_iter().collect(),
+                )
+            }
+        }
+    }
+
+    async fn sqlite_services() -> (DatabaseConnection, Services) {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let params = GlobalParams::new(PathBuf::from("/warpgate.yaml"), false).unwrap();
+        let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
+        let cluster = Arc::new(Cluster::new(db.clone(), 0).await.unwrap());
+        let services = Services {
+            db: db.clone(),
+            recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
+            config: Arc::new(Mutex::new(WarpgateConfig {
+                store: WarpgateConfigStore::default(),
+            })),
+            state: State::new(&db, &rate_limiter_registry, cluster.node_id),
+            auth_state_store: Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
+                db: db.clone(),
+                cluster: cluster.clone(),
+            }))),
+            cluster,
+            rate_limiter_registry,
+            config_provider: Arc::new(DatabaseConfigProvider::new(&db).into()),
+            admin_token: Arc::new(None),
+            login_protection: Arc::new(LoginProtectionService::new(db.clone()).await.unwrap()),
+            global_params: Arc::new(params),
+            listener_status: Default::default(),
+            secret_backends: Arc::new(SecretBackendRegistry::new(db.clone())),
+        };
+        (db, services)
+    }
+
+    /// Settles a provisional session whose attempt ended in `outcome`, with
+    /// the attempt's state not readable from the store (as one past its
+    /// timeout reads), drops the session's handle, and reports whether the
+    /// session row is kept (ended) rather than deleted.
+    async fn session_kept_after_settling(reject: bool) -> bool {
+        let (db, services) = sqlite_services().await;
+        let (session_handle, _closed) = KubernetesSessionHandle::new();
+        let handle = State::register_node_local_user_session(
+            &services.state,
+            crate::PROTOCOL_NAME,
+            UserSessionStateInit {
+                remote_address: None,
+                handle: Box::new(session_handle),
+            },
+        )
+        .await
+        .unwrap();
+        handle.lock().await.mark_provisional();
+        let session_id = handle.lock().await.user_session_id();
+
+        let (state_change_tx, _) = tokio::sync::broadcast::channel(8);
+        let attempt = Arc::new(Mutex::new(AuthState::new(
+            session_id,
+            None,
+            AuthStateUserInfo {
+                id: UserId(Uuid::new_v4()),
+                username: "someone".into(),
+            },
+            crate::PROTOCOL_NAME,
+            "a-target".into(),
+            Box::new(RequireWebApproval),
+            state_change_tx,
+        )));
+        if reject {
+            attempt.lock().await.reject();
+        }
+        assert!(
+            services
+                .auth_state_store
+                .lock()
+                .await
+                .get(&session_id)
+                .is_none()
+        );
+
+        settle_failed_attempt(&services, &handle, session_id, Some(&attempt)).await;
+        drop(handle);
+
+        // The handle's teardown runs on its own task
+        for _ in 0..200 {
+            match UserSession::Entity::find_by_id(session_id)
+                .one(&db)
+                .await
+                .unwrap()
+            {
+                None => return false,
+                Some(row) if row.ended.is_some() => return true,
+                Some(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+        panic!("the session was neither ended nor deleted");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_attempt_keeps_its_session_without_its_store_entry() {
+        assert!(session_kept_after_settling(true).await);
+    }
+
+    #[tokio::test]
+    async fn an_attempt_still_waiting_leaves_no_session() {
+        assert!(!session_kept_after_settling(false).await);
+    }
 
     #[test]
     fn a_cancelled_entry_is_not_live() {

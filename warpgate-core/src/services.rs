@@ -566,10 +566,23 @@ impl Services {
 
     /// If a matching web approval is still within the grace period, satisfies the
     /// pending `WebUserApproval` requirement and logs an audit event.
+    ///
+    /// Only for the session's current auth state: a handle to a state past its
+    /// timeout (or superseded) is held by a connection that the store already
+    /// treats as having no login state, so nothing is applied to it.
     pub async fn try_web_approval_bypass(
         &self,
         state_arc: &Arc<Mutex<AuthState>>,
     ) -> Result<bool, WarpgateError> {
+        let session_id = *state_arc.lock().await.session_id();
+        if !self
+            .auth_state_store
+            .lock()
+            .await
+            .is_current(&session_id, state_arc)
+        {
+            return Ok(false);
+        }
         crate::approvals::try_web_approval_bypass(&self.db, &self.cluster, state_arc).await
     }
 }

@@ -48,3 +48,5 @@ warpgate-tls = { path = "../warpgate-tls", default-features = false }
 
 [dev-dependencies]
 rcgen.workspace = true
+warpgate-core = { path = "../warpgate-core", default-features = false, features = ["sqlite"] }
+warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

@@ -251,12 +251,31 @@ impl AuthStateStore {
         }
     }
 
+    /// Whether the session has an auth state. One past [`TIMEOUT`] counts as
+    /// absent, as in [`AuthStateStore::get`].
     pub fn contains_key(&self, id: &UserSessionId) -> bool {
-        self.store.contains_key(id)
+        self.live(id).is_some()
     }
 
+    /// The session's auth state. One past [`TIMEOUT`] is treated as absent
+    /// when read, whether or not it has been deleted yet.
     pub fn get(&self, id: &UserSessionId) -> Option<Arc<Mutex<AuthState>>> {
-        self.store.get(id).map(|x| x.0.clone())
+        self.live(id).cloned()
+    }
+
+    /// Whether `state` is the session's auth state, read as in
+    /// [`AuthStateStore::get`]: a handle to an entry past [`TIMEOUT`] is not.
+    pub fn is_current(&self, id: &UserSessionId, state: &Arc<Mutex<AuthState>>) -> bool {
+        self.live(id)
+            .is_some_and(|current| Arc::ptr_eq(current, state))
+    }
+
+    /// Every read of an entry goes through here.
+    fn live(&self, id: &UserSessionId) -> Option<&Arc<Mutex<AuthState>>> {
+        self.store
+            .get(id)
+            .filter(|(_, started_at)| !entry_expired(*started_at))
+            .map(|(state, _)| state)
     }
 
     /// Resolves the user record and credential policy for an authentication
@@ -366,7 +385,8 @@ impl AuthStateStore {
         // Expired entries go here as well as in `vacuum`, so what the store
         // holds does not depend on the cleanup loop running
         self.vacuum();
-        self.store.insert(id, (state_arc.clone(), Instant::now()));
+        let stored_at = Instant::now();
+        self.store.insert(id, (state_arc.clone(), stored_at));
 
         let request_sink = self.request_sink.clone();
         let user_id = user.id;
@@ -387,13 +407,22 @@ impl AuthStateStore {
                     continue;
                 };
 
-                // bypass before advertising
-                match crate::approvals::try_web_approval_bypass(&sink.db, &sink.cluster, &watched)
+                // bypass before advertising, and only while the entry is not
+                // past its timeout (as `Services::try_web_approval_bypass`)
+                if !entry_expired(stored_at) {
+                    match crate::approvals::try_web_approval_bypass(
+                        &sink.db,
+                        &sink.cluster,
+                        &watched,
+                    )
                     .await
-                {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => error!(%error, "Failed to check for a remembered web approval"),
+                    {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => {
+                            error!(%error, "Failed to check for a remembered web approval");
+                        }
+                    }
                 }
 
                 match crate::approvals::advertise_user_request(
@@ -427,10 +456,14 @@ impl AuthStateStore {
     /// Drops a session's auth state only if it is still `state`: a concurrent
     /// attempt may have superseded it, and the newer attempt must not be torn
     /// down by the older one's cleanup.
+    ///
+    /// An entry past [`TIMEOUT`] that is still `state` is dropped as well: the
+    /// comparison is on the entry itself, and nothing is read out of it.
     pub fn remove_if_same(&mut self, session_id: &UserSessionId, state: &Arc<Mutex<AuthState>>) {
         if self
+            .store
             .get(session_id)
-            .is_some_and(|current| Arc::ptr_eq(&current, state))
+            .is_some_and(|(current, _)| Arc::ptr_eq(current, state))
         {
             self.store.remove(session_id);
         }
@@ -609,6 +642,53 @@ mod tests {
         assert!(watched.upgrade().is_some());
         drop(state);
         assert!(watched.upgrade().is_none());
+    }
+
+    // Neither the cleanup loop nor `create` runs between the two reads: the
+    // entry is still stored, and only its age decides
+    #[tokio::test(start_paused = true)]
+    async fn an_entry_past_its_timeout_reads_as_absent() {
+        let mut store = AuthStateStore::without_request_recording();
+        let user = test_user();
+        let session_id = UserSessionId(Uuid::new_v4());
+
+        let state = create_for(&mut store, &user, &session_id);
+
+        tokio::time::advance(*TIMEOUT - Duration::from_secs(1)).await;
+        assert!(Arc::ptr_eq(&store.get(&session_id).unwrap(), &state));
+        assert!(store.contains_key(&session_id));
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(store.get(&session_id).is_none());
+        assert!(!store.contains_key(&session_id));
+        assert_eq!(store.store.len(), 1, "the read must not depend on deletion");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_deletion_paths_still_drop_entries() {
+        let mut store = AuthStateStore::without_request_recording();
+        let user = test_user();
+        let expired_same = UserSessionId(Uuid::new_v4());
+        let vacuumed = UserSessionId(Uuid::new_v4());
+        let removed = UserSessionId(Uuid::new_v4());
+        let live_same = UserSessionId(Uuid::new_v4());
+
+        let expired_state = create_for(&mut store, &user, &expired_same);
+        let _ = create_for(&mut store, &user, &vacuumed);
+        tokio::time::advance(*TIMEOUT - Duration::from_secs(1)).await;
+        let _ = create_for(&mut store, &user, &removed);
+        let live_state = create_for(&mut store, &user, &live_same);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(store.store.len(), 4);
+
+        store.remove(&removed);
+        store.remove_if_same(&live_same, &live_state);
+        // Read as absent, but still deleted when it is the same state
+        store.remove_if_same(&expired_same, &expired_state);
+        assert_eq!(store.store.len(), 1);
+
+        store.vacuum();
+        assert!(store.store.is_empty());
     }
 
     #[tokio::test]

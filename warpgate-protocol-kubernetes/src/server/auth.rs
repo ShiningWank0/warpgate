@@ -211,19 +211,24 @@ pub async fn authenticate_kubernetes_user(
 /// `session_id` is that of the session the caller has registered for this
 /// request: the auth state is keyed by it, which is what lets a web approval
 /// raised on another node be routed back to the waiting request.
+///
+/// `attempt` receives the auth state the web approval is asked on, when there
+/// is one, so the caller can settle the attempt from it however it ends.
 pub async fn authorize_kubernetes_target(
     req: &Request,
     user: &User,
     target: Target,
     session_id: UserSessionId,
     services: &Services,
+    attempt: &mut Option<Arc<Mutex<AuthState>>>,
 ) -> poem::Result<TargetAuthorization<TargetKubernetesOptions>> {
     let client_ip = get_client_ip_addr(req, services).await;
 
     // When the user has a Kubernetes credential policy, enforce its web-approval
     // factor on top of the transport identity; otherwise use the identity directly.
     let identity =
-        authorize_kubernetes_identity(services, user, client_ip, &target.name, session_id).await?;
+        authorize_kubernetes_identity(services, user, client_ip, &target.name, session_id, attempt)
+            .await?;
     authorize_k8s_target(services.config_provider.as_ref(), target, &identity).await
 }
 
@@ -279,6 +284,7 @@ async fn authorize_kubernetes_identity(
     client_ip: Option<IpAddr>,
     target_name: &str,
     session_id: UserSessionId,
+    attempt: &mut Option<Arc<Mutex<AuthState>>>,
 ) -> poem::Result<AuthorizedIdentity> {
     let policy_configured = user
         .credential_policy
@@ -313,6 +319,7 @@ async fn authorize_kubernetes_identity(
             None,
         )
         .await?;
+    *attempt = Some(state_arc.clone());
 
     await_kubernetes_web_approval(services, user, &state_arc).await
 }
