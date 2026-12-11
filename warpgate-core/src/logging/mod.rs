@@ -9,8 +9,8 @@ mod values;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use database::test_layer;
 pub use database::{
-    NotStored, QUEUE_CAPACITY, flush_database_logger, format_related_ids, install_database_logger,
-    make_database_logger_layer, not_stored,
+    NotStored, QUEUE_CAPACITY, QUEUE_MAX_BYTES, flush_database_logger, format_related_ids,
+    install_database_logger, make_database_logger_layer, not_stored,
 };
 pub use events::{
     AuditEvent, CredentialChange, CredentialChangedVia, KubernetesAuditSubject, SessionApprovalStep,
