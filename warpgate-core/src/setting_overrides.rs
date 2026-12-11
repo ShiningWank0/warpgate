@@ -56,18 +56,19 @@ pub(crate) async fn log_from(
     config: &Mutex<WarpgateConfig>,
     db: &DatabaseConnection,
 ) -> Result<LogConfig, WarpgateError> {
-    log_in(config, db).await
+    let file = config.lock().await.store.log.clone();
+    log_over(file, db).await
 }
 
-/// [`log_from`] on any connection, such as a write transaction that must
-/// see the value saved last
-pub(crate) async fn log_in<C: ConnectionTrait>(
-    config: &Mutex<WarpgateConfig>,
+/// The values saved in `db` applied over `file` (the configuration file's
+/// `log` section). For a write transaction: read the file part before it
+/// begins, so that the configuration mutex is never awaited inside it
+pub(crate) async fn log_over<C: ConnectionTrait>(
+    mut file: LogConfig,
     db: &C,
 ) -> Result<LogConfig, WarpgateError> {
-    let mut log = config.lock().await.store.log.clone();
-    load(db).await?.apply_log(&mut log);
-    Ok(log)
+    load(db).await?.apply_log(&mut file);
+    Ok(file)
 }
 
 async fn agents_from(

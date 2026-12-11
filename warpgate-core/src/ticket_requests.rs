@@ -94,12 +94,16 @@ fn eligible(row: &RequestableRole::Model, held: &HashSet<RoleId>) -> bool {
 /// `log.audit_retention` in force, in seconds: after it, the cleanup
 /// deletes a request (unless its approval is still in force), so no request
 /// asks for longer and no grant ends later
-async fn audit_retention_seconds<C: sea_orm::ConnectionTrait>(
+async fn audit_retention_seconds(
     config: &Mutex<WarpgateConfig>,
-    db: &C,
+    db: &sea_orm::DatabaseConnection,
 ) -> Result<i64, WarpgateError> {
-    let log = crate::setting_overrides::log_in(config, db).await?;
-    Ok(i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX))
+    let log = crate::setting_overrides::log_from(config, db).await?;
+    Ok(seconds(&log))
+}
+
+fn seconds(log: &warpgate_common::LogConfig) -> i64 {
+    i64::try_from(log.audit_retention.as_secs()).unwrap_or(i64::MAX)
 }
 
 /// The roles this user could request now, by name. Empty when ticket
@@ -502,12 +506,15 @@ pub async fn approve_ticket_request(
     shown_digest: Option<&str>,
     via: TicketRequestDeniedVia,
 ) -> Result<Option<TicketRequest::Model>, WarpgateError> {
+    // The file's value before the write transaction, so that the
+    // configuration mutex is never awaited inside it
+    let file_log = config.lock().await.store.log.clone();
     let txn = begin_write(db).await?;
-    // Read in the write transaction, so that a shorter retention saved in
-    // the admin interface either applies to this grant or sees it (the
-    // save is refused while it would delete the audit log of a grant in
-    // force: `approval_cancel::audit_retention_needed`)
-    let retention = audit_retention_seconds(config, &txn).await?;
+    // The saved value in the write transaction, so that a shorter
+    // retention saved in the admin interface either applies to this grant
+    // or sees it (the save is refused while it would delete the audit log
+    // of a grant in force: `approval_cancel::audit_retention_needed`)
+    let retention = seconds(&crate::setting_overrides::log_over(file_log, &txn).await?);
 
     let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
