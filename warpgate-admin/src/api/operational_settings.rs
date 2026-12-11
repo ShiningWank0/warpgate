@@ -24,6 +24,7 @@ use warpgate_common::ticket_request_policy::may_save_audit_retention;
 use warpgate_common::{AdminPermission, WarpgateConfigStore, WarpgateError};
 use warpgate_core::approval_cancel::audit_retention_needed;
 use warpgate_core::resources::audit;
+use warpgate_core::setting_overrides::parameters_for_update;
 use warpgate_db_entities::Parameters;
 
 use super::AdminContext;
@@ -202,18 +203,23 @@ const HOUR: u64 = 3600;
 /// Saves `update` in one write transaction, or says why it is refused
 /// (nothing saved). A shorter audit log retention is refused while it would
 /// delete the audit log of a ticket request whose approval is in force
-/// ([`may_save_audit_retention`]); the approval reads the retention in its
-/// own write transaction
+/// ([`may_save_audit_retention`]).
+///
+/// The first statement locks the parameters row until the commit
+/// ([`parameters_for_update`]); an approval takes the same lock first in
+/// its own transaction. So a save and an approval never both go through
+/// unseen by each other: the save waits for the approval's commit and its
+/// later read of the grants in force sees the new grant, or the approval
+/// waits for the save and reads the saved retention. No plain read comes
+/// before the lock, so on MySQL the snapshot of that later read starts
+/// after it is taken.
 async fn save(
     db: &DatabaseConnection,
     file: &WarpgateConfigStore,
     update: &OperationalSettingsUpdate,
 ) -> Result<Result<Saved, String>, WarpgateError> {
     let txn = warpgate_db_entities::begin_write(db).await?;
-    let before = Parameters::Entity::find()
-        .one(&txn)
-        .await?
-        .ok_or_else(|| WarpgateError::InconsistentState("the parameters row is missing".into()))?;
+    let before = parameters_for_update(&txn).await?;
     let current = before.setting_overrides()?;
     let values = match updated(file, current.clone(), update) {
         Ok(values) => values,

@@ -510,11 +510,14 @@ pub async fn approve_ticket_request(
     // configuration mutex is never awaited inside it
     let file_log = config.lock().await.store.log.clone();
     let txn = begin_write(db).await?;
-    // The saved value in the write transaction, so that a shorter
-    // retention saved in the admin interface either applies to this grant
-    // or sees it (the save is refused while it would delete the audit log
-    // of a grant in force: `approval_cancel::audit_retention_needed`)
-    let retention = seconds(&crate::setting_overrides::log_over(file_log, &txn).await?);
+    // The saved value, read first in the write transaction with the
+    // parameters row locked until the commit (after the grant is written).
+    // A shorter retention saved in the admin interface either applies to
+    // this grant or waits for it and sees it (the save is refused while it
+    // would delete the audit log of a grant in force:
+    // `approval_cancel::audit_retention_needed`). The first lock this
+    // transaction takes, so it is never part of a lock cycle
+    let retention = seconds(&crate::setting_overrides::log_over_for_update(file_log, &txn).await?);
 
     let Some(mut request) = TicketRequest::Entity::find_by_id(request_id)
         .filter(TicketRequest::Column::Status.eq(TicketRequestStatus::Pending))
