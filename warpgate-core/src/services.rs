@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Mutex, broadcast};
 use tracing::warn;
 use uuid::Uuid;
-use warpgate_common::auth::{AuthState, CredentialKind};
+use warpgate_common::auth::{AuthResult, AuthState, CredentialKind};
 use warpgate_common::{
     GlobalParams, Protocol, Secret, TargetId, UserId, UserSessionId, WarpgateConfig, WarpgateError,
 };
@@ -559,6 +559,34 @@ impl Services {
         Ok(!self.user_has_otp_credential(user_id).await?)
     }
 
+    /// Refuses a login whose auth state a connection still holds but which is
+    /// no longer the session's current one in the store: past
+    /// [`crate::TIMEOUT`], or already deleted. Returns whether it was refused.
+    ///
+    /// The state is rejected, so anything waiting on it sees the outcome, and
+    /// the refusal is recorded with the authentication-failed event once per
+    /// state: a state already rejected is not recorded again.
+    ///
+    /// Call it before a credential is evaluated on the held state and before
+    /// the state is taken as accepted.
+    pub async fn refuse_timed_out_login(&self, state_arc: &Arc<Mutex<AuthState>>) -> bool {
+        let session_id = *state_arc.lock().await.session_id();
+        if self
+            .auth_state_store
+            .lock()
+            .await
+            .is_current(&session_id, state_arc)
+        {
+            return false;
+        }
+        let mut state = state_arc.lock().await;
+        if !matches!(state.verify(), AuthResult::Rejected) {
+            state.reject();
+            state.emit_authentication_failed_event(None, "login timed out");
+        }
+        true
+    }
+
     /// Configured web-approval caching window, or `None` if caching is disabled.
     pub async fn web_approval_grace_period(&self) -> Result<Option<Duration>, WarpgateError> {
         crate::approvals::web_approval_grace_period(&self.db).await
@@ -567,20 +595,13 @@ impl Services {
     /// If a matching web approval is still within the grace period, satisfies the
     /// pending `WebUserApproval` requirement and logs an audit event.
     ///
-    /// Only for the session's current auth state: a handle to a state past its
-    /// timeout (or superseded) is held by a connection that the store already
-    /// treats as having no login state, so nothing is applied to it.
+    /// Only for the session's current auth state: a state past its timeout is
+    /// refused instead (see [`Services::refuse_timed_out_login`]).
     pub async fn try_web_approval_bypass(
         &self,
         state_arc: &Arc<Mutex<AuthState>>,
     ) -> Result<bool, WarpgateError> {
-        let session_id = *state_arc.lock().await.session_id();
-        if !self
-            .auth_state_store
-            .lock()
-            .await
-            .is_current(&session_id, state_arc)
-        {
+        if self.refuse_timed_out_login(state_arc).await {
             return Ok(false);
         }
         crate::approvals::try_web_approval_bypass(&self.db, &self.cluster, state_arc).await

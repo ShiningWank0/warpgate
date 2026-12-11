@@ -11236,6 +11236,7 @@ name = "warpgate-desktop-auth"
 version = "0.23.4"
 dependencies = [
  "anyhow",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",
@@ -11414,7 +11415,6 @@ dependencies = [
  "warpgate-common-http",
  "warpgate-core",
  "warpgate-db-entities",
- "warpgate-db-migrations",
  "warpgate-sso",
  "warpgate-tls",
 ]

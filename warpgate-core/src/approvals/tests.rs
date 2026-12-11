@@ -1259,7 +1259,10 @@ pub(crate) fn audit_events() -> &'static Mutex<Vec<HashMap<&'static str, String>
 }
 
 /// The audit events of one `_type` recorded for one session.
-fn audited_for(session_id: UserSessionId, event_type: &str) -> Vec<HashMap<&'static str, String>> {
+pub(crate) fn audited_for(
+    session_id: UserSessionId,
+    event_type: &str,
+) -> Vec<HashMap<&'static str, String>> {
     let session = session_id.0.to_string();
     audit_events()
         .lock()
@@ -1725,7 +1728,8 @@ pub(crate) mod delivery {
     /// then look for a remembered approval. Here the one approval there is
     /// is the browser's answer to this very login, given with "remember", and
     /// recorded once the state is `age` old.
-    async fn enter_after_a_remembered_approval_at_age(age: Duration) -> AuthResult {
+    async fn enter_after_a_remembered_approval_at_age(age: Duration) -> (AuthResult, usize) {
+        super::audit_events();
         let db = migrated_db().await;
         let services = test_services(&db).await;
         allow_web_approval_caching(&db).await;
@@ -1772,28 +1776,40 @@ pub(crate) mod delivery {
             .await
             .unwrap();
         services.try_web_approval_bypass(&state_arc).await.unwrap();
+        // The next Enter does the same again
+        services.try_web_approval_bypass(&state_arc).await.unwrap();
         let result = state_arc.lock().await.verify();
-        result
+        (result, timed_out_events(session_id))
+    }
+
+    /// The authentication-failed events recorded for the session because its
+    /// login state was past its timeout.
+    pub(crate) fn timed_out_events(session_id: UserSessionId) -> usize {
+        super::audited_for(session_id, "UserAuthenticationFailed1")
+            .iter()
+            .filter(|values| values.get("reason").map(String::as_str) == Some("login timed out"))
+            .count()
     }
 
     #[tokio::test]
     async fn a_held_login_state_takes_an_approval_just_before_its_timeout() {
-        assert!(matches!(
+        let (result, timed_out) =
             enter_after_a_remembered_approval_at_age(*crate::TIMEOUT - Duration::from_secs(1))
-                .await,
-            AuthResult::Accepted { .. }
-        ));
+                .await;
+        assert!(matches!(result, AuthResult::Accepted { .. }));
+        assert_eq!(timed_out, 0);
     }
 
     /// The connection still holds the state, and the approval is a
     /// remembered one matching it: neither delivery nor the remembered
-    /// approval may log it in once the state is past its timeout.
+    /// approval may log it in once the state is past its timeout. The login
+    /// is refused instead, and that is recorded once.
     #[tokio::test]
     async fn security_invariant_a_late_approval_does_not_log_in_a_held_login_state() {
-        assert!(matches!(
-            enter_after_a_remembered_approval_at_age(*crate::TIMEOUT).await,
-            AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval)
-        ));
+        let (result, timed_out) = enter_after_a_remembered_approval_at_age(*crate::TIMEOUT).await;
+        // Refused, and recorded once for the two attempts
+        assert!(matches!(result, AuthResult::Rejected));
+        assert_eq!(timed_out, 1);
     }
 
     /// With the approval remembered, the login is settled before any request

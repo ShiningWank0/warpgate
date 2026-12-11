@@ -71,3 +71,5 @@ vte = "0.15"
 postgres = ["sea-orm/sqlx-postgres"]
 mysql = ["sea-orm/sqlx-mysql"]
 sqlite = ["sea-orm/sqlx-sqlite"]
+# For tests in other crates: `test_support`
+test-support = ["sqlite", "warpgate-db-migrations/sqlite"]

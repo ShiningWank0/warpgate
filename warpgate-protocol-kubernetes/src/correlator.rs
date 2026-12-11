@@ -1033,21 +1033,14 @@ impl RequestCorrelator {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::path::PathBuf;
 
-    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use sea_orm::EntityTrait;
     use uuid::Uuid;
     use warpgate_common::auth::{CredentialKind, CredentialPolicy, CredentialPolicyResponse};
-    use warpgate_common::{GlobalParams, Protocol, UserId, WarpgateConfig, WarpgateConfigStore};
-    use warpgate_core::cluster::Cluster;
-    use warpgate_core::login_protection::LoginProtectionService;
-    use warpgate_core::rate_limiting::RateLimiterRegistry;
-    use warpgate_core::{
-        ApprovalRequestSink, DatabaseConfigProvider, SecretBackendRegistry, UserSessionStateInit,
-    };
-    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_common::{Protocol, UserId};
+    use warpgate_core::UserSessionStateInit;
+    use warpgate_core::test_support::sqlite_services;
     use warpgate_db_entities::UserSession;
-    use warpgate_db_migrations::migrate_database;
 
     use super::*;
 
@@ -1069,42 +1062,13 @@ mod tests {
         }
     }
 
-    async fn sqlite_services() -> (DatabaseConnection, Services) {
-        set_config_migration_values(ConfigMigrationValues::default());
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        migrate_database(&db).await.unwrap();
-        let params = GlobalParams::new(PathBuf::from("/warpgate.yaml"), false).unwrap();
-        let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
-        let cluster = Arc::new(Cluster::new(db.clone(), 0).await.unwrap());
-        let services = Services {
-            db: db.clone(),
-            recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
-            config: Arc::new(Mutex::new(WarpgateConfig {
-                store: WarpgateConfigStore::default(),
-            })),
-            state: State::new(&db, &rate_limiter_registry, cluster.node_id),
-            auth_state_store: Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
-                db: db.clone(),
-                cluster: cluster.clone(),
-            }))),
-            cluster,
-            rate_limiter_registry,
-            config_provider: Arc::new(DatabaseConfigProvider::new(&db).into()),
-            admin_token: Arc::new(None),
-            login_protection: Arc::new(LoginProtectionService::new(db.clone()).await.unwrap()),
-            global_params: Arc::new(params),
-            listener_status: Default::default(),
-            secret_backends: Arc::new(SecretBackendRegistry::new(db.clone())),
-        };
-        (db, services)
-    }
-
     /// Settles a provisional session whose attempt ended in `outcome`, with
     /// the attempt's state not readable from the store (as one past its
     /// timeout reads), drops the session's handle, and reports whether the
     /// session row is kept (ended) rather than deleted.
     async fn session_kept_after_settling(reject: bool) -> bool {
-        let (db, services) = sqlite_services().await;
+        let services = sqlite_services().await.unwrap();
+        let db = services.db.clone();
         let (session_handle, _closed) = KubernetesSessionHandle::new();
         let handle = State::register_node_local_user_session(
             &services.state,

@@ -14,3 +14,8 @@ warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-common-http = { path = "../warpgate-common-http", default-features = false }
 warpgate-core = { path = "../warpgate-core", default-features = false }
 warpgate-desktop-ui = { path = "../warpgate-desktop-ui" }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+warpgate-core = { path = "../warpgate-core", default-features = false, features = ["test-support"] }

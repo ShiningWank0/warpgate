@@ -168,6 +168,13 @@ where
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     'next_prompt: loop {
+        // A state that outlived its timeout during the hold ends it as the
+        // deadline does: nothing is accepted on it
+        if services.refuse_timed_out_login(&state).await {
+            warn!("desktop interactive authentication timed out");
+            return Ok(None);
+        }
+
         // Bind to a local so the `state` guard drops here — the arms below re-lock the same
         // mutex (`auth_prompt`, OTP validation).
         let need = {
@@ -213,6 +220,11 @@ where
                     HoldEvent::Disconnected => return Ok(None),
                     HoldEvent::Other => {}
                     HoldEvent::Otp(action) => {
+                        // Before a code is evaluated on the held state
+                        if services.refuse_timed_out_login(&state).await {
+                            warn!("desktop interactive authentication timed out");
+                            return Ok(None);
+                        }
                         if !awaiting_web
                             && let AuthPrompt::Otp { entered } = &mut prompt
                         {
@@ -237,5 +249,136 @@ where
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::Mutex;
+    use uuid::Uuid;
+    use warpgate_common::auth::{AuthCredential, AuthResult, AuthState, CredentialKind};
+    use warpgate_common::{Protocol, Secret, UserSessionId};
+    use warpgate_core::auth::submit_credential;
+    use warpgate_core::test_support::{sqlite_services, user_with_password};
+    use warpgate_core::{Services, TIMEOUT};
+
+    use super::*;
+
+    /// Moves the clock by `by` before its first event (a key of the code),
+    /// then the viewer goes away.
+    struct LateKey {
+        by: Duration,
+        sent: bool,
+    }
+
+    impl HoldInputSource for LateKey {
+        async fn next(&mut self) -> HoldEvent {
+            if self.sent {
+                return HoldEvent::Disconnected;
+            }
+            self.sent = true;
+            // Paused only to move the clock; the database runs on real time
+            tokio::time::pause();
+            tokio::time::advance(self.by).await;
+            tokio::time::resume();
+            HoldEvent::Otp(OtpAction::Digit('1'))
+        }
+    }
+
+    struct NoPainter;
+
+    impl HoldPainter for NoPainter {
+        async fn paint(&mut self, _frame: HoldFrame<'_>) -> Result<()> {
+            Ok(())
+        }
+
+        fn render_interval(&self) -> Duration {
+            Duration::from_secs(3600)
+        }
+    }
+
+    /// A login state whose password is in and which waits for the browser
+    /// approval on the hold screen.
+    async fn waiting_state(services: &Services) -> (UserSessionId, Arc<Mutex<AuthState>>) {
+        user_with_password(
+            services,
+            "someone",
+            "pw",
+            serde_json::json!({"rdp": ["password", "web"]}),
+        )
+        .await
+        .unwrap();
+        let session_id = UserSessionId(Uuid::new_v4());
+        let state = services
+            .create_auth_state(
+                &session_id,
+                "someone",
+                Protocol::Rdp,
+                "a-target",
+                &[CredentialKind::Password, CredentialKind::WebUserApproval],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let outcome = submit_credential(
+            &mut *state.lock().await,
+            AuthCredential::Password(Secret::new("pw".into())),
+            services.config_provider.as_ref(),
+            &services.login_protection,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_valid());
+        (session_id, state)
+    }
+
+    /// The hold starts one second before the state's timeout; the viewer's
+    /// first key comes `key_after` later.
+    async fn hold_with_key_after(key_after: Duration) -> AuthResult {
+        let services = sqlite_services().await.unwrap();
+        let (session_id, state) = waiting_state(&services).await;
+        tokio::time::pause();
+        tokio::time::advance(*TIMEOUT - Duration::from_secs(1)).await;
+        tokio::time::resume();
+
+        let outcome = run_hold_screen(
+            &services,
+            session_id,
+            Protocol::Rdp,
+            "someone",
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &mut LateKey {
+                by: key_after,
+                sent: false,
+            },
+            &mut NoPainter,
+            Deadline::until_auth_state_expires(),
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_none());
+        let result = state.lock().await.verify();
+        result
+    }
+
+    #[tokio::test]
+    async fn a_key_before_the_state_s_timeout_is_taken() {
+        assert!(matches!(
+            hold_with_key_after(Duration::ZERO).await,
+            AuthResult::Need(ref kinds) if kinds.contains(&CredentialKind::WebUserApproval)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_key_after_the_state_s_timeout_ends_the_hold() {
+        assert!(matches!(
+            hold_with_key_after(Duration::from_secs(1)).await,
+            AuthResult::Rejected
+        ));
     }
 }
