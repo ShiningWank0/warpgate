@@ -353,7 +353,6 @@ mod timed_out_state_tests {
         user_with_password(
             &services,
             "someone",
-            "pw",
             serde_json::json!({"ssh": ["password", "web"]}),
         )
         .await

@@ -324,10 +324,9 @@ mod tests {
     /// A login state whose password is in and which waits for the browser
     /// approval on the hold screen.
     async fn waiting_state(services: &Services) -> (UserSessionId, Arc<Mutex<AuthState>>) {
-        user_with_password(
+        let (_, password) = user_with_password(
             services,
             "someone",
-            "pw",
             serde_json::json!({"rdp": ["password", "web"]}),
         )
         .await
@@ -347,7 +346,7 @@ mod tests {
             .unwrap();
         let outcome = submit_credential(
             &mut *state.lock().await,
-            AuthCredential::Password(Secret::new("pw".into())),
+            AuthCredential::Password(Secret::new(password)),
             services.config_provider.as_ref(),
             &services.login_protection,
         )

@@ -439,7 +439,7 @@ mod tests {
     /// which cannot show the web-approval prompt (so a login that reaches the
     /// prompt ends there).
     struct SlowClient {
-        password: &'static str,
+        password: String,
         password_after: Duration,
         reached_approval: bool,
         denied: usize,
@@ -456,7 +456,7 @@ mod tests {
             tokio::time::pause();
             tokio::time::advance(self.password_after).await;
             tokio::time::resume();
-            Ok(Some(Secret::new(self.password.into())))
+            Ok(Some(Secret::new(self.password.clone())))
         }
 
         async fn send_auth_ok(&mut self, _permit: AuthOkPermit) -> Result<(), WarpgateError> {
@@ -484,20 +484,33 @@ mod tests {
 
     /// Returns the client, and the session's authentication-failed events
     /// for a timed-out state and for a wrong credential.
+    /// Which password the client sends
+    enum Sends {
+        TheUsersPassword,
+        AWrongPassword,
+    }
+
     async fn login_with_password_after(
-        password: &'static str,
+        sends: Sends,
         password_after: Duration,
     ) -> (SlowClient, usize, usize) {
         audit_events();
         let services = sqlite_services().await.unwrap();
-        user_with_password(
+        let (_, users_password) = user_with_password(
             &services,
             "someone",
-            "pw",
             serde_json::json!({"postgres": ["password", "web"]}),
         )
         .await
         .unwrap();
+        let password = match sends {
+            Sends::TheUsersPassword => users_password,
+            Sends::AWrongPassword => {
+                let wrong = Uuid::new_v4().to_string();
+                assert_ne!(wrong, users_password);
+                wrong
+            }
+        };
         let session_id = UserSessionId(Uuid::new_v4());
         let remote_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
         let mut client = SlowClient {
@@ -530,7 +543,8 @@ mod tests {
     #[tokio::test]
     async fn a_password_just_before_the_state_s_timeout_is_taken() {
         let (client, timed_out, _) =
-            login_with_password_after("pw", *TIMEOUT - Duration::from_secs(1)).await;
+            login_with_password_after(Sends::TheUsersPassword, *TIMEOUT - Duration::from_secs(1))
+                .await;
         // Past the password, at the approval
         assert!(client.reached_approval);
         assert_eq!(client.denied, 1);
@@ -540,7 +554,8 @@ mod tests {
     #[tokio::test]
     async fn a_password_after_the_state_s_timeout_is_refused_before_it_is_checked() {
         // A wrong password, so that evaluating it would leave a trace
-        let (client, timed_out, invalid) = login_with_password_after("wrong", *TIMEOUT).await;
+        let (client, timed_out, invalid) =
+            login_with_password_after(Sends::AWrongPassword, *TIMEOUT).await;
         assert!(!client.reached_approval);
         assert_eq!(client.denied, 1);
         assert_eq!(timed_out, 1);

@@ -55,15 +55,15 @@ pub async fn sqlite_services() -> Result<Services> {
     })
 }
 
-/// Adds a user with `password` (hashed with small parameters, so checking it
-/// takes no noticeable time) and the given credential policy, e.g.
-/// `json!({"rdp": ["password", "otp"]})`.
+/// Adds a user with a new random password (hashed with small parameters, so
+/// checking it takes no noticeable time) and the given credential policy, e.g.
+/// `json!({"rdp": ["password", "otp"]})`. Returns the user's id and password.
 pub async fn user_with_password(
     services: &Services,
     username: &str,
-    password: &str,
     policy: serde_json::Value,
-) -> Result<UserId> {
+) -> Result<(UserId, String)> {
+    let password = Uuid::new_v4().to_string();
     let user = User::ActiveModel {
         id: Set(UserId(Uuid::new_v4())),
         username: Set(username.to_owned()),
@@ -90,5 +90,5 @@ pub async fn user_with_password(
     }
     .insert(&services.db)
     .await?;
-    Ok(user.id)
+    Ok((user.id, password))
 }
