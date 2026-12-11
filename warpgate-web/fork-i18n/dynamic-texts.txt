@@ -71,3 +71,9 @@ Tree
 # src/fork-i18n/LanguageSwitcher.svelte: shown when saving the choice fails
 # (files in src/fork-i18n are not rewritten by the build)
 Could not save the language
+# src/admin/config/parameters/operationalSettings.ts: units of a duration in
+# a sentence (keys of one letter are not collected from the code)
+{0}d
+{0}h
+{0}m
+{0}s

@@ -259,8 +259,8 @@ impl SettingOverrides {
     /// Saves a value given in the admin API's form, after checking it
     /// against the setting's range. Durations are strings such as `7d`;
     /// `null` is "no limit" where the setting allows it.
-    pub fn set(&mut self, setting: Setting, value: &Value) -> Result<(), String> {
-        let key = setting.key();
+    pub fn set(&mut self, setting: Setting, value: &Value) -> Result<(), Refusal> {
+        let key = setting.key().to_string();
         match setting.kind() {
             Kind::Duration {
                 min,
@@ -269,21 +269,21 @@ impl SettingOverrides {
             } => {
                 let seconds = match value {
                     Value::Null if unlimited => None,
-                    Value::Null => return Err(format!("{key} cannot be unlimited")),
+                    Value::Null => return Err(Refusal::CannotBeUnlimited { key }),
                     Value::String(text) => {
                         let Some(seconds) = parse_duration(text) else {
-                            return Err(format!("{key}: not a duration (e.g. 30m, 12h, 7d)"));
+                            return Err(Refusal::NotADuration { key });
                         };
                         if !(min..=max).contains(&seconds) {
-                            return Err(format!(
-                                "{key} must be between {} and {}",
-                                format_seconds(min),
-                                format_seconds(max)
-                            ));
+                            return Err(Refusal::OutOfRange {
+                                key,
+                                min: format_seconds(min),
+                                max: format_seconds(max),
+                            });
                         }
                         Some(seconds)
                     }
-                    _ => return Err(format!("{key}: not a duration (e.g. 30m, 12h, 7d)")),
+                    _ => return Err(Refusal::NotADuration { key }),
                 };
                 match setting {
                     Setting::AgentCredentialMaxLifetime => {
@@ -299,16 +299,20 @@ impl SettingOverrides {
             }
             Kind::Count { min, max } => {
                 let Some(count) = value.as_u64() else {
-                    return Err(format!("{key}: not a whole number"));
+                    return Err(Refusal::NotAWholeNumber { key });
                 };
                 if !(min..=max).contains(&count) {
-                    return Err(format!("{key} must be between {min} and {max}"));
+                    return Err(Refusal::OutOfRange {
+                        key,
+                        min: min.to_string(),
+                        max: max.to_string(),
+                    });
                 }
                 self.agent_report_max_per_agent = Some(count);
             }
             Kind::Switch => {
                 let Some(on) = value.as_bool() else {
-                    return Err(format!("{key}: not true or false"));
+                    return Err(Refusal::NotTrueOrFalse { key });
                 };
                 self.ssh_shell_command_detection = Some(on);
             }
@@ -320,7 +324,7 @@ impl SettingOverrides {
     /// set, the SSH listener refuses every connection unless the session
     /// open timeout and the maximum session age are limited, so neither may
     /// be saved as unlimited then.
-    pub fn check_against(&self, file: &WarpgateConfigStore) -> Result<(), String> {
+    pub fn check_against(&self, file: &WarpgateConfigStore) -> Result<(), Refusal> {
         if file.ssh.ticket_max_ttl.is_some() {
             for (setting, saved) in [
                 (
@@ -330,14 +334,103 @@ impl SettingOverrides {
                 (Setting::SshSessionMaxAge, self.ssh_session_max_age),
             ] {
                 if saved == Some(None) {
-                    return Err(format!(
-                        "{} cannot be unlimited while ssh.ticket_max_ttl is set in the configuration file",
-                        setting.key()
-                    ));
+                    return Err(Refusal::UnlimitedWhileTicketMaxTtl {
+                        key: setting.key().to_string(),
+                    });
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Why a value cannot be saved. The admin API returns the reason, the key
+/// and the values so that the admin interface can write the sentence in
+/// its language; [`std::fmt::Display`] gives the English sentence it
+/// returns as well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No such setting
+    UnknownSetting {
+        key: String,
+    },
+    /// The same key is both given a value and reset
+    SavedAndReset {
+        key: String,
+    },
+    /// `null` (no limit) for a setting that must be limited
+    CannotBeUnlimited {
+        key: String,
+    },
+    NotADuration {
+        key: String,
+    },
+    /// `min` and `max` as the page writes them: durations such as `1d`,
+    /// counts as numbers
+    OutOfRange {
+        key: String,
+        min: String,
+        max: String,
+    },
+    NotAWholeNumber {
+        key: String,
+    },
+    NotTrueOrFalse {
+        key: String,
+    },
+    /// With `ssh.ticket_max_ttl` set in the configuration file, the SSH
+    /// session limits must be limited
+    UnlimitedWhileTicketMaxTtl {
+        key: String,
+    },
+    /// A shorter audit log retention would delete the audit log of a ticket
+    /// request whose approval is in force; `min` is the shortest accepted
+    AuditRetentionBelowApprovals {
+        key: String,
+        min: String,
+    },
+}
+
+impl Refusal {
+    /// The key the refusal is about
+    pub fn key(&self) -> &str {
+        match self {
+            Self::UnknownSetting { key }
+            | Self::SavedAndReset { key }
+            | Self::CannotBeUnlimited { key }
+            | Self::NotADuration { key }
+            | Self::OutOfRange { key, .. }
+            | Self::NotAWholeNumber { key }
+            | Self::NotTrueOrFalse { key }
+            | Self::UnlimitedWhileTicketMaxTtl { key }
+            | Self::AuditRetentionBelowApprovals { key, .. } => key,
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownSetting { key } => write!(f, "unknown setting: {key}"),
+            Self::SavedAndReset { key } => write!(f, "{key} is both saved and reset"),
+            Self::CannotBeUnlimited { key } => write!(f, "{key} cannot be unlimited"),
+            Self::NotADuration { key } => {
+                write!(f, "{key}: not a duration (e.g. 30m, 12h, 7d)")
+            }
+            Self::OutOfRange { key, min, max } => {
+                write!(f, "{key} must be between {min} and {max}")
+            }
+            Self::NotAWholeNumber { key } => write!(f, "{key}: not a whole number"),
+            Self::NotTrueOrFalse { key } => write!(f, "{key}: not true or false"),
+            Self::UnlimitedWhileTicketMaxTtl { key } => write!(
+                f,
+                "{key} cannot be unlimited while ssh.ticket_max_ttl is set in the configuration file"
+            ),
+            Self::AuditRetentionBelowApprovals { key, min } => write!(
+                f,
+                "{key} must be at least {min} while ticket request approvals are in force"
+            ),
+        }
     }
 }
 
@@ -504,8 +597,9 @@ mod tests {
     #[test]
     fn values_outside_their_range_are_refused() {
         let mut saved = SettingOverrides::default();
-        let refused =
-            |saved: &mut SettingOverrides, s: Setting, v: Value| saved.set(s, &v).unwrap_err();
+        let refused = |saved: &mut SettingOverrides, s: Setting, v: Value| {
+            saved.set(s, &v).unwrap_err().to_string()
+        };
         assert!(
             refused(&mut saved, Setting::LogRetention, json!("1h"))
                 .contains("between 1d and 3650d")
@@ -583,7 +677,7 @@ mod tests {
         saved.set(Setting::SshSessionMaxAge, &json!(null)).unwrap();
         assert!(saved.check_against(&file).is_ok());
         file.ssh.ticket_max_ttl = Some(Duration::from_secs(300));
-        let refused = saved.check_against(&file).unwrap_err();
+        let refused = saved.check_against(&file).unwrap_err().to_string();
         assert!(refused.contains("ssh.session_max_age"), "{refused}");
         assert!(refused.contains("ssh.ticket_max_ttl"), "{refused}");
 
@@ -595,6 +689,7 @@ mod tests {
             saved
                 .check_against(&file)
                 .unwrap_err()
+                .to_string()
                 .contains("ssh.session_open_timeout")
         );
         // Limited values are fine
