@@ -15,7 +15,41 @@ pub struct Api;
 #[derive(ApiResponse)]
 enum GetLogsResponse {
     #[oai(status = 200)]
-    Ok(Json<Vec<LogEntry::Model>>),
+    Ok(Json<Vec<LogEntryItem>>),
+}
+
+// A stored log entry as the API shows it: every column but `stored_at`,
+// which is internal. A plain comment: it would change the schema.
+#[derive(Object)]
+#[oai(rename = "LogEntry")]
+struct LogEntryItem {
+    id: Uuid,
+    text: String,
+    target: String,
+    values: sea_orm::query::JsonValue,
+    timestamp: OffsetDateTime,
+    session_id: Option<Uuid>,
+    username: Option<String>,
+    related_users: Option<String>,
+    related_access_roles: Option<String>,
+    related_admin_roles: Option<String>,
+}
+
+impl From<LogEntry::Model> for LogEntryItem {
+    fn from(entry: LogEntry::Model) -> Self {
+        Self {
+            id: entry.id,
+            text: entry.text,
+            target: entry.target,
+            values: entry.values,
+            timestamp: entry.timestamp,
+            session_id: entry.session_id,
+            username: entry.username,
+            related_users: entry.related_users,
+            related_access_roles: entry.related_access_roles,
+            related_admin_roles: entry.related_admin_roles,
+        }
+    }
 }
 
 #[derive(Object)]
@@ -94,6 +128,8 @@ impl Api {
         }
 
         let logs = q.all(db).await?;
-        Ok(GetLogsResponse::Ok(Json(logs)))
+        Ok(GetLogsResponse::Ok(Json(
+            logs.into_iter().map(LogEntryItem::from).collect(),
+        )))
     }
 }

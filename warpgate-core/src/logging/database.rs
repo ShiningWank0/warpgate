@@ -374,7 +374,7 @@ fn values_to_log_entry_data(
     mut values: SerializedRecordValues,
     target: String,
 ) -> Option<LogEntry::ActiveModel> {
-    use sea_orm::ActiveValue::Set;
+    use sea_orm::ActiveValue::{NotSet, Set};
 
     let session_id = (*values)
         .remove("session")
@@ -413,6 +413,8 @@ fn values_to_log_entry_data(
         related_access_roles: Set(related_access_roles),
         related_admin_roles: Set(related_admin_roles),
         timestamp: Set(OffsetDateTime::now_utc()),
+        // Set when it is inserted
+        stored_at: NotSet,
     })
 }
 
