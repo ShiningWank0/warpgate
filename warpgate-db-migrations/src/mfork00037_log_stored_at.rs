@@ -5,11 +5,21 @@
 //! stored now. Indexed with `target` as `log_target_timestamp` is. See
 //! `mfork00002_agent_accounts` for the naming of fork migrations.
 //!
-//! SQLite cannot add a NOT NULL column without a default, nor drop the
-//! default afterwards without rebuilding the table, so there the column
-//! keeps a fixed default. Every insert sets the column, so the default is
-//! never used. Postgres and MySQL add the column nullable, fill it, then
-//! make it NOT NULL, with no default.
+//! This version sets the column on every insert (the `LogEntry` entity's
+//! `before_save`). An insert that does not name it, such as one from a node
+//! still running the previous version during a rolling upgrade, gets the
+//! column's default:
+//!
+//! - PostgreSQL and MySQL: `CURRENT_TIMESTAMP`, the time of the insert, which
+//!   is what the column means. The column has the same type as `timestamp`
+//!   (`timestamp with time zone`; MySQL `timestamp`, whole seconds, as is
+//!   `CURRENT_TIMESTAMP`). Existing rows first get the default when the
+//!   column is added, then their `timestamp`.
+//! - SQLite: a fixed time in 1970, because SQLite cannot add a column whose
+//!   default is not a constant (nor change a default without rebuilding the
+//!   table). An entry stored with it is never posted as an alert. Only one
+//!   node writes to an SQLite database, so no previous version writes to it
+//!   after the upgrade.
 
 use sea_orm::DbBackend;
 use sea_orm_migration::prelude::*;
@@ -24,8 +34,31 @@ enum Log {
 
 const INDEX: &str = "log_target_stored_at";
 
-/// Only the SQLite column carries it; see the module documentation
+/// The SQLite column's default; see the module documentation
 const SQLITE_DEFAULT: &str = "1970-01-01 00:00:00+00:00";
+
+/// The statement that adds the column on `backend`
+fn add_column(backend: DbBackend) -> TableAlterStatement {
+    let mut column = ColumnDef::new(Log::StoredAt);
+    column.timestamp_with_time_zone().not_null();
+    if backend == DbBackend::Sqlite {
+        column.default(SQLITE_DEFAULT);
+    } else {
+        column.default(Expr::current_timestamp());
+    }
+    Table::alter()
+        .table(Log::Table)
+        .add_column(column)
+        .to_owned()
+}
+
+/// Existing rows: stored when they were logged, as far as is known
+fn fill() -> UpdateStatement {
+    Query::update()
+        .table(Log::Table)
+        .value(Log::StoredAt, Expr::col(Log::Timestamp))
+        .to_owned()
+}
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -33,44 +66,10 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let sqlite = manager.get_database_backend() == DbBackend::Sqlite;
-        let mut column = ColumnDef::new(Log::StoredAt);
-        column.timestamp_with_time_zone();
-        if sqlite {
-            column.not_null().default(SQLITE_DEFAULT);
-        } else {
-            column.null();
-        }
         manager
-            .alter_table(
-                Table::alter()
-                    .table(Log::Table)
-                    .add_column(column)
-                    .to_owned(),
-            )
+            .alter_table(add_column(manager.get_database_backend()))
             .await?;
-        manager
-            .exec_stmt(
-                Query::update()
-                    .table(Log::Table)
-                    .value(Log::StoredAt, Expr::col(Log::Timestamp))
-                    .to_owned(),
-            )
-            .await?;
-        if !sqlite {
-            manager
-                .alter_table(
-                    Table::alter()
-                        .table(Log::Table)
-                        .modify_column(
-                            ColumnDef::new(Log::StoredAt)
-                                .timestamp_with_time_zone()
-                                .not_null(),
-                        )
-                        .to_owned(),
-                )
-                .await?;
-        }
+        manager.exec_stmt(fill()).await?;
         manager
             .create_index(
                 Index::create()
@@ -106,6 +105,62 @@ mod tests {
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
 
     use crate::{Migrator, migrate_database, migrate_database_down, migrate_database_up};
+
+    /// The SQL each backend runs: the column has the type of `timestamp`
+    /// (as `m00005` created it) and a default of the insert time, except on
+    /// SQLite
+    #[test]
+    fn the_statements_per_backend() {
+        use sea_orm::Schema;
+        use sea_orm_migration::prelude::{
+            MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
+        };
+
+        use super::{add_column, fill};
+        use crate::m00005_create_log_entry::log_entry;
+
+        let created = |backend| {
+            let schema = Schema::new(backend);
+            let table = schema.create_table_from_entity(log_entry::Entity);
+            match backend {
+                DbBackend::Postgres => table.to_string(PostgresQueryBuilder),
+                DbBackend::MySql => table.to_string(MysqlQueryBuilder),
+                _ => table.to_string(SqliteQueryBuilder),
+            }
+        };
+        assert!(
+            created(DbBackend::Postgres)
+                .contains(r#""timestamp" timestamp with time zone NOT NULL"#),
+            "{}",
+            created(DbBackend::Postgres)
+        );
+        assert!(
+            created(DbBackend::MySql).contains("`timestamp` timestamp NOT NULL"),
+            "{}",
+            created(DbBackend::MySql)
+        );
+
+        assert_eq!(
+            add_column(DbBackend::Postgres).to_string(PostgresQueryBuilder),
+            r#"ALTER TABLE "log" ADD COLUMN "stored_at" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP"#
+        );
+        assert_eq!(
+            add_column(DbBackend::MySql).to_string(MysqlQueryBuilder),
+            "ALTER TABLE `log` ADD COLUMN `stored_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        );
+        assert_eq!(
+            add_column(DbBackend::Sqlite).to_string(SqliteQueryBuilder),
+            r#"ALTER TABLE "log" ADD COLUMN "stored_at" timestamp_with_timezone_text NOT NULL DEFAULT '1970-01-01 00:00:00+00:00'"#
+        );
+        assert_eq!(
+            fill().to_string(PostgresQueryBuilder),
+            r#"UPDATE "log" SET "stored_at" = "timestamp""#
+        );
+        assert_eq!(
+            fill().to_string(MysqlQueryBuilder),
+            "UPDATE `log` SET `stored_at` = `timestamp`"
+        );
+    }
 
     async fn text(db: &DatabaseConnection, sql: &str) -> Option<String> {
         db.query_one_raw(Statement::from_string(DbBackend::Sqlite, sql))
