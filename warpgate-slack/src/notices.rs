@@ -89,45 +89,70 @@ pub(crate) fn report_channel(s: &Settings, kind: ReportKind) -> Option<&String> 
     }
 }
 
-/// Every row of `select` whose `time` lies in `(since, until]`, in pages.
-async fn window<E>(
-    db: &DatabaseConnection,
+/// The rows of `select` whose `time` lies in `(since, until]`, read a page of
+/// `SCAN_LIMIT` at a time ordered by `(time, id)`: only one page is held at once.
+struct Window<E: EntityTrait> {
     select: sea_orm::Select<E>,
     time: E::Column,
     id: E::Column,
     since: OffsetDateTime,
     until: OffsetDateTime,
-) -> Result<Vec<E::Model>, sea_orm::DbErr>
-where
-    E: EntityTrait,
-{
-    let mut rows = Vec::new();
-    let mut offset = 0;
-    loop {
-        let page = select
+    offset: u64,
+    done: bool,
+}
+
+fn window<E: EntityTrait>(
+    select: sea_orm::Select<E>,
+    time: E::Column,
+    id: E::Column,
+    since: OffsetDateTime,
+    until: OffsetDateTime,
+) -> Window<E> {
+    Window {
+        select,
+        time,
+        id,
+        since,
+        until,
+        offset: 0,
+        done: false,
+    }
+}
+
+impl<E: EntityTrait> Window<E> {
+    /// The next page, or `None` after a page came back short
+    async fn next(
+        &mut self,
+        db: &sea_orm::DatabaseConnection,
+    ) -> Result<Option<Vec<E::Model>>, sea_orm::DbErr> {
+        if self.done {
+            return Ok(None);
+        }
+        let page = self
+            .select
             .clone()
-            .filter(time.gt(since))
-            .filter(time.lte(until))
-            .order_by_asc(time)
-            .order_by_asc(id)
-            .offset(offset)
+            .filter(self.time.gt(self.since))
+            .filter(self.time.lte(self.until))
+            .order_by_asc(self.time)
+            .order_by_asc(self.id)
+            .offset(self.offset)
             .limit(SCAN_LIMIT)
             .all(db)
             .await?;
         let read = page.len() as u64;
-        rows.extend(page);
-        if read < SCAN_LIMIT {
-            return Ok(rows);
-        }
-        offset += read;
+        self.done = read < SCAN_LIMIT;
+        self.offset += read;
+        Ok(Some(page))
     }
 }
 
+/// Queues a post; `event_at` is when an alert's event happened
 async fn enqueue(
     bot: &Bot,
     kind: &str,
     ref_id: &str,
     now: OffsetDateTime,
+    event_at: Option<OffsetDateTime>,
 ) -> Result<(), sea_orm::DbErr> {
     SlackOutbox::Entity::insert(SlackOutbox::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -138,6 +163,7 @@ async fn enqueue(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(event_at),
     })
     .on_conflict(
         OnConflict::columns([SlackOutbox::Column::Kind, SlackOutbox::Column::RefId])
@@ -152,28 +178,41 @@ async fn enqueue(
 /// Queues the alerts and report notices since the last scan, under the
 /// settings in force now. A kind switched off queues nothing and its
 /// position moves on, so switching it on later does not replay what
-/// happened meanwhile.
+/// happened meanwhile. Alerts are found by when their log entry was stored,
+/// so one stored late (it waited in the queue to the database) is still
+/// posted, unless it happened while alerts were off.
 pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     let now = OffsetDateTime::now_utc();
 
     if s.notices.alerts_channel.is_some() && !s.notices.alert_events.is_empty() {
-        let since = (stored(bot, AUDIT, now).await? - LOOKBACK)
-            .max(stored(bot, &floor_name(AUDIT), now).await?);
-        for entry in window(
-            &bot.db,
-            LogEntry::Entity::find().filter(LogEntry::Column::Target.eq("audit")),
-            LogEntry::Column::Timestamp,
+        let floor = stored(bot, &floor_name(AUDIT), now).await?;
+        let since = (stored(bot, AUDIT, now).await? - LOOKBACK).max(floor);
+        let mut pages = window(
+            LogEntry::Entity::find()
+                .filter(LogEntry::Column::Target.eq("audit"))
+                // Logged while alerts were off: never posted, also when
+                // stored after they were switched on
+                .filter(LogEntry::Column::Timestamp.gt(floor)),
+            LogEntry::Column::StoredAt,
             LogEntry::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            if crate::at(&entry.values, "/_type")
-                .as_str()
-                .is_some_and(|t| s.notices.alert_events.contains(t))
-            {
-                enqueue(bot, KIND_ALERT, &entry.id.to_string(), now).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for entry in page {
+                if crate::at(&entry.values, "/_type")
+                    .as_str()
+                    .is_some_and(|t| s.notices.alert_events.contains(t))
+                {
+                    enqueue(
+                        bot,
+                        KIND_ALERT,
+                        &entry.id.to_string(),
+                        now,
+                        Some(entry.timestamp),
+                    )
+                    .await?;
+                }
             }
         }
         set(bot, AUDIT, now).await?;
@@ -194,21 +233,21 @@ pub async fn scan(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     }
     if let Some(earliest) = floors.iter().map(|(_, f)| *f).min() {
         let since = (stored(bot, REPORTS, now).await? - LOOKBACK).max(earliest);
-        for r in window(
-            &bot.db,
+        let mut pages = window(
             AgentReport::Entity::find(),
             AgentReport::Column::Created,
             AgentReport::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            let after_floor = floors
-                .iter()
-                .any(|(k, f)| ReportKind::parse(&r.kind) == Some(*k) && r.created > *f);
-            if after_floor {
-                enqueue(bot, KIND_REPORT, &r.id.to_string(), now).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for r in page {
+                let after_floor = floors
+                    .iter()
+                    .any(|(k, f)| ReportKind::parse(&r.kind) == Some(*k) && r.created > *f);
+                if after_floor {
+                    enqueue(bot, KIND_REPORT, &r.id.to_string(), now, None).await?;
+                }
             }
         }
     }
@@ -371,6 +410,44 @@ async fn delivered(bot: &Bot, id: Uuid) -> Result<(), sea_orm::DbErr> {
     Ok(())
 }
 
+/// `due` with its alerts replaced, in their places, by the due alerts whose
+/// events happened first: which rows are sent and how many stay as they
+/// were, and alerts go out in the order their events happened. Ties: by
+/// the outbox row's id. The query reads `idx_slack_outbox_alert_order`.
+async fn alerts_in_event_order(
+    bot: &Bot,
+    due: Vec<SlackOutbox::Model>,
+    now: OffsetDateTime,
+) -> Result<Vec<SlackOutbox::Model>, sea_orm::DbErr> {
+    let slots = due.iter().filter(|item| item.kind == KIND_ALERT).count();
+    if slots == 0 {
+        return Ok(due);
+    }
+    let mut first = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::Kind.eq(KIND_ALERT))
+        .filter(SlackOutbox::Column::DeliveredAt.is_null())
+        .filter(SlackOutbox::Column::GaveUpAt.is_null())
+        .filter(SlackOutbox::Column::NextAttemptAt.lte(now))
+        .order_by_asc(SlackOutbox::Column::EventAt)
+        .order_by_asc(SlackOutbox::Column::Id)
+        .limit(slots as u64)
+        .all(&bot.db)
+        .await?
+        .into_iter();
+    // A slot left without an alert (another node sent it meanwhile) is
+    // dropped
+    Ok(due
+        .into_iter()
+        .filter_map(|item| {
+            if item.kind == KIND_ALERT {
+                first.next()
+            } else {
+                Some(item)
+            }
+        })
+        .collect())
+}
+
 /// Posts the queued alerts and report notices that are due.
 pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> {
     let now = OffsetDateTime::now_utc();
@@ -382,6 +459,7 @@ pub async fn deliver_due(bot: &Bot, s: &Settings) -> Result<(), sea_orm::DbErr> 
         .limit(BATCH)
         .all(&bot.db)
         .await?;
+    let due = alerts_in_event_order(bot, due, now).await?;
     for item in due {
         // Claim the row; the claim also schedules its retry. The attempt
         // count is the row's version.

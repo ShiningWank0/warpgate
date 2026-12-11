@@ -112,6 +112,9 @@ struct FakeApi {
     /// URLs `apps.connections.open` hands out next; then the good one.
     urls: Mutex<Vec<String>>,
     ts: AtomicUsize,
+    /// `chat.postMessage` fails (a transient error) for a body containing
+    /// this text
+    fail_with: Mutex<Option<String>>,
 }
 
 impl FakeApi {
@@ -162,6 +165,16 @@ impl FakeApi {
                     urls.remove(0)
                 };
                 json!({"ok": true, "url": url})
+            }
+            "chat.postMessage"
+                if self
+                    .fail_with
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|text| body.to_string().contains(text.as_str())) =>
+            {
+                json!({"ok": false, "error": "internal_error"})
             }
             "chat.postMessage" if bot => {
                 let n = self.ts.fetch_add(1, Ordering::SeqCst);
@@ -1945,13 +1958,19 @@ const VULNS: &str = "C0VULNS";
 const BODY: &str = "SECRET-REPORT-BODY";
 
 async fn audit(db: &DatabaseConnection, event: &str) -> Uuid {
+    audit_at(db, event, OffsetDateTime::now_utc()).await
+}
+
+/// An audit entry logged at `logged`, stored now
+async fn audit_at(db: &DatabaseConnection, event: &str, logged: OffsetDateTime) -> Uuid {
     let id = Uuid::new_v4();
     LogEntry::ActiveModel {
         id: Set(id),
         text: Set("Agent credential refused outside the agent API".into()),
         target: Set("audit".into()),
         values: Set(json!({"_type": event, "username": "agent-ci", "target_name": "db-replica"})),
-        timestamp: Set(OffsetDateTime::now_utc()),
+        timestamp: Set(logged),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -1994,6 +2013,210 @@ async fn posts_about(api: &FakeApi, channel: &str, id: Uuid) -> usize {
         .iter()
         .filter(|c| c.body["channel"] == channel && c.body.to_string().contains(&id.to_string()))
         .count()
+}
+
+/// Alerts are found by when their entry was stored: one logged 10 minutes
+/// ago and stored now is queued once; one logged before alerts were last
+/// seen off is not, also when stored after they were switched on; a row
+/// whose stored time is its event time (as the migration fills existing
+/// rows) is not queued.
+#[tokio::test]
+async fn alerts_are_found_by_when_they_were_stored() {
+    use sea_orm::PaginatorTrait;
+    use sea_orm::prelude::Expr;
+    use warpgate_db_entities::{SlackCursor, SlackOutbox};
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    let bot = bot_with(&db, &net, config);
+    let set = |edit: fn(&mut SlackConfig)| {
+        let bot = bot.clone();
+        async move { edit(&mut bot.config.lock().await.store.slack) }
+    };
+    let queued = |id: Uuid| {
+        let db = db.clone();
+        async move {
+            SlackOutbox::Entity::find()
+                .filter(SlackOutbox::Column::Kind.eq(notices::KIND_ALERT))
+                .filter(SlackOutbox::Column::RefId.eq(id.to_string()))
+                .count(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    notify::run_once(&bot).await.unwrap();
+    // Alerts have been on for an hour
+    let now = OffsetDateTime::now_utc();
+    SlackCursor::Entity::update_many()
+        .col_expr(
+            SlackCursor::Column::Position,
+            Expr::value(now - time::Duration::hours(1)),
+        )
+        .filter(SlackCursor::Column::Name.eq("audit:off"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    let late = audit_at(
+        &db,
+        "AgentRequestRefused1",
+        now - time::Duration::minutes(10),
+    )
+    .await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(late).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, late).await, 1);
+
+    // Two overlapping scans: queued once
+    let ordinary = audit(&db, "AgentRequestRefused1").await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(ordinary).await, 1);
+    assert_eq!(posts_about(&fake, ALERTS, ordinary).await, 1);
+
+    // Stored before the upgrade: the migration gave it its event time
+    let existing = audit_at(
+        &db,
+        "AgentRequestRefused1",
+        now - time::Duration::minutes(10),
+    )
+    .await;
+    LogEntry::Entity::update_many()
+        .col_expr(
+            LogEntry::Column::StoredAt,
+            Expr::col(LogEntry::Column::Timestamp),
+        )
+        .filter(LogEntry::Column::Id.eq(existing))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(existing).await, 0);
+
+    // Logged before alerts were last seen off, stored after they were on
+    let before_off = OffsetDateTime::now_utc();
+    set(|c| c.posts.alerts = Some(false)).await;
+    notify::run_once(&bot).await.unwrap();
+    set(|c| c.posts.alerts = None).await;
+    notify::run_once(&bot).await.unwrap();
+    let while_off = audit_at(&db, "AgentRequestRefused1", before_off).await;
+    notify::run_once(&bot).await.unwrap();
+    notify::run_once(&bot).await.unwrap();
+    assert_eq!(queued(while_off).await, 0);
+    assert_eq!(posts_about(&fake, ALERTS, while_off).await, 0);
+}
+
+/// Alerts queued by one scan are posted in the order their events happened,
+/// whatever order they were stored in. One that fails does not hold back
+/// the others and is retried as before. A report notice queued with them is
+/// posted as before.
+#[tokio::test]
+async fn alerts_are_posted_in_the_order_their_events_happened() {
+    use sea_orm::prelude::Expr;
+    use warpgate_db_entities::{SlackCursor, SlackOutbox};
+
+    let tls = tls();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let net = Net {
+        proxy: None,
+        test: Some(TestNet {
+            tls: tls.client.clone(),
+            api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+            direct: vec![("slack.com".into(), api_addr)],
+        }),
+    };
+    let mut config = slack_config(None);
+    config.channels.alerts = Some(ALERTS.into());
+    config.channels.periodic_checks = Some(PERIODIC.into());
+    let bot = bot_with(&db, &net, config);
+
+    notify::run_once(&bot).await.unwrap();
+    let now = OffsetDateTime::now_utc();
+    // Alerts have been on for an hour
+    SlackCursor::Entity::update_many()
+        .col_expr(
+            SlackCursor::Column::Position,
+            Expr::value(now - time::Duration::hours(1)),
+        )
+        .filter(SlackCursor::Column::Name.eq("audit:off"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    // Stored in this order; the events happened 3, 1, 5, 2, 4 minutes ago
+    let mut alerts = vec![];
+    for minutes in [3, 1, 5, 2, 4] {
+        let logged = now - time::Duration::minutes(minutes);
+        alerts.push((minutes, audit_at(&db, "AgentRequestRefused1", logged).await));
+    }
+    let periodic = report(&db, "periodic_check").await;
+    alerts.sort_by_key(|(minutes, _)| std::cmp::Reverse(*minutes));
+    let in_event_order: Vec<Uuid> = alerts.iter().map(|(_, id)| *id).collect();
+    let first = in_event_order[0];
+    *fake.fail_with.lock().await = Some(first.to_string());
+
+    notify::run_once(&bot).await.unwrap();
+    let posted: Vec<Uuid> = fake
+        .calls("chat.postMessage")
+        .await
+        .iter()
+        .filter(|c| c.body["channel"] == ALERTS)
+        .filter_map(|c| {
+            in_event_order
+                .iter()
+                .copied()
+                .find(|id| c.body.to_string().contains(&id.to_string()))
+        })
+        .collect();
+    // The first was tried first and failed; the rest followed in order
+    assert_eq!(posted, in_event_order);
+    assert_eq!(posts_about(&fake, PERIODIC, periodic).await, 1);
+    let failed = SlackOutbox::Entity::find()
+        .filter(SlackOutbox::Column::RefId.eq(first.to_string()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.attempts, 1);
+    assert_eq!(failed.delivered_at, None);
+    assert!(failed.next_attempt_at > now);
+
+    // Its retry, once due, posts it
+    *fake.fail_with.lock().await = None;
+    SlackOutbox::Entity::update_many()
+        .col_expr(SlackOutbox::Column::NextAttemptAt, Expr::value(now))
+        .filter(SlackOutbox::Column::Id.eq(failed.id))
+        .exec(&db)
+        .await
+        .unwrap();
+    notify::run_once(&bot).await.unwrap();
+    let retried = SlackOutbox::Entity::find_by_id(failed.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.attempts, 2);
+    assert!(retried.delivered_at.is_some());
+    for id in &in_event_order {
+        assert_eq!(
+            posts_about(&fake, ALERTS, *id).await,
+            2 - usize::from(*id != first)
+        );
+    }
 }
 
 #[tokio::test]
@@ -2475,6 +2698,7 @@ async fn alerts_and_report_notices_mask_registered_values() {
             "target_name": format!("host-{secret}"),
         })),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),
@@ -4321,6 +4545,7 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
         target: Set("audit".into()),
         values: Set(json!({"_type": "AgentRequestRefused1"})),
         timestamp: Set(OffsetDateTime::now_utc()),
+        stored_at: sea_orm::ActiveValue::NotSet,
         session_id: Set(None),
         username: Set(None),
         related_users: Set(None),

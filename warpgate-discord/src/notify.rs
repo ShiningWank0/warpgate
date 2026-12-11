@@ -141,6 +141,16 @@ pub async fn enqueue(
     kind: &str,
     ref_id: &str,
 ) -> Result<(), sea_orm::DbErr> {
+    enqueue_at(db, kind, ref_id, None).await
+}
+
+/// Queues a post; `event_at` is when an alert's event happened
+async fn enqueue_at(
+    db: &impl ConnectionTrait,
+    kind: &str,
+    ref_id: &str,
+    event_at: Option<OffsetDateTime>,
+) -> Result<(), sea_orm::DbErr> {
     let now = OffsetDateTime::now_utc();
     DiscordOutbox::Entity::insert(DiscordOutbox::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -151,6 +161,7 @@ pub async fn enqueue(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(event_at),
     })
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
@@ -177,6 +188,7 @@ pub async fn queue_reply(
         delivered_at: Set(None),
         gave_up_at: Set(None),
         attempts: Set(0),
+        event_at: Set(None),
     })
     .on_conflict(
         OnConflict::columns([DiscordOutbox::Column::Kind, DiscordOutbox::Column::RefId])
@@ -197,43 +209,65 @@ pub async fn queue_reply(
     Ok(())
 }
 
-/// Every row of `select` whose `time` lies in `(since, until]`, read in
-/// pages of [`SCAN_LIMIT`] ordered by `(time, id)` until a page comes back
-/// short. However many rows share one window, the scan reads them all and
-/// its position then moves to `until`, so it never gets stuck re-reading the
+/// The rows of `select` whose `time` lies in `(since, until]`, read a page of
+/// [`SCAN_LIMIT`] at a time ordered by `(time, id)`: only one page is held at once.
+/// However many rows share one window, the scan reads them all and its
+/// position then moves to `until`, so it never gets stuck re-reading the
 /// first page. Paging is by offset within the fixed window: a row committed
 /// meanwhile can shift a page and be read twice, which the outbox absorbs,
 /// but never be passed over.
-async fn window<E>(
-    db: &sea_orm::DatabaseConnection,
+struct Window<E: EntityTrait> {
     select: sea_orm::Select<E>,
     time: E::Column,
     id: E::Column,
     since: OffsetDateTime,
     until: OffsetDateTime,
-) -> Result<Vec<E::Model>, sea_orm::DbErr>
-where
-    E: EntityTrait,
-{
-    let mut rows = Vec::new();
-    let mut offset = 0;
-    loop {
-        let page = select
+    offset: u64,
+    done: bool,
+}
+
+fn window<E: EntityTrait>(
+    select: sea_orm::Select<E>,
+    time: E::Column,
+    id: E::Column,
+    since: OffsetDateTime,
+    until: OffsetDateTime,
+) -> Window<E> {
+    Window {
+        select,
+        time,
+        id,
+        since,
+        until,
+        offset: 0,
+        done: false,
+    }
+}
+
+impl<E: EntityTrait> Window<E> {
+    /// The next page, or `None` after a page came back short
+    async fn next(
+        &mut self,
+        db: &sea_orm::DatabaseConnection,
+    ) -> Result<Option<Vec<E::Model>>, sea_orm::DbErr> {
+        if self.done {
+            return Ok(None);
+        }
+        let page = self
+            .select
             .clone()
-            .filter(time.gt(since))
-            .filter(time.lte(until))
-            .order_by_asc(time)
-            .order_by_asc(id)
-            .offset(offset)
+            .filter(self.time.gt(self.since))
+            .filter(self.time.lte(self.until))
+            .order_by_asc(self.time)
+            .order_by_asc(self.id)
+            .offset(self.offset)
             .limit(SCAN_LIMIT)
             .all(db)
             .await?;
         let read = page.len() as u64;
-        rows.extend(page);
-        if read < SCAN_LIMIT {
-            return Ok(rows);
-        }
-        offset += read;
+        self.done = read < SCAN_LIMIT;
+        self.offset += read;
+        Ok(Some(page))
     }
 }
 
@@ -246,7 +280,10 @@ fn report_floor(kind: ReportKind) -> String {
 
 /// Queues what happened since the last scan, under the settings in force now.
 /// A kind switched off queues nothing and its position moves on, so
-/// switching it on later does not replay what happened meanwhile.
+/// switching it on later does not replay what happened meanwhile. Alerts are
+/// found by when their log entry was stored, so one stored late (it waited
+/// in the queue to the database) is still posted, unless it happened while
+/// alerts were off.
 pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
     let Some(s) = bot.settings().await else {
         return Ok(());
@@ -256,53 +293,53 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
     // Approvals: on whenever the integration is enabled
     if s.approvals_channel.is_some() {
         let since = scan_start(bot, "requests_created").await?;
-        for r in window(
-            &bot.db,
+        let mut pages = window(
             TicketRequest::Entity::find(),
             TicketRequest::Column::Created,
             TicketRequest::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            enqueue(&bot.db, KIND_REQUEST, &r.id.to_string()).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for r in page {
+                enqueue(&bot.db, KIND_REQUEST, &r.id.to_string()).await?;
+            }
         }
         advance(bot, "requests_created", now).await?;
 
         let since = scan_start(bot, "requests_resolved").await?;
-        for r in window(
-            &bot.db,
+        let mut pages = window(
             TicketRequest::Entity::find(),
             TicketRequest::Column::ResolvedAt,
             TicketRequest::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            enqueue(&bot.db, KIND_DECISION, &r.id.to_string()).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for r in page {
+                enqueue(&bot.db, KIND_DECISION, &r.id.to_string()).await?;
+            }
         }
         advance(bot, "requests_resolved", now).await?;
 
         // A ticket handed out for a request reached its expiry
         let since = scan_start(bot, "tickets_expired").await?;
-        for t in window(
-            &bot.db,
+        let mut pages = window(
             Ticket::Entity::find(),
             Ticket::Column::Expiry,
             Ticket::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            if let Some(r) = TicketRequest::Entity::find()
-                .filter(TicketRequest::Column::TicketId.eq(t.id))
-                .one(&bot.db)
-                .await?
-            {
-                enqueue(&bot.db, KIND_EXPIRED, &r.id.to_string()).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for t in page {
+                if let Some(r) = TicketRequest::Entity::find()
+                    .filter(TicketRequest::Column::TicketId.eq(t.id))
+                    .one(&bot.db)
+                    .await?
+                {
+                    enqueue(&bot.db, KIND_EXPIRED, &r.id.to_string()).await?;
+                }
             }
         }
         advance(bot, "tickets_expired", now).await?;
@@ -310,21 +347,32 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
 
     if s.alerts_channel.is_some() && !s.alert_events.is_empty() {
         let since = scan_start(bot, "audit").await?;
-        for entry in window(
-            &bot.db,
-            LogEntry::Entity::find().filter(LogEntry::Column::Target.eq("audit")),
-            LogEntry::Column::Timestamp,
+        let floor = cursor(bot, &floor_name("audit")).await?;
+        let mut pages = window(
+            LogEntry::Entity::find()
+                .filter(LogEntry::Column::Target.eq("audit"))
+                // Logged while alerts were off: never posted, also when
+                // stored after they were switched on
+                .filter(LogEntry::Column::Timestamp.gt(floor)),
+            LogEntry::Column::StoredAt,
             LogEntry::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            if crate::at(&entry.values, "/_type")
-                .as_str()
-                .is_some_and(|t| s.alert_events.contains(t))
-            {
-                enqueue(&bot.db, KIND_ALERT, &entry.id.to_string()).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for entry in page {
+                if crate::at(&entry.values, "/_type")
+                    .as_str()
+                    .is_some_and(|t| s.alert_events.contains(t))
+                {
+                    enqueue_at(
+                        &bot.db,
+                        KIND_ALERT,
+                        &entry.id.to_string(),
+                        Some(entry.timestamp),
+                    )
+                    .await?;
+                }
             }
         }
         advance(bot, "audit", now).await?;
@@ -344,21 +392,21 @@ pub async fn scan(bot: &Bot) -> Result<(), NotifyError> {
     }
     if let Some(earliest) = floors.iter().map(|(_, f)| *f).min() {
         let since = scan_start(bot, REPORTS).await?.max(earliest);
-        for r in window(
-            &bot.db,
+        let mut pages = window(
             AgentReport::Entity::find(),
             AgentReport::Column::Created,
             AgentReport::Column::Id,
             since,
             now,
-        )
-        .await?
-        {
-            let after_floor = floors
-                .iter()
-                .any(|(k, f)| ReportKind::parse(&r.kind) == Some(*k) && r.created > *f);
-            if after_floor {
-                enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
+        );
+        while let Some(page) = pages.next(&bot.db).await? {
+            for r in page {
+                let after_floor = floors
+                    .iter()
+                    .any(|(k, f)| ReportKind::parse(&r.kind) == Some(*k) && r.created > *f);
+                if after_floor {
+                    enqueue(&bot.db, KIND_REPORT, &r.id.to_string()).await?;
+                }
             }
         }
         advance(bot, REPORTS, now).await?;
@@ -1017,6 +1065,44 @@ enum Done {
     GaveUp,
 }
 
+/// `due` with its alerts replaced, in their places, by the due alerts whose
+/// events happened first: which rows are sent and how many stay as they
+/// were, and alerts go out in the order their events happened. Ties: by
+/// the outbox row's id. The query reads `idx_discord_outbox_alert_order`.
+async fn alerts_in_event_order(
+    bot: &Bot,
+    due: Vec<DiscordOutbox::Model>,
+    now: OffsetDateTime,
+) -> Result<Vec<DiscordOutbox::Model>, sea_orm::DbErr> {
+    let slots = due.iter().filter(|item| item.kind == KIND_ALERT).count();
+    if slots == 0 {
+        return Ok(due);
+    }
+    let mut first = DiscordOutbox::Entity::find()
+        .filter(DiscordOutbox::Column::Kind.eq(KIND_ALERT))
+        .filter(DiscordOutbox::Column::DeliveredAt.is_null())
+        .filter(DiscordOutbox::Column::GaveUpAt.is_null())
+        .filter(DiscordOutbox::Column::NextAttemptAt.lte(now))
+        .order_by_asc(DiscordOutbox::Column::EventAt)
+        .order_by_asc(DiscordOutbox::Column::Id)
+        .limit(slots as u64)
+        .all(&bot.db)
+        .await?
+        .into_iter();
+    // A slot left without an alert (another node sent it meanwhile) is
+    // dropped
+    Ok(due
+        .into_iter()
+        .filter_map(|item| {
+            if item.kind == KIND_ALERT {
+                first.next()
+            } else {
+                Some(item)
+            }
+        })
+        .collect())
+}
+
 /// Posts due outbox rows.
 pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
     // Paused while the integration is off or its settings do not validate
@@ -1032,6 +1118,7 @@ pub async fn deliver_due(bot: &Bot) -> Result<(), NotifyError> {
         .limit(DELIVERY_BATCH)
         .all(&bot.db)
         .await?;
+    let due = alerts_in_event_order(bot, due, now).await?;
     for item in due {
         // Claim the row; the claim also schedules its retry
         let retry_at = now + Duration::seconds(10 * 2i64.pow(item.attempts.clamp(0, 8) as u32));
