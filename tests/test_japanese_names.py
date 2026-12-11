@@ -247,6 +247,63 @@ class TestStorage:
         wg = processes.start_wg(database_url=database_url)
         wait_port(wg.http_port, for_process=wg.process, recv=False, timeout=timeout)
         _round_trip(Admin(wg))
+        if backend != "postgres":
+            _time_columns_are_declared_the_same_way_on_every_server(port)
+
+
+def _mysql(port, sql):
+    """Runs `sql` on the database Warpgate uses, as the test server's root,
+    and returns the rows as lists of fields"""
+    output = subprocess.run(
+        [
+            "mysql",
+            "--user=root",
+            "--password=123",
+            "--host=127.0.0.1",
+            f"--port={port}",
+            "--batch",
+            "--skip-column-names",
+            "db",
+        ],
+        input=sql.encode(),
+        stdout=subprocess.PIPE,
+        check=True,
+    ).stdout.decode()
+    return [line.split("\t") for line in output.splitlines()]
+
+
+def _time_columns_are_declared_the_same_way_on_every_server(port):
+    """Every time column of the schema is nullable or has a default (not a
+    zero date) and is not updated by the server on its own; and a time
+    column keeps its value when another column of its row changes"""
+    columns = _mysql(
+        port,
+        "SELECT table_name, column_name, is_nullable, column_default, extra "
+        "FROM information_schema.columns "
+        "WHERE table_schema = 'db' AND data_type = 'timestamp' "
+        "ORDER BY table_name, column_name;",
+    )
+    assert len(columns) > 50, columns
+    for table, column, nullable, default, extra in columns:
+        name = f"{table}.{column}"
+        # `--batch` prints SQL NULL as NULL
+        assert nullable == "YES" or default != "NULL", (name, default)
+        assert not default.startswith("0000-00-00"), (name, default)
+        assert "on update" not in extra.lower(), (name, extra)
+
+    # Rolled back: nothing stays changed. The pause makes a time the server
+    # set itself differ from the one read before.
+    unchanged = _mysql(
+        port,
+        "START TRANSACTION; "
+        "SELECT instance_created_at INTO @before FROM parameters LIMIT 1; "
+        "DO SLEEP(1.1); "
+        "UPDATE parameters SET ticket_default_duration_seconds = "
+        "COALESCE(ticket_default_duration_seconds, 0) + 1; "
+        "SELECT instance_created_at = @before FROM parameters LIMIT 1; "
+        "ROLLBACK;",
+    )
+    assert unchanged == [["1"]], unchanged
 
 
 class TestSearch:
