@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-discord"
-version = "0.31.1"
+version = "0.32.0"
 description = "Discord integration for Warpgate: notifications, chat approval and thread comments over an outbound Gateway connection"
 edition = "2024"
 license = "Apache-2.0"
@@ -22,6 +22,7 @@ uuid.workspace = true
 warpgate-common = { path = "../warpgate-common" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
+warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
 async-trait.workspace = true

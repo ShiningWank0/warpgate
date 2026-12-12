@@ -34,7 +34,7 @@
         entries.find(e => e.id === selectedId) ?? entries[0],
     )
     let canMakeTargetKeys = $derived(
-        $adminPermissions.configEdit && $adminPermissions.targetsEdit,
+        $adminPermissions.sshKeysCreate && $adminPermissions.targetsEdit,
     )
 
     async function load() {
@@ -180,7 +180,7 @@
 <div class="page-summary-bar">
     <h1>SSH keys</h1>
     <div class="d-flex gap-2 ms-auto">
-        {#if $adminPermissions.configEdit}
+        {#if $adminPermissions.sshKeysCreate}
             <Button color="primary" onclick={() => (generateModalOpen = true)}>
                 Generate
             </Button>
@@ -216,27 +216,31 @@
                 await load()
             }}
         />
-        {#if $adminPermissions.configEdit && !key.provider}
-            <Button
-                class="ms-auto"
-                color="link px-0"
-                onclick={e => {
-                    e.preventDefault()
-                    openEditKey(key)
-                }}
-            >
-                Edit
-            </Button>
-            <Button
-                class="ms-3"
-                color="link px-0"
-                onclick={e => {
-                    e.preventDefault()
-                    deleteKey(key)
-                }}
-            >
-                Delete
-            </Button>
+        {#if !key.provider}
+            {#if $adminPermissions.sshKeysEdit}
+                <Button
+                    class="ms-auto"
+                    color="link px-0"
+                    onclick={e => {
+                        e.preventDefault()
+                        openEditKey(key)
+                    }}
+                >
+                    Edit
+                </Button>
+            {/if}
+            {#if $adminPermissions.sshKeysDelete}
+                <Button
+                    class={$adminPermissions.sshKeysEdit ? 'ms-3' : 'ms-auto'}
+                    color="link px-0"
+                    onclick={e => {
+                        e.preventDefault()
+                        deleteKey(key)
+                    }}
+                >
+                    Delete
+                </Button>
+            {/if}
         {/if}
     </div>
     <CopyableTextArea label="Public key" value={key.publicKey} />

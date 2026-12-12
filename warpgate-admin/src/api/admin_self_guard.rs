@@ -285,6 +285,10 @@ pub(crate) mod tests {
             config_edit: Set(has(AdminPermission::ConfigEdit)),
             admin_roles_manage: Set(has(AdminPermission::AdminRolesManage)),
             ticket_requests_manage: Set(has(AdminPermission::TicketRequestsManage)),
+            gitops_manage: Set(has(AdminPermission::GitopsManage)),
+            ssh_keys_create: Set(has(AdminPermission::SshKeysCreate)),
+            ssh_keys_edit: Set(has(AdminPermission::SshKeysEdit)),
+            ssh_keys_delete: Set(has(AdminPermission::SshKeysDelete)),
         }
         .insert(db)
         .await
@@ -364,6 +368,26 @@ pub(crate) mod tests {
 
         let admins = AdminSnapshot::load(db).await.unwrap().full_admins();
         assert_eq!(admins, [a, c].into_iter().collect());
+    }
+
+    #[tokio::test]
+    async fn the_permissions_added_in_v0320_count_for_a_full_admin() {
+        for missing in [
+            AdminPermission::GitopsManage,
+            AdminPermission::SshKeysCreate,
+            AdminPermission::SshKeysEdit,
+            AdminPermission::SshKeysDelete,
+        ] {
+            let t = test_db().await;
+            let db = &t.db;
+            let rest: Vec<AdminPermission> =
+                AdminPermission::iter().filter(|p| *p != missing).collect();
+            let almost = role(db, "almost", &rest).await;
+            let admin = user(db, "admin", false).await;
+            assign(db, admin, almost).await;
+            let admins = AdminSnapshot::load(db).await.unwrap().full_admins();
+            assert!(admins.is_empty(), "full without {missing:?}");
+        }
     }
 
     #[tokio::test]

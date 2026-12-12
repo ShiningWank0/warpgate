@@ -193,7 +193,13 @@ fn copy_client_response<R: SomeResponse>(
 
 fn rewrite_request<B: SomeRequestBuilder>(mut req: B, options: &TargetHTTPOptions) -> Result<B> {
     for (k, v) in &options.headers {
-        req = req.set_header(HeaderName::try_from(k)?, HeaderValue::try_from(v)?);
+        // From the bytes: `http` 1.6 refuses non-ASCII through `try_from`,
+        // which earlier versions passed through. Control characters are
+        // refused either way.
+        req = req.set_header(
+            HeaderName::try_from(k)?,
+            HeaderValue::from_bytes(v.as_bytes())?,
+        );
     }
     Ok(req)
 }
@@ -361,16 +367,25 @@ fn inject_forwarding_headers<B: SomeRequestBuilder>(
     target
 }
 
+/// The username as sent to the target: its UTF-8 bytes as they are. `http`
+/// 1.6 no longer takes non-ASCII through `HeaderValue::from_str`, which
+/// earlier versions passed through unchanged.
+fn username_header(username: &str) -> poem::Result<HeaderValue> {
+    HeaderValue::from_bytes(username.as_bytes()).map_err(poem::error::BadRequest)
+}
+
 async fn inject_own_headers<B: SomeRequestBuilder>(req: &Request, mut target: B) -> Result<B> {
     let session = <&Session>::from_request_without_body(req).await?;
     if let Some(auth) = session.get_auth() {
-        target = target.header(&X_WARPGATE_USERNAME, auth.username()).header(
-            &X_WARPGATE_AUTHENTICATION_TYPE,
-            match auth {
-                SessionAuthorization::Ticket { .. } => "ticket",
-                SessionAuthorization::User { .. } => "user",
-            },
-        );
+        target = target
+            .header(&X_WARPGATE_USERNAME, username_header(auth.username())?)
+            .header(
+                &X_WARPGATE_AUTHENTICATION_TYPE,
+                match auth {
+                    SessionAuthorization::Ticket { .. } => "ticket",
+                    SessionAuthorization::User { .. } => "user",
+                },
+            );
     }
     target = target.header(http::header::ACCEPT_ENCODING, target_accept_encoding(req));
     Ok(target)
@@ -618,9 +633,9 @@ async fn proxy_ws_inner(
     client_request = inject_own_headers(req, client_request).await?;
     client_request = rewrite_request(client_request, &options)?;
 
-    let tls_config = configure_tls_connector(!options.tls.verify, false, None)
-        .await
-        .map_err(poem::error::InternalServerError)?;
+    let tls_config =
+        configure_tls_connector(!options.tls.verify, false, None, options.tls.crypto_level)
+            .map_err(poem::error::InternalServerError)?;
     let connector = Connector::Rustls(Arc::new(tls_config));
 
     let connect = connect_async_tls_with_config(
@@ -723,9 +738,58 @@ async fn proxy_ws_inner(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use warpgate_common::http_headers::X_WARPGATE_TICKET;
+    use warpgate_common::{PostQuantumPolicy, Protocol, TargetOptions};
 
     use super::*;
+
+    #[test]
+    fn a_post_quantum_only_target_is_never_reached_over_plain_ws() {
+        let request = Request::builder().uri(Uri::from_static("/socket")).finish();
+        let websocket_uri = |tls: serde_json::Value, policy: &PostQuantumPolicy| {
+            let options = serde_json::from_value(json!({"url": "http://app", "tls": tls})).unwrap();
+            let TargetOptions::Http(options) = TargetOptions::Http(options).for_connection(policy)
+            else {
+                panic!("not an HTTP target")
+            };
+            construct_uri(&request, &options, true).unwrap().to_string()
+        };
+        let no_policy = PostQuantumPolicy::default();
+        let http_targets = PostQuantumPolicy {
+            targets: [Protocol::Http].into_iter().collect(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            websocket_uri(json!({"mode": "disabled"}), &no_policy),
+            "ws://app/socket"
+        );
+        assert_eq!(
+            websocket_uri(
+                json!({"mode": "disabled", "crypto_level": "post_quantum_only"}),
+                &no_policy
+            ),
+            "wss://app/socket"
+        );
+        assert_eq!(
+            websocket_uri(json!({"mode": "disabled"}), &http_targets),
+            "wss://app/socket"
+        );
+    }
+
+    #[test]
+    fn a_japanese_username_reaches_the_target_as_utf8() {
+        let request = reqwest::Client::new()
+            .get("http://app/")
+            .header(&X_WARPGATE_USERNAME, username_header("山田花子").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.headers()[&X_WARPGATE_USERNAME].as_bytes(),
+            "山田花子".as_bytes()
+        );
+    }
 
     fn forwarded_cookie_header(values: &[&str]) -> Option<String> {
         let mut request = Request::builder();
@@ -890,6 +954,25 @@ mod tests {
             .map(|value| value.to_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(hosts, ["backend.example.com"]);
+    }
+
+    #[test]
+    fn a_configured_header_keeps_a_non_ascii_value_and_refuses_a_line_break() {
+        let rewritten = |value: &str| {
+            let mut options = make_options("http://app");
+            options.headers =
+                std::collections::HashMap::from([("X-Office".to_string(), value.to_string())]);
+            rewrite_request(http::Request::builder(), &options)
+                .map(|builder| builder.body(()).unwrap())
+        };
+
+        let request = rewritten("東京オフィス").unwrap();
+        assert_eq!(
+            request.headers()["x-office"].as_bytes(),
+            "東京オフィス".as_bytes()
+        );
+        assert!(rewritten("a\r\nX-Injected: 1").is_err());
+        assert!(rewritten("a\nb").is_err());
     }
 
     #[test]

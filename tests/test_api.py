@@ -98,6 +98,10 @@ def make_limited_admin_role_payload(**overrides):
         "config_edit": False,
         "admin_roles_manage": False,
         "ticket_requests_manage": False,
+        "gitops_manage": False,
+        "ssh_keys_create": False,
+        "ssh_keys_edit": False,
+        "ssh_keys_delete": False,
         **overrides,
     }
 
@@ -332,7 +336,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="release_role",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.release_role_with_http_info(r["role_id"]),
         expected_statuses={200},
     ),
@@ -521,7 +525,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="import_ssh_own_key_reference",
-        permission="config_edit",
+        permission="ssh_keys_create",
         call=lambda api, r: api.import_ssh_own_key_reference_with_http_info(
             sdk.ImportSshClientKeyReferenceRequest(
                 label=f"key-{uuid4()}",
@@ -608,7 +612,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="import_ssh_own_key",
-        permission="config_edit",
+        permission="ssh_keys_create",
         call=lambda api, r: api.import_ssh_own_key_with_http_info(
             sdk.ImportSshClientKeyRequest(
                 label=f"key-{uuid4()}",
@@ -620,7 +624,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="generate_ssh_own_key",
-        permission="config_edit",
+        permission="ssh_keys_create",
         call=lambda api, r: api.generate_ssh_own_key_with_http_info(
             sdk.GenerateSSHClientKeyRequest(
                 label=f"key-{uuid4()}", kind=sdk.SSHClientKeyKind.ED25519
@@ -630,7 +634,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="update_ssh_own_key",
-        permission="config_edit",
+        permission="ssh_keys_edit",
         call=lambda api, r: api.update_ssh_own_key_with_http_info(
             r["ssh_client_key_id"],
             sdk.UpdateSSHClientKeyRequest(label=f"key-{uuid4()}", is_default=False),
@@ -639,7 +643,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="release_ssh_own_key",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.release_ssh_own_key_with_http_info(
             r["ssh_client_key_id"]
         ),
@@ -647,7 +651,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="delete_ssh_own_key",
-        permission="config_edit",
+        permission="ssh_keys_delete",
         call=lambda api, r: api.delete_ssh_own_key_with_http_info(
             r["ssh_client_key_id"]
         ),
@@ -694,7 +698,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="release_target",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.release_target_with_http_info(r["target_id"]),
         expected_statuses={200},
     ),
@@ -789,7 +793,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="release_target_group",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.release_target_group_with_http_info(
             r["target_group_id"]
         ),
@@ -1158,19 +1162,19 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="sync_gitops",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.sync_gitops_with_http_info(sdk.SyncGitopsRequest()),
         expected_statuses={200, 400},
     ),
     AdminApiTestCase(
         id="dry_run_gitops",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.dry_run_gitops_with_http_info(sdk.SyncGitopsRequest()),
         expected_statuses={200, 400},
     ),
     AdminApiTestCase(
         id="export_gitops_unmanaged",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.export_gitops_unmanaged_with_http_info(),
         expected_statuses={200},
     ),
@@ -1188,7 +1192,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
     AdminApiTestCase(
         id="get_gitops_sync_plan",
-        permission="config_edit",
+        permission="gitops_manage",
         call=lambda api, r: api.get_gitops_sync_plan_with_http_info(str(uuid4())),
         expected_statuses={404},
     ),
@@ -1207,6 +1211,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
                 ticket_max_uses=None,
                 ticket_require_description=False,
             ),
+        ),
+        expected_statuses={201},
+    ),
+    AdminApiTestCase(
+        id="update_gitops_parameters",
+        permission="gitops_manage",
+        call=lambda api, r: api.update_parameters_with_http_info(
+            sdk.ParameterUpdate(gitops_prune=False),
         ),
         expected_statuses={201},
     ),
@@ -1432,14 +1444,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="create_target_ssh_own_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_ssh_own_key_with_http_info(str(uuid4())),
         expected_statuses={404},
     ),
     AdminApiTestCase(
         id="create_target_with_ssh_own_key",
         permission="targets_create",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_with_ssh_own_key_with_http_info(
             _ssh_target_request(f"own-key-{uuid4()}")
         ),
@@ -1448,7 +1460,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="create_target_ssh_replacement_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_ssh_replacement_key_with_http_info(
             str(uuid4())
         ),
@@ -1457,7 +1469,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="switch_target_ssh_own_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_edit", "ssh_keys_delete"),
         call=lambda api, r: api.switch_target_ssh_own_key_with_http_info(
             str(uuid4()), sdk.SwitchTargetSSHKeyRequest(key_id=str(uuid4()))
         ),
@@ -1542,6 +1554,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         id="get_ip_echo",
         permission="config_edit",
         call=lambda api, r: api.get_ip_echo_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="get_connection_security",
+        permission="config_edit",
+        call=lambda api, r: api.get_connection_security_with_http_info(),
         expected_statuses={200},
     ),
 ]
@@ -2304,6 +2322,33 @@ def test_approval_parameters_can_be_cleared_and_reject_nonsense(
         ), f"{field} must reject a negative window"
 
 
+def test_ldap_server_port_must_be_in_range(pg_wg: WarpgateProcess):
+    # The generated SDK refuses these ports before sending them
+    session = requests.Session()
+    session.verify = False
+    session.headers["X-Warpgate-Token"] = "token-value"
+    api = f"https://localhost:{pg_wg.http_port}/@warpgate/admin/api"
+    body = {
+        "host": "127.0.0.1",
+        "bind_dn": "cn=admin,dc=example,dc=org",
+        "bind_password": "pass",
+        "tls_mode": "Disabled",
+        "tls_verify": False,
+    }
+
+    for port in (0, 65536):
+        assert (
+            session.post(f"{api}/ldap-servers/test", json={**body, "port": port}).status_code
+            == 400
+        )
+        assert (
+            session.post(
+                f"{api}/ldap-servers",
+                json={**body, "port": port, "name": f"ldap-{uuid4()}"},
+            ).status_code
+            == 400
+        )
+
 def test_update_target_rejects_duplicate_name(admin_client: sdk.DefaultApi):
     first = admin_client.create_target(_ssh_target_request(f"dup-a-{uuid4()}"))
     second = admin_client.create_target(_ssh_target_request(f"dup-b-{uuid4()}"))
@@ -2755,6 +2800,32 @@ def test_admin_changes_to_admin_roles_users_and_tokens_are_audited(
         entries[("CredentialCreated1", "api_token", None)].values["credential_name"]
         == f"token-{tag}"
     )
+
+
+def test_admin_role_update_keeps_the_permissions_it_leaves_out(
+    admin_client: sdk.DefaultApi,
+):
+    # A client from before these permissions existed sends none of them
+    def older(payload):
+        return sdk.AdminRoleDataRequest(
+            **{
+                k: v
+                for k, v in payload.items()
+                if not k.startswith(("gitops_", "ssh_keys_"))
+            }
+        )
+
+    payload = make_limited_admin_role_payload(gitops_manage=True, ssh_keys_edit=True)
+    role = _create_admin_role(admin_client, payload)
+
+    updated = admin_client.update_admin_role(role.id, older(payload))
+    assert (updated.gitops_manage, updated.ssh_keys_edit) == (True, True)
+    assert (updated.ssh_keys_create, updated.ssh_keys_delete) == (False, False)
+
+    created = admin_client.create_admin_role(
+        older(make_limited_admin_role_payload(config_edit=True))
+    )
+    assert (created.gitops_manage, created.ssh_keys_create) == (False, False)
 
 
 # https://github.com/warp-tech/warpgate/issues/2875

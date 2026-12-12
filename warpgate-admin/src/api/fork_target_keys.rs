@@ -159,7 +159,7 @@ impl Api {
         id: Path<TargetId>,
     ) -> Result<CreateTargetSSHKeyResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         match fork_target_keys::create_for_target(&admin.services().db, Actor::Admin, id.0).await {
             Ok(made) => Ok(CreateTargetSSHKeyResponse::Created(Json(
@@ -189,7 +189,7 @@ impl Api {
         body: Json<TargetDataRequest>,
     ) -> Result<CreateTargetWithSSHKeyResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsCreate)?;
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         match fork_target_keys::create_target_with_key(&admin.services().db, Actor::Admin, body.0)
             .await
@@ -311,7 +311,7 @@ impl Api {
         id: Path<TargetId>,
     ) -> Result<CreateReplacementKeyResponse, WarpgateError> {
         admin.require(AdminPermission::TargetsEdit)?;
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysCreate)?;
 
         match fork_target_keys::create_replacement(&admin.services().db, Actor::Admin, id.0).await {
             Ok(key) => Ok(CreateReplacementKeyResponse::Created(Json(
@@ -343,8 +343,10 @@ impl Api {
         id: Path<TargetId>,
         body: Json<SwitchTargetSSHKeyRequest>,
     ) -> Result<SwitchTargetSSHKeyResponse, WarpgateError> {
+        // The previous key may be deleted
         admin.require(AdminPermission::TargetsEdit)?;
-        admin.require(AdminPermission::ConfigEdit)?;
+        admin.require(AdminPermission::SshKeysEdit)?;
+        admin.require(AdminPermission::SshKeysDelete)?;
 
         let switched = match fork_target_keys::switch_key(
             &admin.services().db,
@@ -392,5 +394,122 @@ impl Api {
             previous_public_key: old.map(|k| k.public_key),
             still_used_by,
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poem::EndpointExt;
+    use poem::http::StatusCode;
+    use poem::test::TestClient;
+    use poem_openapi::OpenApiService;
+    use serde_json::{Value, json};
+    use warpgate_common::AdminPermission::{
+        self, SshKeysCreate, SshKeysDelete, SshKeysEdit, TargetsCreate, TargetsEdit,
+    };
+    use warpgate_common_http::RequestAuthorization;
+    use warpgate_common_http::auth::UnauthenticatedRequestContext;
+    use warpgate_core::test_support::sqlite_services;
+
+    use super::Api;
+    use crate::api::admin_self_guard::tests::{assign, role, user};
+    use crate::test_keyring::use_test_key;
+
+    /// The status of `path` called by an admin who holds exactly `grant`
+    async fn status(grant: &[AdminPermission], path: &str, body: Value) -> StatusCode {
+        // A key made for a target is stored encrypted
+        use_test_key();
+        let services = sqlite_services().await.unwrap();
+        let admin = user(&services.db, "admin", false).await;
+        let admin_role = role(&services.db, "keys", grant).await;
+        assign(&services.db, admin, admin_role).await;
+        let ctx = UnauthenticatedRequestContext::new(services)
+            .await
+            .to_authenticated(RequestAuthorization::UserToken {
+                user_id: admin,
+                username: "admin".into(),
+            });
+        let client = TestClient::new(OpenApiService::new(Api, "test", "1.0").data(ctx));
+        client
+            .post(path)
+            .header("X-Warpgate-Token", "token")
+            .body_json(&body)
+            .send()
+            .await
+            .0
+            .status()
+    }
+
+    fn ssh_target() -> Value {
+        json!({
+            "name": "web",
+            "options": {
+                "kind": "Ssh",
+                "host": "127.0.0.1",
+                "port": 22,
+                "username": "user",
+                "allow_insecure_algos": false,
+                "auth": { "kind": "PublicKey" },
+            },
+            "ticket_requests_disabled": false,
+            "ticket_require_approval": false,
+            "require_approval": false,
+        })
+    }
+
+    /// Each endpoint with the permissions it needs, for a target that does
+    /// not exist (the permissions are checked first)
+    fn endpoints() -> Vec<(String, Value, Vec<AdminPermission>)> {
+        let id = uuid::Uuid::new_v4();
+        vec![
+            (
+                format!("/targets/{id}/ssh-own-key"),
+                json!(null),
+                vec![TargetsEdit, SshKeysCreate],
+            ),
+            (
+                "/targets-with-ssh-own-key".into(),
+                ssh_target(),
+                vec![TargetsCreate, SshKeysCreate],
+            ),
+            (
+                format!("/targets/{id}/ssh-own-key/replacement"),
+                json!(null),
+                vec![TargetsEdit, SshKeysCreate],
+            ),
+            (
+                format!("/targets/{id}/ssh-own-key/switch"),
+                json!({ "key_id": uuid::Uuid::new_v4() }),
+                vec![TargetsEdit, SshKeysEdit, SshKeysDelete],
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn every_endpoint_is_refused_without_one_of_its_permissions() {
+        for (path, body, needed) in endpoints() {
+            for missing in &needed {
+                let mut grant: Vec<AdminPermission> =
+                    needed.iter().copied().filter(|p| p != missing).collect();
+                // The instance settings permission no longer stands in for an SSH key one
+                grant.push(AdminPermission::ConfigEdit);
+                assert_eq!(
+                    status(&grant, &path, body.clone()).await,
+                    StatusCode::FORBIDDEN,
+                    "{path} without {missing:?}",
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_endpoint_is_reached_with_its_permissions() {
+        for (path, body, needed) in endpoints() {
+            let status = status(&needed, &path, body).await;
+            assert!(
+                status == StatusCode::NOT_FOUND || status == StatusCode::CREATED,
+                "{path}: {status}",
+            );
+        }
     }
 }

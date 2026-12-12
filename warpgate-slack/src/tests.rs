@@ -466,6 +466,10 @@ async fn grant_request_management(db: &DatabaseConnection, user_id: UserId) {
         config_edit: Set(false),
         admin_roles_manage: Set(false),
         ticket_requests_manage: Set(true),
+        gitops_manage: Set(false),
+        ssh_keys_create: Set(false),
+        ssh_keys_edit: Set(false),
+        ssh_keys_delete: Set(false),
     }
     .insert(db)
     .await
@@ -2898,6 +2902,10 @@ async fn grant_session_approval(db: &DatabaseConnection, user_id: UserId) {
         config_edit: Set(false),
         admin_roles_manage: Set(false),
         ticket_requests_manage: Set(false),
+        gitops_manage: Set(false),
+        ssh_keys_create: Set(false),
+        ssh_keys_edit: Set(false),
+        ssh_keys_delete: Set(false),
     }
     .insert(db)
     .await

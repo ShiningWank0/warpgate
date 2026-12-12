@@ -166,7 +166,7 @@ async fn assignment(
 }
 
 async fn reaches(db: &DatabaseConnection, user: UserId, target: TargetId) -> bool {
-    DatabaseConfigProvider::new(db)
+    DatabaseConfigProvider::without_policy(db)
         .authorized_target_ids(user)
         .await
         .unwrap()

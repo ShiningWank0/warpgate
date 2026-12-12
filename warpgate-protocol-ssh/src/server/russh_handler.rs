@@ -808,7 +808,7 @@ impl Debug for ServerHandler {
 #[cfg(test)]
 mod tests {
     use russh::ChannelId;
-    use russh::keys::ssh_encoding::Decode;
+    use russh::keys::ssh_encoding::{Decode, Decoder};
     use tokio::sync::oneshot;
 
     use super::*;
@@ -816,7 +816,7 @@ mod tests {
     #[allow(clippy::unwrap_used)]
     fn channel() -> ServerChannelId {
         // russh's ChannelId has no public constructor
-        ServerChannelId(ChannelId::decode(&mut &[0, 0, 0, 7][..]).unwrap())
+        ServerChannelId(ChannelId::decode(&mut Decoder::new(&[0, 0, 0, 7][..]).unwrap()).unwrap())
     }
 
     fn pty() -> PtyRequest {

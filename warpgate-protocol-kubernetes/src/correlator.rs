@@ -171,7 +171,7 @@ impl KubernetesTargetSession {
         if current.id != self.admitted.target().id {
             return Err(WarpgateError::InvalidTarget);
         }
-        SpecificTarget::new(current).map(SessionTarget)
+        SpecificTarget::try_new(current).map(SessionTarget)
     }
 
     /// Starts the session's API recording if it needs one, before a request
@@ -1095,6 +1095,7 @@ mod tests {
             "a-target".into(),
             Box::new(RequireWebApproval),
             state_change_tx,
+            None,
         )));
         if reject {
             attempt.lock().await.reject();

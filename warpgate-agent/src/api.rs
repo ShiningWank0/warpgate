@@ -5,9 +5,12 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
 
 use crate::config::Config;
 use crate::error::{AgentError, ErrorKind, Result};
@@ -150,6 +153,23 @@ fn network_error(error: &reqwest::Error) -> AgentError {
     )
 }
 
+/// TLS that trusts only `certs`, not the system's roots
+fn trusting_only(
+    certs: Vec<CertificateDer<'static>>,
+) -> std::result::Result<rustls::ClientConfig, rustls::Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in certs {
+        roots.add(cert)?;
+    }
+    let level = TlsCryptoLevel::Normal;
+    let mut config = rustls::ClientConfig::builder_with_provider(level.crypto_provider())
+        .with_protocol_versions(level.protocol_versions())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 impl Client {
     pub fn new(config: &Config) -> Result<Self> {
         // reqwest is built without a default crypto provider.
@@ -161,27 +181,34 @@ impl Client {
         let mut headers = HeaderMap::new();
         headers.insert(TOKEN_HEADER, token);
 
-        let mut builder = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent(concat!("warpgate-agent/", env!("CARGO_PKG_VERSION")))
-            .default_headers(headers);
+        let mut builder =
+            http_client_builder(false, TlsCryptoLevel::Normal, UnencryptedHttp::Refuse)
+                .map_err(|e| AgentError::config(format!("cannot set up HTTPS: {e}")))?
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(10))
+                .user_agent(concat!("warpgate-agent/", env!("CARGO_PKG_VERSION")))
+                .default_headers(headers);
         if let Some(ca_file) = &config.ca_file {
             let pem = std::fs::read(ca_file).map_err(|e| {
                 AgentError::config(format!("cannot read {}: {e}", ca_file.display()))
             })?;
-            let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
-                AgentError::config(format!("{} is not a PEM bundle: {e}", ca_file.display()))
-            })?;
+            let certs = CertificateDer::pem_slice_iter(&pem)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    AgentError::config(format!("{} is not a PEM bundle: {e}", ca_file.display()))
+                })?;
             if certs.is_empty() {
                 return Err(AgentError::config(format!(
                     "{} holds no certificate",
                     ca_file.display()
                 )));
             }
-            builder = builder.tls_certs_only(certs);
+            builder = builder.tls_backend_preconfigured(
+                trusting_only(certs)
+                    .map_err(|e| AgentError::config(format!("{}: {e}", ca_file.display())))?,
+            );
         }
         let http = builder
             .build()
@@ -330,6 +357,8 @@ pub fn check_request_id(id: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -384,5 +413,90 @@ mod tests {
         ] {
             assert!(check_request_id(bad).is_err());
         }
+    }
+
+    /// A gateway whose certificate a private CA signed: one HTTP/1.1 answer
+    /// of `[]` per connection. Returns its address and the CA in PEM form
+    async fn gateway_with_private_ca() -> (std::net::SocketAddr, String) {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_ca_cert_pem(&ca.pem(), ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let server = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    continue;
+                };
+                let mut request = Vec::new();
+                let mut buf = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                          content-length: 2\r\nconnection: close\r\n\r\n[]",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        (addr, ca.pem())
+    }
+
+    fn config(addr: std::net::SocketAddr, ca_file: Option<PathBuf>) -> Config {
+        Config {
+            base_url: Url::parse(&format!("https://localhost:{}", addr.port())).unwrap(),
+            token: Some(crate::secret::Secret::new("t".into())),
+            ca_file,
+            ssh_host: String::new(),
+            ssh_port: 22,
+            ssh_host_keys: Vec::new(),
+            ssh_program: PathBuf::new(),
+            ssh_key_file: None,
+            name: None,
+            state_dir: PathBuf::new(),
+            uid: 0,
+        }
+    }
+
+    /// The CA file is the only trust anchor when set; without it the
+    /// system's roots do not cover the private CA
+    #[tokio::test]
+    async fn a_ca_file_is_trusted_and_needed_for_a_private_ca() {
+        let (addr, ca_pem) = gateway_with_private_ca().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ca_file = dir.path().join("ca.pem");
+        std::fs::write(&ca_file, ca_pem).unwrap();
+
+        let with_ca = Client::new(&config(addr, Some(ca_file))).unwrap();
+        assert!(with_ca.targets().await.unwrap().is_empty());
+
+        let without_ca = Client::new(&config(addr, None)).unwrap();
+        assert!(without_ca.targets().await.is_err());
     }
 }

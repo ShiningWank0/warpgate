@@ -3,6 +3,8 @@
     import {
         api,
         type ParameterValues,
+        PostQuantumService,
+        Protocol,
         type RecordingEncryptionState,
     } from 'admin/lib/api'
     import HelpText from 'admin/lib/HelpText.svelte'
@@ -40,6 +42,14 @@
             // Shown on its own page; the status line is left out
         }
     })
+
+    const streamedByPolicy = $derived(
+        !!parameters &&
+            (parameters.postQuantumOnlyClients.includes(Protocol.Http) ||
+                parameters.postQuantumOnlyServices.includes(
+                    PostQuantumService.RecordingStorage,
+                )),
+    )
 
     // Switching the storage kind / credential mode replaces the object with a
     // fresh variant, since the tagged enum can't hold both shapes at once.
@@ -121,7 +131,16 @@
     }
 </script>
 
-<ParametersForm title="recordings" bind:parameters>
+<ParametersForm
+    title="recordings"
+    fields={[
+        'recordDesktopKeyboardInput',
+        'recordScp',
+        'recordingsEnable',
+        'recordingsStorage',
+    ]}
+    bind:parameters
+>
     {#snippet children(parameters)}
         <label for="recordingsEnable" class="d-flex align-items-center mb-4">
             <Input
@@ -423,7 +442,13 @@
                         <div>Serve recordings through Warpgate</div>
                     </label>
                     <HelpText>
-                        {#if remote.serveThroughWarpgate}
+                        {#if streamedByPolicy}
+                            Playback is always streamed by Warpgate since
+                            post-quantum enforcement is currently active for
+                            HTTP or recording storage and Warpgate cannot
+                            guarantee post-quantum key exchange via presigned
+                            URLs.
+                        {:else if remote.serveThroughWarpgate}
                             Playback is streamed by Warpgate, so the browser
                             never needs to reach the storage directly. Works
                             behind a private endpoint.

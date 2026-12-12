@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-agent"
-version = "0.31.1"
+version = "0.32.0"
 description = "Command-line client for Warpgate agent accounts"
 edition = "2024"
 license = "Apache-2.0"
@@ -23,4 +23,10 @@ serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
 tempfile = { version = "3", default-features = false }
 tokio = { workspace = true, features = ["time"] }
+warpgate-tls = { path = "../warpgate-tls" }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-rustls.workspace = true

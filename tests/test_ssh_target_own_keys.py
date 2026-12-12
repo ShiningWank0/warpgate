@@ -70,7 +70,10 @@ class Test:
         target = admin_client.create_target(_ssh_target_request(f"t-{uuid4()}"))
         keys_before = len(admin_client.get_ssh_own_keys())
 
-        for permissions in ({"targets_edit": True}, {"config_edit": True}):
+        for permissions in (
+            {"targets_edit": True, "config_edit": True},
+            {"ssh_keys_create": True, "config_edit": True},
+        ):
             with _as_admin_with(url, admin_client, **permissions) as api:
                 with pytest.raises(sdk.ApiException) as e:
                     api.create_target_ssh_own_key(target.id)
@@ -80,7 +83,7 @@ class Test:
         assert _key_id(admin_client.get_target(target.id)) is None
 
         with _as_admin_with(
-            url, admin_client, targets_edit=True, config_edit=True
+            url, admin_client, targets_edit=True, ssh_keys_create=True
         ) as api:
             made = api.create_target_ssh_own_key(target.id)
         assert made.key.label == target.name
@@ -124,7 +127,10 @@ class Test:
             )
 
         before = counts()
-        for permissions in ({"targets_create": True}, {"config_edit": True}):
+        for permissions in (
+            {"targets_create": True, "config_edit": True},
+            {"ssh_keys_create": True, "config_edit": True},
+        ):
             with _as_admin_with(url, admin_client, **permissions) as api:
                 with pytest.raises(sdk.ApiException) as e:
                     api.create_target_with_ssh_own_key(_ssh_target_request(name))
@@ -132,7 +138,7 @@ class Test:
         assert counts() == before
 
         with _as_admin_with(
-            url, admin_client, targets_create=True, config_edit=True
+            url, admin_client, targets_create=True, ssh_keys_create=True
         ) as api:
             made = api.create_target_with_ssh_own_key(_ssh_target_request(name))
         assert made.target.name == name

@@ -1,6 +1,6 @@
 [package]
 name = "warpgate-admin"
-version = "0.31.1"
+version = "0.32.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -46,4 +46,6 @@ warpgate-slack = { path = "../warpgate-slack" }
 warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
+poem = { workspace = true, features = ["test"] }
+warpgate-core = { path = "../warpgate-core", features = ["test-support"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 use warpgate_common::{GlobalParams, UserId, WarpgateConfig, WarpgateConfigStore};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-use warpgate_db_entities::{PasswordCredential, User};
+use warpgate_db_entities::{Parameters, PasswordCredential, User};
 use warpgate_db_migrations::migrate_database;
 
 use crate::auth_state_store::ApprovalRequestSink;
@@ -24,7 +24,9 @@ use crate::cluster::Cluster;
 use crate::login_protection::LoginProtectionService;
 use crate::rate_limiting::RateLimiterRegistry;
 use crate::recordings::SessionRecordings;
-use crate::{AuthStateStore, DatabaseConfigProvider, SecretBackendRegistry, Services, State};
+use crate::{
+    AuthStateStore, CachedParameter, DatabaseConfigProvider, SecretBackendRegistry, Services, State,
+};
 
 pub async fn sqlite_services() -> Result<Services> {
     set_config_migration_values(ConfigMigrationValues::default());
@@ -33,25 +35,36 @@ pub async fn sqlite_services() -> Result<Services> {
     let params = GlobalParams::new(PathBuf::from("/warpgate.yaml"), false)?;
     let rate_limiter_registry = Arc::new(Mutex::new(RateLimiterRegistry::new(db.clone())));
     let cluster = Arc::new(Cluster::new(db.clone(), 0).await?);
+    let post_quantum_policy = Arc::new(CachedParameter::new(db.clone(), |db| {
+        Box::pin(Parameters::Entity::post_quantum_policy(db))
+    }));
     Ok(Services {
         db: db.clone(),
         recordings: Arc::new(SessionRecordings::new(db.clone(), &params, cluster.node_id)),
         config: Arc::new(Mutex::new(WarpgateConfig {
             store: WarpgateConfigStore::default(),
         })),
-        state: State::new(&db, &rate_limiter_registry, cluster.node_id),
+        state: State::new(
+            &db,
+            &rate_limiter_registry,
+            cluster.node_id,
+            post_quantum_policy.clone(),
+        ),
         auth_state_store: Arc::new(Mutex::new(AuthStateStore::new(ApprovalRequestSink {
             db: db.clone(),
             cluster: cluster.clone(),
         }))),
         cluster,
         rate_limiter_registry,
-        config_provider: Arc::new(DatabaseConfigProvider::new(&db).into()),
+        config_provider: Arc::new(
+            DatabaseConfigProvider::new(&db, post_quantum_policy.clone()).into(),
+        ),
         admin_token: Arc::new(None),
         login_protection: Arc::new(LoginProtectionService::new(db.clone()).await?),
         global_params: Arc::new(params),
         listener_status: Arc::default(),
         secret_backends: Arc::new(SecretBackendRegistry::new(db.clone())),
+        post_quantum_policy,
     })
 }
 

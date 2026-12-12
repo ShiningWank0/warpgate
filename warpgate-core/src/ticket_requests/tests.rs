@@ -117,7 +117,7 @@ fn params(user_id: UserId, role: &str, duration: Option<i64>) -> CreateTicketReq
 }
 
 fn config_provider(db: &DatabaseConnection) -> DatabaseConfigProvider {
-    DatabaseConfigProvider::new(db)
+    DatabaseConfigProvider::without_policy(db)
 }
 
 #[tokio::test]

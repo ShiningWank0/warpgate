@@ -796,9 +796,13 @@ mod tests {
                     bind_failures.fetch_add(1, Ordering::SeqCst);
                 })?;
                 let acceptor = extracting_mtls_acceptor(
+                    "test",
                     tcp,
                     proxy_protocol,
-                    move |_| config.clone(),
+                    move |_| {
+                        let config = config.clone();
+                        Box::pin(async move { Ok(config) })
+                    },
                     |_, remote_addr| async move {
                         Ok::<_, anyhow::Error>(Verified::Ordinary(remote_addr))
                     },

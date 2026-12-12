@@ -43,6 +43,10 @@ PERMISSIONS = [
     "config_edit",
     "admin_roles_manage",
     "ticket_requests_manage",
+    "gitops_manage",
+    "ssh_keys_create",
+    "ssh_keys_edit",
+    "ssh_keys_delete",
 ]
 
 # Any admin role at all
@@ -67,10 +71,10 @@ ADMIN_READS = {
     ("GET", "/discord/comments"): "ticket_requests_manage",
     ("GET", "/discord/settings"): "config_edit",
     ("GET", "/discord/user-links"): "admin_roles_manage",
-    ("GET", "/gitops/export"): "config_edit",
+    ("GET", "/gitops/export"): "gitops_manage",
     ("GET", "/gitops/history"): ANY_ADMIN,
     ("GET", "/gitops/history/latest"): ANY_ADMIN,
-    ("GET", "/gitops/history/{id}/plan"): "config_edit",
+    ("GET", "/gitops/history/{id}/plan"): "gitops_manage",
     ("GET", "/ldap-servers"): "config_edit",
     ("GET", "/ldap-servers/{id}"): "config_edit",
     ("GET", "/ldap-servers/{id}/users"): "users_create",
@@ -81,6 +85,7 @@ ADMIN_READS = {
     ("POST", "/logs"): ANY_ADMIN,
     ("GET", "/masked-secrets"): "config_edit",
     ("GET", "/masked-secrets/state"): "config_edit",
+    ("GET", "/network/connection-security"): "config_edit",
     ("GET", "/network/ip-echo"): "config_edit",
     ("GET", "/network/listeners"): "config_edit",
     ("GET", "/operational-settings"): "config_edit",

@@ -49,6 +49,47 @@ struct AdminRoleDataRequest {
     admin_roles_manage: bool,
 
     ticket_requests_manage: bool,
+
+    gitops_manage: Option<bool>,
+    ssh_keys_create: Option<bool>,
+    ssh_keys_edit: Option<bool>,
+    ssh_keys_delete: Option<bool>,
+}
+
+impl AdminRoleDataRequest {
+    fn write(&self, role: &mut AdminRole::ActiveModel) {
+        role.name = Set(self.name.clone());
+        role.description = Set(self.description.clone().unwrap_or_default());
+        role.targets_create = Set(self.targets_create);
+        role.targets_edit = Set(self.targets_edit);
+        role.targets_delete = Set(self.targets_delete);
+        role.users_create = Set(self.users_create);
+        role.users_edit = Set(self.users_edit);
+        role.users_delete = Set(self.users_delete);
+        role.access_roles_create = Set(self.access_roles_create);
+        role.access_roles_edit = Set(self.access_roles_edit);
+        role.access_roles_delete = Set(self.access_roles_delete);
+        role.access_roles_assign = Set(self.access_roles_assign);
+        role.sessions_view = Set(self.sessions_view);
+        role.sessions_terminate = Set(self.sessions_terminate);
+        role.approve_sessions = Set(self.approve_sessions);
+        role.recordings_view = Set(self.recordings_view);
+        role.tickets_create = Set(self.tickets_create);
+        role.tickets_delete = Set(self.tickets_delete);
+        role.config_edit = Set(self.config_edit);
+        role.admin_roles_manage = Set(self.admin_roles_manage);
+        role.ticket_requests_manage = Set(self.ticket_requests_manage);
+        for (stored, requested) in [
+            (&mut role.gitops_manage, self.gitops_manage),
+            (&mut role.ssh_keys_create, self.ssh_keys_create),
+            (&mut role.ssh_keys_edit, self.ssh_keys_edit),
+            (&mut role.ssh_keys_delete, self.ssh_keys_delete),
+        ] {
+            if let Some(granted) = requested {
+                *stored = Set(granted);
+            }
+        }
+    }
 }
 
 #[derive(ApiResponse)]
@@ -156,31 +197,18 @@ impl ListApi {
         else {
             return Err(WarpgateError::NameTaken);
         };
-        let values = AdminRole::ActiveModel {
+        let mut values = AdminRole::ActiveModel {
             id: Set(Uuid::new_v4()),
-            name: Set(admitted.name),
-            description: Set(admitted.description.unwrap_or_default()),
             builtin: Set(false),
-            targets_create: Set(body.targets_create),
-            targets_edit: Set(body.targets_edit),
-            targets_delete: Set(body.targets_delete),
-            users_create: Set(body.users_create),
-            users_edit: Set(body.users_edit),
-            users_delete: Set(body.users_delete),
-            access_roles_create: Set(body.access_roles_create),
-            access_roles_edit: Set(body.access_roles_edit),
-            access_roles_delete: Set(body.access_roles_delete),
-            access_roles_assign: Set(body.access_roles_assign),
-            sessions_view: Set(body.sessions_view),
-            sessions_terminate: Set(body.sessions_terminate),
-            approve_sessions: Set(body.approve_sessions),
-            recordings_view: Set(body.recordings_view),
-            tickets_create: Set(body.tickets_create),
-            tickets_delete: Set(body.tickets_delete),
-            config_edit: Set(body.config_edit),
-            admin_roles_manage: Set(body.admin_roles_manage),
-            ticket_requests_manage: Set(body.ticket_requests_manage),
+            gitops_manage: Set(false),
+            ssh_keys_create: Set(false),
+            ssh_keys_edit: Set(false),
+            ssh_keys_delete: Set(false),
+            ..Default::default()
         };
+        body.write(&mut values);
+        values.name = Set(admitted.name);
+        values.description = Set(admitted.description.unwrap_or_default());
 
         match values.insert(db).await {
             Ok(role) => {
@@ -275,33 +303,19 @@ impl DetailApi {
             config_edit: body.config_edit,
             admin_roles_manage: body.admin_roles_manage,
             ticket_requests_manage: body.ticket_requests_manage,
+            gitops_manage: body.gitops_manage.unwrap_or(role.gitops_manage),
+            ssh_keys_create: body.ssh_keys_create.unwrap_or(role.ssh_keys_create),
+            ssh_keys_edit: body.ssh_keys_edit.unwrap_or(role.ssh_keys_edit),
+            ssh_keys_delete: body.ssh_keys_delete.unwrap_or(role.ssh_keys_delete),
         }]);
         refuse_own_role_shrink(db, acting_user(&admin), &role, Some(requested)).await?;
 
         let mut model: AdminRole::ActiveModel = role.clone().into();
+        body.write(&mut model);
         model.name = Set(admitted.name);
         model.description = Set(admitted
             .description
             .unwrap_or_else(|| body.description.clone().unwrap_or_default()));
-        model.targets_create = Set(body.targets_create);
-        model.targets_edit = Set(body.targets_edit);
-        model.targets_delete = Set(body.targets_delete);
-        model.users_create = Set(body.users_create);
-        model.users_edit = Set(body.users_edit);
-        model.users_delete = Set(body.users_delete);
-        model.access_roles_create = Set(body.access_roles_create);
-        model.access_roles_edit = Set(body.access_roles_edit);
-        model.access_roles_delete = Set(body.access_roles_delete);
-        model.access_roles_assign = Set(body.access_roles_assign);
-        model.sessions_view = Set(body.sessions_view);
-        model.sessions_terminate = Set(body.sessions_terminate);
-        model.approve_sessions = Set(body.approve_sessions);
-        model.recordings_view = Set(body.recordings_view);
-        model.tickets_create = Set(body.tickets_create);
-        model.tickets_delete = Set(body.tickets_delete);
-        model.config_edit = Set(body.config_edit);
-        model.admin_roles_manage = Set(body.admin_roles_manage);
-        model.ticket_requests_manage = Set(body.ticket_requests_manage);
         let guard = AdminRemovalTxn::begin(db).await?;
         let updated = match model.update(guard.conn()).await {
             Ok(updated) => updated,
