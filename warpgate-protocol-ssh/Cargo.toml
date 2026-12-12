@@ -44,6 +44,7 @@ zeroize = { version = "^1.5", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 warpgate-core = { path = "../warpgate-core", features = ["test-support"] }

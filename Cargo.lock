@@ -11475,6 +11475,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "tempfile",
  "termcolor",
  "termwiz",
  "thiserror 2.0.21",

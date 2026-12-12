@@ -6,6 +6,8 @@ pub(crate) mod client_closer;
 mod event_intake;
 mod exec_recording;
 mod named_running;
+#[cfg(test)]
+mod preauth_tests;
 mod refusal_notice;
 mod russh_handler;
 mod service_output;
