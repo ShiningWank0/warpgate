@@ -154,7 +154,7 @@ pub(super) struct SessionSettings {
 }
 
 /// What ties a session to its client connection
-pub(super) struct ClientConnection {
+struct ClientConnection {
     closer: ClientCloser,
     /// Dropping it ends the SSH protocol task
     protocol_task: AbortOnDropHandle<Result<()>>,
