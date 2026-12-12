@@ -10861,7 +10861,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-agent"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "clap",
  "data-encoding",
@@ -11196,7 +11196,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-discord"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -11266,7 +11266,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-named-ops"
-version = "0.31.1"
+version = "0.32.0"
 
 [[package]]
 name = "warpgate-protocol-http"
@@ -11530,7 +11530,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-recording-tool"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "data-encoding",
  "serde",
@@ -11541,7 +11541,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-redact"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "hmac 0.13.0",
  "rustix",
@@ -11582,7 +11582,7 @@ dependencies = [
 
 [[package]]
 name = "warpgate-slack"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "futures",
