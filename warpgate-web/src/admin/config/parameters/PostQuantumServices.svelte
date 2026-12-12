@@ -8,15 +8,19 @@
 
     let { services = $bindable() }: Props = $props()
 
-    const SERVICE_LABELS: Record<PostQuantumService, string> = {
+    // Fork: usage reporting is removed, so Analytics is not shown. A stored
+    // Analytics value is kept on save: each switch changes only its service.
+    const SERVICE_LABELS: Partial<Record<PostQuantumService, string>> = {
         [PostQuantumService.Ldap]: 'LDAP',
         [PostQuantumService.Sso]: 'SSO providers',
         [PostQuantumService.SecretBackends]: 'Secret backends',
         [PostQuantumService.RecordingStorage]: 'Recording storage',
         [PostQuantumService.Aws]: 'AWS APIs',
         [PostQuantumService.Gitops]: 'GitOps',
-        [PostQuantumService.Analytics]: 'Analytics',
     }
+    const SHOWN = Object.values(PostQuantumService).filter(
+        service => SERVICE_LABELS[service] !== undefined,
+    )
 </script>
 
 <table class="table table-sm align-middle w-auto mb-2">
@@ -31,8 +35,8 @@
         </tr>
     </thead>
     <tbody>
-        {#each Object.values(PostQuantumService) as service (service)}
-            {@const label = SERVICE_LABELS[service]}
+        {#each SHOWN as service (service)}
+            {@const label = SERVICE_LABELS[service] ?? service}
             <tr>
                 <th scope="row" class="fw-normal pe-5">{label}</th>
                 <td>
