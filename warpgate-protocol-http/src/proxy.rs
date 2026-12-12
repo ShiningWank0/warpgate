@@ -361,16 +361,25 @@ fn inject_forwarding_headers<B: SomeRequestBuilder>(
     target
 }
 
+/// The username as sent to the target: its UTF-8 bytes as they are. `http`
+/// 1.6 no longer takes non-ASCII through `HeaderValue::from_str`, which
+/// earlier versions passed through unchanged.
+fn username_header(username: &str) -> poem::Result<HeaderValue> {
+    HeaderValue::from_bytes(username.as_bytes()).map_err(poem::error::BadRequest)
+}
+
 async fn inject_own_headers<B: SomeRequestBuilder>(req: &Request, mut target: B) -> Result<B> {
     let session = <&Session>::from_request_without_body(req).await?;
     if let Some(auth) = session.get_auth() {
-        target = target.header(&X_WARPGATE_USERNAME, auth.username()).header(
-            &X_WARPGATE_AUTHENTICATION_TYPE,
-            match auth {
-                SessionAuthorization::Ticket { .. } => "ticket",
-                SessionAuthorization::User { .. } => "user",
-            },
-        );
+        target = target
+            .header(&X_WARPGATE_USERNAME, username_header(auth.username())?)
+            .header(
+                &X_WARPGATE_AUTHENTICATION_TYPE,
+                match auth {
+                    SessionAuthorization::Ticket { .. } => "ticket",
+                    SessionAuthorization::User { .. } => "user",
+                },
+            );
     }
     target = target.header(http::header::ACCEPT_ENCODING, target_accept_encoding(req));
     Ok(target)
@@ -760,6 +769,19 @@ mod tests {
         assert_eq!(
             websocket_uri(json!({"mode": "disabled"}), &http_targets),
             "wss://app/socket"
+        );
+    }
+
+    #[test]
+    fn a_japanese_username_reaches_the_target_as_utf8() {
+        let request = reqwest::Client::new()
+            .get("http://app/")
+            .header(&X_WARPGATE_USERNAME, username_header("山田花子").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.headers()[&X_WARPGATE_USERNAME].as_bytes(),
+            "山田花子".as_bytes()
         );
     }
 
