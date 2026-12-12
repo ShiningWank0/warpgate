@@ -740,7 +740,7 @@ mod db_tests {
         .insert(&db)
         .await
         .unwrap();
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         assert!(
             provider
                 .validate_credential(
@@ -802,7 +802,7 @@ mod db_tests {
         .await
         .unwrap();
 
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let (kind, base64) = key.split_once(' ').unwrap();
         let offered = AuthCredential::PublicKey {
             kind: kind.parse().unwrap(),
@@ -984,7 +984,7 @@ mod db_tests {
 
         let db = db().await;
         let (key, _) = second_factor_setup(&db, "agent-bot", true).await;
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         assert!(
             provider
@@ -1022,7 +1022,7 @@ mod db_tests {
 
         let db = db().await;
         let (key, _) = second_factor_setup(&db, "person", false).await;
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         assert!(
             provider
@@ -1062,7 +1062,7 @@ mod db_tests {
 
         let db = db().await;
         let (_, password) = second_factor_setup(&db, "agent-bot", true).await;
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         for credential in [
             AuthCredential::Password(Secret::new(password)),
@@ -1115,7 +1115,7 @@ mod db_tests {
 
         let db = db().await;
         second_factor_setup(&db, "agent-bot", true).await;
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         // The kinds the web login passes
         assert!(
@@ -1166,7 +1166,7 @@ mod db_tests {
 
         let db = db().await;
         second_factor_setup(&db, "agent-bot", true).await;
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         for supported in [
             &[][..],
@@ -1208,7 +1208,7 @@ mod db_tests {
         let mut active = model.clone().into_active_model();
         active.credential_policy = Set(serde_json::json!({"disabled": ["ssh"]}));
         active.update(&db).await.unwrap();
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         // The key itself is still the agent's
         assert!(
@@ -1298,7 +1298,7 @@ mod db_tests {
         let policy = serde_json::json!({"ssh": ["publickey", "otp"], "disabled": ["mysql"]});
         model.credential_policy = Set(policy.clone());
         model.update(&db).await.unwrap();
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
         let everything = kinds(&[
             CredentialKind::Password,
             CredentialKind::PublicKey,
@@ -1420,7 +1420,7 @@ mod db_tests {
         let (_, secret) = create_agent_credential(&db, bot, new(None, None), NO_CAP, None)
             .await
             .unwrap();
-        let provider = DatabaseConfigProvider::new(&db);
+        let provider = DatabaseConfigProvider::without_policy(&db);
 
         set_account_disabled(&db, bot, true).await;
         assert!(

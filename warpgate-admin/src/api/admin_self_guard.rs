@@ -285,6 +285,10 @@ pub(crate) mod tests {
             config_edit: Set(has(AdminPermission::ConfigEdit)),
             admin_roles_manage: Set(has(AdminPermission::AdminRolesManage)),
             ticket_requests_manage: Set(has(AdminPermission::TicketRequestsManage)),
+            gitops_manage: Set(has(AdminPermission::GitopsManage)),
+            ssh_keys_create: Set(has(AdminPermission::SshKeysCreate)),
+            ssh_keys_edit: Set(has(AdminPermission::SshKeysEdit)),
+            ssh_keys_delete: Set(has(AdminPermission::SshKeysDelete)),
         }
         .insert(db)
         .await

@@ -160,6 +160,16 @@ mod mfork00038_outbox_event_at;
 mod mfork00039_mysql_time_columns;
 #[cfg(test)]
 mod mysql_schema;
+// Upstream migrations merged with v0.32.0. A database migrated by a fork
+// release before this merge already has every `mfork` migration above, so
+// these run after them there; they come last so that a fresh database applies
+// them in the same order.
+mod m00106_gitops_and_ssh_key_permissions;
+mod m00107_preauth_limits;
+mod m00108_ssh_post_quantum_host_key;
+mod m00109_post_quantum_policy;
+mod m00110_ssh_post_quantum_client_key;
+mod m00111_post_quantum_services;
 
 pub(crate) mod helpers;
 
@@ -315,6 +325,13 @@ impl MigratorTrait for Migrator {
             Box::new(mfork00037_log_stored_at::Migration),
             Box::new(mfork00038_outbox_event_at::Migration),
             Box::new(mfork00039_mysql_time_columns::Migration),
+            // Upstream v0.32.0 migrations after the fork ones (see above)
+            Box::new(m00106_gitops_and_ssh_key_permissions::Migration),
+            Box::new(m00107_preauth_limits::Migration),
+            Box::new(m00108_ssh_post_quantum_host_key::Migration),
+            Box::new(m00109_post_quantum_policy::Migration),
+            Box::new(m00110_ssh_post_quantum_client_key::Migration),
+            Box::new(m00111_post_quantum_services::Migration),
         ]
     }
 }
@@ -488,6 +505,16 @@ mod tests {
     /// Upstream migrations merged with v0.31.1, after the fork's `mfork*` ones
     const UPSTREAM_V0311: [&str; 2] = ["m00104_ticket_origin", "m00105_sso_credential_subject"];
 
+    /// Upstream migrations merged with v0.32.0, after every `mfork*` one
+    const UPSTREAM_V0320: [&str; 6] = [
+        "m00106_gitops_and_ssh_key_permissions",
+        "m00107_preauth_limits",
+        "m00108_ssh_post_quantum_host_key",
+        "m00109_post_quantum_policy",
+        "m00110_ssh_post_quantum_client_key",
+        "m00111_post_quantum_services",
+    ];
+
     /// The migration list the fork shipped before it merged upstream v0.31.0
     /// (no `mfork*` migration existed then)
     struct ForkBeforeV0310;
@@ -499,6 +526,7 @@ mod tests {
                 .filter(|m| {
                     !UPSTREAM_AFTER_FORK.contains(&m.name())
                         && !UPSTREAM_V0311.contains(&m.name())
+                        && !UPSTREAM_V0320.contains(&m.name())
                         && !m.name().starts_with("mfork")
                 })
                 .collect()
@@ -537,6 +565,7 @@ mod tests {
             .filter(|name| {
                 UPSTREAM_AFTER_FORK.contains(&name.as_str())
                     || UPSTREAM_V0311.contains(&name.as_str())
+                    || UPSTREAM_V0320.contains(&name.as_str())
                     || name.starts_with("mfork")
             })
             .collect();
@@ -597,27 +626,32 @@ mod tests {
             Migrator::migrations()
                 .into_iter()
                 .filter(|m| {
-                    !UPSTREAM_V0311.contains(&m.name()) && !FORK_AFTER_V0311.contains(&m.name())
+                    !UPSTREAM_V0311.contains(&m.name())
+                        && !FORK_AFTER_V0311.contains(&m.name())
+                        && !UPSTREAM_V0320.contains(&m.name())
                 })
                 .collect()
         }
     }
 
     /// The migration list of the fork's v0.31.1 release: everything up to
-    /// upstream's m00105
+    /// upstream's m00105, without the later fork and upstream ones
     struct ForkV0311;
 
     impl MigratorTrait for ForkV0311 {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|m| !FORK_AFTER_V0311.contains(&m.name()))
+                .filter(|m| {
+                    !FORK_AFTER_V0311.contains(&m.name()) && !UPSTREAM_V0320.contains(&m.name())
+                })
                 .collect()
         }
     }
 
     /// A database migrated by the fork's v0.31.1 release takes exactly the
-    /// fork migrations added since, and ends with every migration applied.
+    /// fork migrations added since, then upstream's v0.32.0 ones, and ends
+    /// with every migration applied.
     #[tokio::test]
     async fn fork_v0311_database_takes_the_later_fork_migrations() {
         set_config_migration_values(ConfigMigrationValues::default());
@@ -641,7 +675,12 @@ mod tests {
             .iter()
             .map(|m| m.name().to_owned())
             .collect();
-        assert_eq!(pending, FORK_AFTER_V0311.map(String::from).to_vec());
+        let expected: Vec<String> = FORK_AFTER_V0311
+            .iter()
+            .chain(UPSTREAM_V0320.iter())
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(pending, expected);
 
         migrate_database(&db).await.unwrap();
         assert_eq!(
@@ -764,6 +803,7 @@ mod tests {
         let expected: Vec<String> = UPSTREAM_V0311
             .iter()
             .chain(FORK_AFTER_V0311.iter())
+            .chain(UPSTREAM_V0320.iter())
             .map(|s| (*s).to_string())
             .collect();
         assert_eq!(pending, expected);
