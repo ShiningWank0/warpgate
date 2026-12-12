@@ -42,6 +42,10 @@ ADMIN_ROLE_PERMISSIONS = [
     "config_edit",
     "admin_roles_manage",
     "ticket_requests_manage",
+    "gitops_manage",
+    "ssh_keys_create",
+    "ssh_keys_edit",
+    "ssh_keys_delete",
 ]
 
 
