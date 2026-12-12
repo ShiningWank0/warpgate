@@ -413,9 +413,12 @@ mod tests {
 
     use super::Api;
     use crate::api::admin_self_guard::tests::{assign, role, user};
+    use crate::test_keyring::use_test_key;
 
     /// The status of `path` called by an admin who holds exactly `grant`
     async fn status(grant: &[AdminPermission], path: &str, body: Value) -> StatusCode {
+        // A key made for a target is stored encrypted
+        use_test_key();
         let services = sqlite_services().await.unwrap();
         let admin = user(&services.db, "admin", false).await;
         let admin_role = role(&services.db, "keys", grant).await;
