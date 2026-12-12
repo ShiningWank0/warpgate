@@ -12,10 +12,10 @@
     // Analytics value is kept on save: each switch changes only its service.
     const SERVICE_LABELS: Partial<Record<PostQuantumService, string>> = {
         [PostQuantumService.Ldap]: 'LDAP',
-        [PostQuantumService.Sso]: 'SSO providers',
-        [PostQuantumService.SecretBackends]: 'Secret backends',
-        [PostQuantumService.RecordingStorage]: 'Recording storage',
-        [PostQuantumService.Aws]: 'AWS APIs',
+        [PostQuantumService.Sso]: __t('SSO providers'),
+        [PostQuantumService.SecretBackends]: __t('Secret backends'),
+        [PostQuantumService.RecordingStorage]: __t('Recording storage'),
+        [PostQuantumService.Aws]: __t('AWS APIs'),
         [PostQuantumService.Gitops]: 'GitOps',
     }
     const SHOWN = Object.values(PostQuantumService).filter(

@@ -1346,6 +1346,17 @@ const ja: Record<string, string> = {
     'Edit configuration': '設定の編集',
     'Manage admin roles': '管理権限ロールの管理',
     'Manage GitOps': 'GitOps の管理',
+    // admin/config/AdminRole.svelte: categories and warnings from admin/lib/store.ts
+    Configuration: '設定',
+    Other: 'その他',
+    'A GitOps sync can change any target, access role and SSH key, and an export contains their credentials; use with care.':
+        'GitOps の同期はターゲット・アクセスロール・SSH 鍵を何でも変えられ、エクスポートにはその認証情報が含まれます。注意して付与してください。',
+    'Grants the ability to manage admin roles; use with care.':
+        '管理ロールを管理できるようになります。注意して付与してください。',
+    // admin/config/parameters/PostQuantumServices.svelte
+    'SSO providers': 'SSO プロバイダー',
+    'Recording storage': '録画ストレージ',
+    'AWS APIs': 'AWS API',
     // admin/log-viewer/LogViewer.svelte
     'Search...': '検索…',
     'Clear view and reload latest log':

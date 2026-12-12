@@ -195,7 +195,7 @@
             <div class="row g-3">
                 {#each permGroups as { category, perms }}
                     <div class="col-6">
-                        <h5 class="mt-3">{category}</h5>
+                        <h5 class="mt-3">{__t(category)}</h5>
                         {#each perms as { key, label, dangerous } (key)}
                             <label class="form-check">
                                 <input
@@ -235,7 +235,7 @@
                                             animation
                                             delay="250"
                                         >
-                                            {dangerous}
+                                            {__t(dangerous)}
                                         </Tooltip>
                                     {/if}
                                 </span>
