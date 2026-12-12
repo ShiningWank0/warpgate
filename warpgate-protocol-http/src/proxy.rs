@@ -193,7 +193,13 @@ fn copy_client_response<R: SomeResponse>(
 
 fn rewrite_request<B: SomeRequestBuilder>(mut req: B, options: &TargetHTTPOptions) -> Result<B> {
     for (k, v) in &options.headers {
-        req = req.set_header(HeaderName::try_from(k)?, HeaderValue::try_from(v)?);
+        // From the bytes: `http` 1.6 refuses non-ASCII through `try_from`,
+        // which earlier versions passed through. Control characters are
+        // refused either way.
+        req = req.set_header(
+            HeaderName::try_from(k)?,
+            HeaderValue::from_bytes(v.as_bytes())?,
+        );
     }
     Ok(req)
 }
@@ -948,6 +954,25 @@ mod tests {
             .map(|value| value.to_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(hosts, ["backend.example.com"]);
+    }
+
+    #[test]
+    fn a_configured_header_keeps_a_non_ascii_value_and_refuses_a_line_break() {
+        let rewritten = |value: &str| {
+            let mut options = make_options("http://app");
+            options.headers =
+                std::collections::HashMap::from([("X-Office".to_string(), value.to_string())]);
+            rewrite_request(http::Request::builder(), &options)
+                .map(|builder| builder.body(()).unwrap())
+        };
+
+        let request = rewritten("東京オフィス").unwrap();
+        assert_eq!(
+            request.headers()["x-office"].as_bytes(),
+            "東京オフィス".as_bytes()
+        );
+        assert!(rewritten("a\r\nX-Injected: 1").is_err());
+        assert!(rewritten("a\nb").is_err());
     }
 
     #[test]
