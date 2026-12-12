@@ -10866,6 +10866,7 @@ dependencies = [
  "clap",
  "data-encoding",
  "humantime",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
@@ -10873,6 +10874,8 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "warpgate-tls",
  "zeroize",
 ]
 
@@ -11217,6 +11220,7 @@ dependencies = [
  "warpgate-core",
  "warpgate-db-entities",
  "warpgate-db-migrations",
+ "warpgate-tls",
 ]
 
 [[package]]
@@ -11599,6 +11603,7 @@ dependencies = [
  "warpgate-core",
  "warpgate-db-entities",
  "warpgate-db-migrations",
+ "warpgate-tls",
 ]
 
 [[package]]

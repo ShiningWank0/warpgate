@@ -22,6 +22,7 @@ uuid.workspace = true
 warpgate-common = { path = "../warpgate-common" }
 warpgate-core = { path = "../warpgate-core" }
 warpgate-db-entities = { path = "../warpgate-db-entities" }
+warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
 async-trait.workspace = true
