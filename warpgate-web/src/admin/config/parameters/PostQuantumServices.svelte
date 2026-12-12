@@ -17,6 +17,8 @@
         [PostQuantumService.RecordingStorage]: __t('Recording storage'),
         [PostQuantumService.Aws]: __t('AWS APIs'),
         [PostQuantumService.Gitops]: 'GitOps',
+        [PostQuantumService.Slack]: 'Slack',
+        [PostQuantumService.Discord]: 'Discord',
     }
     const SHOWN = Object.values(PostQuantumService).filter(
         service => SERVICE_LABELS[service] !== undefined,

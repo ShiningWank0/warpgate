@@ -53,12 +53,14 @@ use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::slack_ids::{is_channel_id, is_team_id};
 use warpgate_common::{
-    ChatLanguage, ChatPosts, Secret, SecretRef, SlackConfig, StoredSecret, WarpgateConfig,
+    ChatLanguage, ChatPosts, PostQuantumService, Secret, SecretRef, SlackConfig, StoredSecret,
+    WarpgateConfig,
 };
 use warpgate_core::Services;
 use warpgate_core::background_tasks::{self, Group, SLACK};
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
-use warpgate_db_entities::ChatIntegrationSettings;
+use warpgate_db_entities::{ChatIntegrationSettings, Parameters};
+use warpgate_tls::TlsCryptoLevel;
 
 pub use crate::net::{ProxyAddr, check_socket_url};
 
@@ -467,6 +469,8 @@ struct Wanted {
     bot: Token,
     app: Token,
     proxy: Option<ProxyAddr>,
+    /// The post-quantum policy's level for Slack
+    crypto_level: TlsCryptoLevel,
 }
 
 impl Wanted {
@@ -474,6 +478,7 @@ impl Wanted {
         self.bot.value.expose_secret() == other.bot.value.expose_secret()
             && self.app.value.expose_secret() == other.app.value.expose_secret()
             && self.proxy == other.proxy
+            && self.crypto_level == other.crypto_level
     }
 
     /// Why a token read earlier is still used, if one is
@@ -600,16 +605,28 @@ async fn wanted(
         fresh,
     )
     .await?;
+    let crypto_level = crypto_level(&ctx.db).await?;
     Ok(Some(Wanted {
         bot,
         app,
         proxy: settings.proxy,
+        crypto_level,
     }))
+}
+
+/// The post-quantum policy's level for Slack, read from the database (not
+/// from a cache), so that a change saved in the admin interface applies at
+/// once
+async fn crypto_level(db: &DatabaseConnection) -> Result<TlsCryptoLevel, String> {
+    Parameters::Entity::post_quantum_policy(db)
+        .await
+        .map(|policy| policy.service_level(PostQuantumService::Slack))
+        .map_err(|e| format!("could not read the post-quantum policy: {e}"))
 }
 
 fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
     #[allow(unused_mut)]
-    let mut net = net::Net::new(wanted.proxy.clone());
+    let mut net = net::Net::new(wanted.proxy.clone(), wanted.crypto_level);
     #[cfg(test)]
     {
         net.test = ctx.test.clone();
@@ -652,8 +669,8 @@ fn start(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
 /// Runs the integration for as long as Warpgate runs: starts it when it is
 /// switched on, and reconnects with the new values when the tokens or the
 /// proxy change (in the file, the environment at start, or the admin
-/// interface). Problems are logged and leave the integration off; they
-/// never stop Warpgate.
+/// interface), or the post-quantum policy for Slack does. Problems are
+/// logged and leave the integration off; they never stop Warpgate.
 ///
 /// If the supervisor or one of the app's tasks stops (a panic), the stop is
 /// recorded (see `warpgate_core::background_tasks`) and nothing runs until

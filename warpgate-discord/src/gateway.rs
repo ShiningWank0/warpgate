@@ -207,8 +207,9 @@ impl Gateway {
     }
 
     /// Opens the WebSocket: through the proxy when one is set (and then
-    /// only through it), otherwise as `connect_async` does.
-    async fn open(
+    /// only through it), otherwise as `connect_async` does. Both use the
+    /// TLS settings of [`Net::connector`].
+    pub(crate) async fn open(
         &self,
         url: &Url,
     ) -> Result<
@@ -222,9 +223,19 @@ impl Gateway {
                 tokio_tungstenite::tungstenite::error::UrlError::NoHostName,
             ));
         };
+        let connector = self.net.connector().map_err(std::io::Error::other)?;
         let stream = match self.net.tunnel(host, port).await {
             Ok(Some(stream)) => stream,
-            Ok(None) => return Ok(tokio_tungstenite::connect_async(url.as_str()).await?.0),
+            Ok(None) => {
+                return Ok(tokio_tungstenite::connect_async_tls_with_config(
+                    url.as_str(),
+                    None,
+                    false,
+                    Some(connector),
+                )
+                .await?
+                .0);
+            }
             Err(error) => {
                 warn!(%error, "Could not connect to the Discord Gateway through the proxy");
                 return Err(std::io::Error::other(error).into());
@@ -234,7 +245,7 @@ impl Gateway {
             url.as_str(),
             stream,
             None,
-            self.net.connector(),
+            Some(connector),
         )
         .await?;
         Ok(ws)

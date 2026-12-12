@@ -30,8 +30,8 @@ use url::Url;
 use uuid::Uuid;
 use warpgate_common::auth::{ApprovalKind, ApprovalScope};
 use warpgate_common::{
-    ChatLanguage, NodeId, RoleId, Secret, SlackConfig, UserId, UserSessionId, WarpgateConfig,
-    WarpgateConfigStore,
+    ChatLanguage, NodeId, PostQuantumService, RoleId, Secret, ServiceSet, SlackConfig, UserId,
+    UserSessionId, WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_core::approvals::ApprovalDecision;
 use warpgate_core::background_tasks::{self, Group, SLACK};
@@ -42,6 +42,7 @@ use warpgate_db_entities::{
     RoleRequestGrant, SessionApprovalRequest as Sar, SlackApprovalReply, SlackLoginPost, SlackPost,
     SlackUserLink, TicketRequest, User, UserAdminRoleAssignment, UserRoleAssignment, UserSession,
 };
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::net::{Net, ProxyAddr, TestNet};
 use crate::press::{APPROVE_ACTION, DENY_ACTION, LoginAction, login_button_value};
@@ -62,10 +63,16 @@ const WS_HOST: &str = "wss-primary.slack.com";
 
 struct Tls {
     server: Arc<rustls::ServerConfig>,
-    client: Arc<rustls::ClientConfig>,
+    roots: Arc<rustls::RootCertStore>,
 }
 
 fn tls() -> Tls {
+    tls_offering(None)
+}
+
+/// The fake Slack's TLS, offering only `groups` for the key exchange when
+/// given
+fn tls_offering(groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>) -> Tls {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -80,10 +87,17 @@ fn tls() -> Tls {
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.der().clone()).unwrap();
-    let client = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let mut server = rustls::ServerConfig::builder()
+    let server = match groups {
+        None => rustls::ServerConfig::builder(),
+        Some(groups) => {
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider.kx_groups = groups;
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+        }
+    };
+    let mut server = server
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf.der().clone()],
@@ -93,7 +107,7 @@ fn tls() -> Tls {
     server.alpn_protocols = vec![b"http/1.1".to_vec()];
     Tls {
         server: Arc::new(server),
-        client: Arc::new(client),
+        roots: Arc::new(roots),
     }
 }
 
@@ -773,8 +787,9 @@ async fn requests_and_buttons_through_the_proxy() {
     .await;
     let net = Net {
         proxy: Some(proxy.clone()),
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", trap_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), trap_addr), (WS_HOST.into(), trap_addr)],
         }),
@@ -1150,8 +1165,9 @@ async fn a_refusing_proxy_leads_to_no_direct_connection() {
     let (proxy, proxied) = fake_proxy(None).await;
     let net = Net {
         proxy: Some(proxy.clone()),
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", trap_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), trap_addr), (WS_HOST.into(), trap_addr)],
         }),
@@ -1187,8 +1203,9 @@ async fn direct_connection_and_a_refused_socket_url() {
     let (evil_addr, evil) = trap().await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![
                 ("slack.com".into(), api_addr),
@@ -1229,8 +1246,9 @@ async fn japanese_posts_updates_and_refusals() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -1469,7 +1487,7 @@ async fn settings_saved_in_the_admin_interface_apply_while_running() {
     let (api_addr, fake) = fake_api(&tls).await;
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let test = TestNet {
-        tls: tls.client.clone(),
+        roots: tls.roots.clone(),
         api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
         direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
     };
@@ -1695,7 +1713,7 @@ async fn a_stopped_task_is_shown_and_not_started_again() {
     let (api_addr, fake) = fake_api(&tls).await;
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let test = TestNet {
-        tls: tls.client.clone(),
+        roots: tls.roots.clone(),
         api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
         direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
     };
@@ -1783,8 +1801,9 @@ async fn old_channels_and_retired_connections_decide_nothing() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -1855,6 +1874,7 @@ async fn old_channels_and_retired_connections_decide_nothing() {
                 problem: None,
             },
             proxy: None,
+            crypto_level: TlsCryptoLevel::Normal,
         },
         bot: bot.clone(),
         group: quiet_group(),
@@ -2035,8 +2055,9 @@ async fn alerts_are_found_by_when_they_were_stored() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -2137,8 +2158,9 @@ async fn alerts_are_posted_in_the_order_their_events_happened() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -2230,8 +2252,9 @@ async fn alerts_and_reports_each_to_their_channel_switchable_without_replay() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -2414,8 +2437,9 @@ async fn a_heavy_request_says_so_first() {
     // Nothing is sent: the client only has to exist
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse("https://slack.com:9/api/").unwrap(),
             direct: vec![],
         }),
@@ -2456,8 +2480,9 @@ async fn a_role_made_heavier_after_the_post_needs_a_fresh_look() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -2676,8 +2701,9 @@ async fn alerts_and_report_notices_mask_registered_values() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -2781,8 +2807,9 @@ async fn the_reply_is_split_masked_and_rewritten_in_place() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -3017,8 +3044,9 @@ async fn login_approvals_are_posted_and_decided_once() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -3457,8 +3485,9 @@ async fn an_approved_request_can_be_cancelled_from_its_thread() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -3739,8 +3768,9 @@ async fn an_approved_login_can_be_cancelled_from_its_thread() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -3945,8 +3975,9 @@ async fn a_disabled_account_cannot_cancel_a_role_approval() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -4036,8 +4067,9 @@ async fn a_disabled_account_cannot_cancel_a_login_approval() {
     let (ws_addr, mut conns) = fake_socket(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
         }),
@@ -4148,8 +4180,9 @@ async fn posts_that_reach_the_limit_are_given_up_and_counted() {
     };
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", dead.port())).unwrap(),
             direct: vec![("slack.com".into(), dead)],
         }),
@@ -4247,8 +4280,9 @@ async fn posts_that_reach_the_limit_are_given_up_and_counted() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -4288,8 +4322,9 @@ async fn a_request_denied_for_its_age_reads_as_an_automatic_expiry() {
     // Nothing is sent: the client only has to exist
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse("https://slack.com:9/api/").unwrap(),
             direct: vec![],
         }),
@@ -4342,8 +4377,9 @@ async fn a_deleted_request_is_refused_and_passed_over() {
     let (api_addr, fake) = fake_api(&tls).await;
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
             direct: vec![("slack.com".into(), api_addr)],
         }),
@@ -4513,8 +4549,9 @@ async fn reason_alert_and_report_title_mask_a_value_split_by_an_invisible_charac
     let split = split_value();
     let net = Net {
         proxy: None,
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             api_base: Url::parse("https://slack.com:9/api/").unwrap(),
             direct: vec![],
         }),
@@ -4605,4 +4642,144 @@ fn file_config() -> tokio::sync::Mutex<warpgate_common::WarpgateConfig> {
     tokio::sync::Mutex::new(warpgate_common::WarpgateConfig {
         store: warpgate_common::WarpgateConfigStore::default(),
     })
+}
+
+// --- Post-quantum policy ----------------------------------------------------
+
+fn classical_only() -> Tls {
+    tls_offering(Some(vec![rustls::crypto::aws_lc_rs::kx_group::X25519]))
+}
+
+fn post_quantum_only() -> Tls {
+    tls_offering(Some(vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    ]))
+}
+
+/// Whether a Web API call and the Socket Mode WebSocket get through to a
+/// fake Slack with `tls` at `level`: directly, then through a proxy
+async fn connects(tls: &Tls, level: TlsCryptoLevel) -> [(bool, bool); 2] {
+    let (api_addr, _fake) = fake_api(tls).await;
+    let (ws_addr, _conns) = fake_socket(tls).await;
+    let routes = HashMap::from([("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)]);
+    let (proxy, proxied) = fake_proxy(Some(routes)).await;
+    let mut results = [(false, false); 2];
+    for (result, proxy) in results.iter_mut().zip([None, Some(proxy)]) {
+        let net = Net {
+            proxy,
+            crypto_level: level,
+            test: Some(TestNet {
+                roots: tls.roots.clone(),
+                api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port()))
+                    .unwrap(),
+                direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+            }),
+        };
+        let api = api::SlackApi::new(
+            &net,
+            api::Tokens {
+                bot: Secret::new(BOT_TOKEN.into()),
+                app: Secret::new(APP_TOKEN.into()),
+            },
+        )
+        .unwrap();
+        let url = Url::parse(&format!("wss://{WS_HOST}/link/")).unwrap();
+        *result = (
+            api.connections_open().await.is_ok(),
+            crate::socket::open(&net, &url).await.is_some(),
+        );
+    }
+    // Both connections of the second round went through the proxy
+    assert_eq!(proxied.connects.lock().await.len(), 2);
+    results
+}
+
+#[tokio::test]
+async fn the_post_quantum_policy_applies_to_every_connection_to_slack() {
+    use TlsCryptoLevel::{Normal, PostQuantumOnly};
+    // Required: a server without a post-quantum key exchange is refused
+    assert_eq!(
+        connects(&classical_only(), PostQuantumOnly).await,
+        [(false, false); 2]
+    );
+    // Required: a server with one is reached
+    assert_eq!(
+        connects(&post_quantum_only(), PostQuantumOnly).await,
+        [(true, true); 2]
+    );
+    // Not required (the default): either is reached
+    assert_eq!(connects(&classical_only(), Normal).await, [(true, true); 2]);
+    assert_eq!(
+        connects(&post_quantum_only(), Normal).await,
+        [(true, true); 2]
+    );
+}
+
+/// Saves the post-quantum policy's services, as the admin interface does
+async fn require_post_quantum_for(db: &DatabaseConnection, services: &[PostQuantumService]) {
+    use sea_orm::prelude::Expr;
+    warpgate_db_entities::Parameters::Entity::update_many()
+        .col_expr(
+            warpgate_db_entities::Parameters::Column::PostQuantumOnlyServices,
+            Expr::value(services.iter().copied().collect::<ServiceSet>()),
+        )
+        .exec(db)
+        .await
+        .unwrap();
+    warpgate_core::chat_settings::changed().notify_waiters();
+}
+
+/// A change of the policy for Slack reconnects, as a change of the tokens
+/// does. Other services' switches leave the connection alone
+#[tokio::test]
+async fn a_policy_change_reconnects() {
+    let tls = classical_only();
+    let db = db().await;
+    let (api_addr, fake) = fake_api(&tls).await;
+    let (ws_addr, mut conns) = fake_socket(&tls).await;
+    let test = TestNet {
+        roots: tls.roots.clone(),
+        api_base: Url::parse(&format!("https://slack.com:{}/api/", api_addr.port())).unwrap(),
+        direct: vec![("slack.com".into(), api_addr), (WS_HOST.into(), ws_addr)],
+    };
+    let store = WarpgateConfigStore {
+        slack: slack_config(None),
+        ..Default::default()
+    };
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        secrets: Arc::new(FakeSecrets::default()),
+        services: None,
+        test: Some(test),
+    };
+    let _one = SUPERVISOR.lock().await;
+    save(&db, json!({}), BOT_TOKEN, APP_TOKEN).await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    let _conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    require_post_quantum_for(&db, &[PostQuantumService::Discord]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 1);
+
+    // Required for Slack: the new connection is refused by this server
+    require_post_quantum_for(&db, &[PostQuantumService::Slack]).await;
+    eventually("the refused connection reported", || async {
+        matches!(crate::status(), crate::Status::Running { problem: Some(_) })
+    })
+    .await;
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 1);
+    assert!(conns.try_recv().is_err());
+
+    // Not required again: connected again
+    require_post_quantum_for(&db, &[]).await;
+    let _conn = tokio::time::timeout(Duration::from_secs(10), conns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fake.calls("apps.connections.open").await.len(), 2);
+    supervisor.abort();
 }

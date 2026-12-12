@@ -23,7 +23,8 @@ use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use uuid::Uuid;
 use warpgate_common::{
-    ChatLanguage, DiscordConfig, RoleId, Secret, UserId, WarpgateConfig, WarpgateConfigStore,
+    ChatLanguage, DiscordConfig, PostQuantumService, RoleId, Secret, ServiceSet, UserId,
+    WarpgateConfig, WarpgateConfigStore,
 };
 use warpgate_core::background_tasks::{self, DISCORD, Group};
 use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
@@ -32,6 +33,7 @@ use warpgate_db_entities::{
     AdminRole, AgentReport, ChatIntegrationSettings, DiscordComment, DiscordOutbox, DiscordPost,
     DiscordUserLink, LogEntry, RequestableRole, Role, TicketRequest, User, UserAdminRoleAssignment,
 };
+use warpgate_tls::TlsCryptoLevel;
 
 use crate::net::{Net, ProxyAddr, TestNet};
 use crate::{Bot, Settings, http, notify};
@@ -1558,6 +1560,7 @@ async fn a_retired_connection_decides_nothing() {
                 problem: None,
             },
             settings: crate::Settings::from_config(&discord_config(), None).unwrap(),
+            crypto_level: TlsCryptoLevel::Normal,
         },
         bot: bot.clone(),
         group: quiet_group(),
@@ -2770,10 +2773,16 @@ const RESUME_HOST: &str = "gateway-us-east1-b.discord.gg";
 
 struct Tls {
     server: Arc<rustls::ServerConfig>,
-    client: Arc<rustls::ClientConfig>,
+    roots: Arc<rustls::RootCertStore>,
 }
 
 fn tls() -> Tls {
+    tls_offering(None)
+}
+
+/// The fake Discord's TLS, offering only `groups` for the key exchange when
+/// given
+fn tls_offering(groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>) -> Tls {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -2791,10 +2800,17 @@ fn tls() -> Tls {
     .unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.der().clone()).unwrap();
-    let client = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let mut server = rustls::ServerConfig::builder()
+    let server = match groups {
+        None => rustls::ServerConfig::builder(),
+        Some(groups) => {
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider.kx_groups = groups;
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+        }
+    };
+    let mut server = server
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf.der().clone()],
@@ -2804,7 +2820,7 @@ fn tls() -> Tls {
     server.alpn_protocols = vec![b"http/1.1".to_vec()];
     Tls {
         server: Arc::new(server),
-        client: Arc::new(client),
+        roots: Arc::new(roots),
     }
 }
 
@@ -2912,8 +2928,9 @@ async fn trap() -> (SocketAddr, Arc<AtomicUsize>) {
 fn trapped_net(tls: &Tls, proxy: ProxyAddr, trap: SocketAddr) -> Net {
     Net {
         proxy: Some(proxy),
+        crypto_level: TlsCryptoLevel::Normal,
         test: Some(TestNet {
-            tls: tls.client.clone(),
+            roots: tls.roots.clone(),
             direct: ["discord.com", GATEWAY_HOST, RESUME_HOST]
                 .into_iter()
                 .map(|h| (h.to_string(), trap))
@@ -5687,4 +5704,155 @@ fn file_config() -> tokio::sync::Mutex<warpgate_common::WarpgateConfig> {
     tokio::sync::Mutex::new(warpgate_common::WarpgateConfig {
         store: warpgate_common::WarpgateConfigStore::default(),
     })
+}
+
+// --- Post-quantum policy ----------------------------------------------------
+
+fn classical_only() -> Tls {
+    tls_offering(Some(vec![rustls::crypto::aws_lc_rs::kx_group::X25519]))
+}
+
+fn post_quantum_only() -> Tls {
+    tls_offering(Some(vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    ]))
+}
+
+/// Accepts WebSocket connections and holds them open
+async fn websocket_backend() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = vec![];
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                open.push(ws);
+            }
+        }
+    });
+    addr
+}
+
+/// Whether a REST call and the Gateway WebSocket get through to a fake
+/// Discord with `tls` at `level`: directly, then through a proxy
+async fn connects(tls: &Tls, level: TlsCryptoLevel) -> [(bool, bool); 2] {
+    let (rest, _calls) = mock_rest().await;
+    let rest_front = tls_front(tls, local_addr(rest.as_str())).await;
+    let gateway_front = tls_front(tls, websocket_backend().await).await;
+    let routes = HashMap::from([
+        ("discord.com".to_string(), rest_front),
+        (GATEWAY_HOST.to_string(), gateway_front),
+    ]);
+    let (proxy, proxied) = fake_proxy(Some(routes)).await;
+    let mut results = [(false, false); 2];
+    for (result, proxy) in results.iter_mut().zip([None, Some(proxy)]) {
+        let net = Net {
+            proxy,
+            crypto_level: level,
+            test: Some(TestNet {
+                roots: tls.roots.clone(),
+                direct: vec![
+                    ("discord.com".into(), rest_front),
+                    (GATEWAY_HOST.into(), gateway_front),
+                ],
+            }),
+        };
+        let base = Url::parse(&format!(
+            "https://discord.com:{}/api/v10/",
+            rest_front.port()
+        ))
+        .unwrap();
+        let http = http::DiscordHttp::new(Secret::new(TOKEN.into()), base, &net).unwrap();
+        let gateway = crate::gateway::Gateway {
+            token: Secret::new(TOKEN.into()),
+            intents: 1,
+            allow_plaintext: false,
+            hello_timeout: Duration::from_secs(5),
+            net,
+            report: Box::new(|_| {}),
+        };
+        let url = Url::parse(&format!("wss://{GATEWAY_HOST}")).unwrap();
+        *result = (
+            http.gateway_url().await.is_ok(),
+            gateway.open(&url).await.is_ok(),
+        );
+    }
+    // Both connections of the second round went through the proxy
+    assert_eq!(proxied.connects.lock().await.len(), 2);
+    results
+}
+
+#[tokio::test]
+async fn the_post_quantum_policy_applies_to_every_connection_to_discord() {
+    use TlsCryptoLevel::{Normal, PostQuantumOnly};
+    // Required: a server without a post-quantum key exchange is refused
+    assert_eq!(
+        connects(&classical_only(), PostQuantumOnly).await,
+        [(false, false); 2]
+    );
+    // Required: a server with one is reached
+    assert_eq!(
+        connects(&post_quantum_only(), PostQuantumOnly).await,
+        [(true, true); 2]
+    );
+    // Not required (the default): either is reached
+    assert_eq!(connects(&classical_only(), Normal).await, [(true, true); 2]);
+    assert_eq!(
+        connects(&post_quantum_only(), Normal).await,
+        [(true, true); 2]
+    );
+}
+
+/// Saves the post-quantum policy's services, as the admin interface does
+async fn require_post_quantum_for(db: &DatabaseConnection, services: &[PostQuantumService]) {
+    use sea_orm::prelude::Expr;
+    warpgate_db_entities::Parameters::Entity::update_many()
+        .col_expr(
+            warpgate_db_entities::Parameters::Column::PostQuantumOnlyServices,
+            Expr::value(services.iter().copied().collect::<ServiceSet>()),
+        )
+        .exec(db)
+        .await
+        .unwrap();
+    warpgate_core::chat_settings::changed().notify_waiters();
+}
+
+/// A change of the policy for Discord reconnects, as a change of the token
+/// does. Other services' switches leave the connection alone
+#[tokio::test]
+async fn a_policy_change_reconnects() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = db().await;
+    let (rest, _calls) = mock_rest().await;
+    let (gateway_url, identify, _events) = mock_gateway().await;
+    let store = WarpgateConfigStore {
+        discord: discord_config(),
+        ..Default::default()
+    };
+    let ctx = crate::Ctx {
+        db: db.clone(),
+        config: Arc::new(Mutex::new(WarpgateConfig { store })),
+        secrets: Arc::new(FakeSecrets::default()),
+        services: None,
+        test: Some((rest, gateway_url)),
+    };
+    let identified = || {
+        let identify = identify.clone();
+        async move { identify.lock().await.take().is_some() }
+    };
+    let _one = SUPERVISOR.lock().await;
+    save(&db, json!({}), "first-token").await;
+    let supervisor = tokio::spawn(async move { crate::supervise(&ctx).await });
+    eventually("identify", identified).await;
+
+    require_post_quantum_for(&db, &[PostQuantumService::Slack]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!identified().await);
+
+    for services in [&[PostQuantumService::Discord][..], &[]] {
+        require_post_quantum_for(&db, services).await;
+        eventually("identify on a new connection", identified).await;
+    }
+    supervisor.abort();
 }

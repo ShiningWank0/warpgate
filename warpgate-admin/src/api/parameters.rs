@@ -685,6 +685,12 @@ impl Api {
         let updated = Parameters::Entity::update(parameters).exec(db).await?;
         audit::updated(db, admin.changed_by(), &Audit(&current), &Audit(&updated)).await;
 
+        // Slack and Discord reconnect when their level changes; wake them as
+        // a save of their own settings does
+        if updated.post_quantum_only_services != current.post_quantum_only_services {
+            warpgate_core::chat_settings::changed().notify_waiters();
+        }
+
         warpgate_core::rate_limiting::apply_new_rate_limits(
             &services.rate_limiter_registry,
             &services.state,

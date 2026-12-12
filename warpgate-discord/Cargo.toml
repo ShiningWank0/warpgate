@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 futures.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+rustls.workspace = true
 sea-orm.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["std"] }
@@ -28,7 +29,6 @@ warpgate-tls = { path = "../warpgate-tls" }
 async-trait.workspace = true
 poem.workspace = true
 rcgen.workspace = true
-rustls.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
 tokio-rustls.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

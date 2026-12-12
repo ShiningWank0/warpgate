@@ -164,6 +164,10 @@ pub enum PostQuantumService {
     Gitops,
     /// The usage report, when the admin has enabled it
     Analytics,
+    /// The Slack Web API and Socket Mode
+    Slack,
+    /// The Discord REST API and Gateway
+    Discord,
 }
 
 /// Connections that are refused without a post-quantum key exchange
@@ -210,7 +214,7 @@ mod tests {
         let all: ServiceSet = PostQuantumService::iter().collect();
         assert_eq!(
             serde_json::to_string(&all).unwrap(),
-            r#"["Ldap","Sso","SecretBackends","RecordingStorage","Aws","Gitops","Analytics"]"#
+            r#"["Ldap","Sso","SecretBackends","RecordingStorage","Aws","Gitops","Analytics","Slack","Discord"]"#
         );
     }
 }

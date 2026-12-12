@@ -9,10 +9,14 @@
 //!   HTTP CONNECT through it. If the proxy refuses or is down, the attempt
 //!   fails; there is no direct fallback. Without one, connections are
 //!   direct. Proxy environment variables are never read.
+//! * Every TLS connection (the Web API and the WebSocket, with or without the
+//!   proxy) uses [`Net::tls_config`]: the OS trust store and the key exchange
+//!   of the post-quantum policy's level for Slack.
 
 use tokio::net::TcpStream;
 use url::{Host, Url};
 pub use warpgate_common::helpers::connect_proxy::{CONNECT_TIMEOUT, ConnectError, ProxyAddr};
+use warpgate_tls::{RustlsSetupError, TlsCryptoLevel, configure_tls_connector};
 
 /// The longest Socket Mode URL accepted.
 const MAX_URL_LEN: usize = 2048;
@@ -63,13 +67,14 @@ pub fn check_socket_url(value: &str) -> Result<Url, UrlRefused> {
     Ok(url)
 }
 
-/// Test-only redirections: a trust anchor for the fake Slack's certificates,
-/// the Web API base, and where a *direct* connection to a host name lands.
-/// None of this exists outside `cfg(test)`, so no configuration can reach it.
+/// Test-only redirections: the trust anchors for the fake Slack's
+/// certificates (in place of the OS trust store), the Web API base, and where
+/// a *direct* connection to a host name lands. None of this exists outside
+/// `cfg(test)`, so no configuration can reach it.
 #[cfg(test)]
 #[derive(Clone)]
 pub struct TestNet {
-    pub tls: std::sync::Arc<rustls::ClientConfig>,
+    pub roots: std::sync::Arc<rustls::RootCertStore>,
     pub api_base: Url,
     pub direct: Vec<(String, std::net::SocketAddr)>,
 }
@@ -78,17 +83,35 @@ pub struct TestNet {
 #[derive(Clone)]
 pub struct Net {
     pub proxy: Option<ProxyAddr>,
+    /// The post-quantum policy's level for Slack when the connection was made
+    pub crypto_level: TlsCryptoLevel,
     #[cfg(test)]
     pub test: Option<TestNet>,
 }
 
 impl Net {
-    pub const fn new(proxy: Option<ProxyAddr>) -> Self {
+    pub const fn new(proxy: Option<ProxyAddr>, crypto_level: TlsCryptoLevel) -> Self {
         Self {
             proxy,
+            crypto_level,
             #[cfg(test)]
             test: None,
         }
+    }
+
+    /// The TLS settings for a connection to Slack. At the post-quantum only
+    /// level, a server without a post-quantum key exchange is refused
+    pub fn tls_config(&self) -> Result<rustls::ClientConfig, RustlsSetupError> {
+        #[cfg(test)]
+        if let Some(test) = &self.test {
+            return Ok(rustls::ClientConfig::builder_with_provider(
+                self.crypto_level.crypto_provider(),
+            )
+            .with_protocol_versions(self.crypto_level.protocol_versions())?
+            .with_root_certificates(test.roots.clone())
+            .with_no_client_auth());
+        }
+        configure_tls_connector(false, false, None, self.crypto_level)
     }
 
     /// Where a direct connection to `host:port` goes.

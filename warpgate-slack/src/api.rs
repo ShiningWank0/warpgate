@@ -12,7 +12,7 @@ use std::time::Duration;
 use reqwest::{StatusCode, Url};
 use serde_json::Value;
 use warpgate_common::Secret;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_tls::{UnencryptedHttp, http_client_builder};
 
 use crate::net::Net;
 
@@ -92,17 +92,14 @@ fn error_code(value: &Value) -> String {
 
 impl SlackApi {
     pub fn new(net: &Net, tokens: Tokens) -> Result<Self, ApiError> {
-        // No proxy from the environment, ever; the configured one or none.
-        // Slack is not one of the post-quantum policy's services, so the
-        // client keeps the normal TLS level.
-        let mut builder =
-            http_client_builder(false, TlsCryptoLevel::Normal, UnencryptedHttp::Refuse)
-                .map_err(|_| ApiError::Unexpected)?
-                .user_agent(USER_AGENT)
-                .redirect(reqwest::redirect::Policy::none())
-                .https_only(true)
-                .timeout(Duration::from_secs(15))
-                .no_proxy();
+        // No proxy from the environment, ever; the configured one or none
+        let mut builder = http_client_builder(false, net.crypto_level, UnencryptedHttp::Refuse)
+            .map_err(|_| ApiError::Unexpected)?
+            .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .timeout(Duration::from_secs(15))
+            .no_proxy();
         if let Some(proxy) = &net.proxy {
             builder =
                 builder.proxy(reqwest::Proxy::all(proxy.url()).map_err(|_| ApiError::Unexpected)?);
@@ -112,7 +109,8 @@ impl SlackApi {
         #[cfg(test)]
         let base = match &net.test {
             Some(test) => {
-                builder = builder.use_preconfigured_tls((*test.tls).clone());
+                builder = builder
+                    .use_preconfigured_tls(net.tls_config().map_err(|_| ApiError::Unexpected)?);
                 for (host, addr) in &test.direct {
                     builder = builder.resolve(host, *addr);
                 }
