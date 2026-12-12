@@ -6,6 +6,7 @@
 //!
 //! Protocol: <https://docs.slack.dev/apis/events-api/using-socket-mode>
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::{SinkExt, StreamExt};
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, warn};
 use url::Url;
 use warpgate_common::slack_ids::is_app_id;
@@ -157,48 +159,57 @@ pub async fn run(bot: &Bot, net: &Net, events: mpsc::Sender<Event>) {
     }
 }
 
+/// The WebSocket to `url`, through the proxy when one is configured, or
+/// `None` (logged) if it could not be opened
+pub(crate) async fn open(
+    net: &Net,
+    url: &Url,
+) -> Option<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>> {
+    let host = url.host_str()?;
+    let stream = match net.connect_tcp(host, 443).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            warn!(error = %e, "Could not connect to Slack Socket Mode");
+            return None;
+        }
+    };
+    let tls = match net.tls_config() {
+        Ok(tls) => tls,
+        Err(e) => {
+            warn!(error = %e, "Could not set up TLS for Slack Socket Mode");
+            return None;
+        }
+    };
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(MAX_MESSAGE);
+    config.max_frame_size = Some(MAX_MESSAGE);
+    let handshake = tokio_tungstenite::client_async_tls_with_config(
+        url.as_str(),
+        stream,
+        Some(config),
+        Some(Connector::Rustls(Arc::new(tls))),
+    );
+    match tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
+        Ok(Ok((ws, _))) => Some(ws),
+        Ok(Err(e)) => {
+            warn!(error = %e, "Slack Socket Mode handshake failed");
+            None
+        }
+        Err(_) => {
+            warn!("Slack Socket Mode handshake timed out");
+            None
+        }
+    }
+}
+
 async fn connection(
     net: &Net,
     url: &Url,
     events: &mpsc::Sender<Event>,
     backoff: &mut Duration,
 ) -> Outcome {
-    let Some(host) = url.host_str() else {
+    let Some(ws) = open(net, url).await else {
         return Outcome::Lost;
-    };
-    let stream = match net.connect_tcp(host, 443).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            warn!(error = %e, "Could not connect to Slack Socket Mode");
-            return Outcome::Lost;
-        }
-    };
-    let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(MAX_MESSAGE);
-    config.max_frame_size = Some(MAX_MESSAGE);
-    #[cfg(test)]
-    let connector = net
-        .test
-        .as_ref()
-        .map(|t| tokio_tungstenite::Connector::Rustls(t.tls.clone()));
-    #[cfg(not(test))]
-    let connector = None;
-    let handshake = tokio_tungstenite::client_async_tls_with_config(
-        url.as_str(),
-        stream,
-        Some(config),
-        connector,
-    );
-    let ws = match tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-        Ok(Ok((ws, _))) => ws,
-        Ok(Err(e)) => {
-            warn!(error = %e, "Slack Socket Mode handshake failed");
-            return Outcome::Lost;
-        }
-        Err(_) => {
-            warn!("Slack Socket Mode handshake timed out");
-            return Outcome::Lost;
-        }
     };
     let (mut tx, mut rx) = ws.split();
 

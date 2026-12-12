@@ -11899,7 +11899,9 @@
           "RecordingStorage",
           "Aws",
           "Gitops",
-          "Analytics"
+          "Analytics",
+          "Slack",
+          "Discord"
         ]
       },
       "PostQuantumTargetProtocol": {

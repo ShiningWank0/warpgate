@@ -9,7 +9,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
 use warpgate_common::Secret;
-use warpgate_tls::{TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_tls::{UnencryptedHttp, http_client_builder};
 
 use crate::net::Net;
 
@@ -68,16 +68,15 @@ struct GatewayBot {
 
 impl DiscordHttp {
     pub fn new(token: Secret<String>, base: Url, net: &Net) -> Result<Self, HttpError> {
-        // Discord is not one of the post-quantum policy's services, so the
-        // client keeps the normal TLS level.
-        let builder = http_client_builder(false, TlsCryptoLevel::Normal, UnencryptedHttp::Refuse)
+        let builder = http_client_builder(false, net.crypto_level, UnencryptedHttp::Refuse)
             .map_err(|_| HttpError::Unexpected)?
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10));
         let client = net
             .http_client(builder)
-            .and_then(reqwest::ClientBuilder::build)
+            .map_err(|_| HttpError::Unexpected)?
+            .build()
             .map_err(|_| HttpError::Unexpected)?;
         Ok(Self {
             client,

@@ -49,12 +49,14 @@ use tracing::{error, info, warn};
 use url::Url;
 use warpgate_common::secrets::SecretResolver;
 use warpgate_common::{
-    ChatLanguage, ChatPosts, DiscordConfig, Secret, SecretRef, StoredSecret, WarpgateConfig,
+    ChatLanguage, ChatPosts, DiscordConfig, PostQuantumService, Secret, SecretRef, StoredSecret,
+    WarpgateConfig,
 };
 use warpgate_core::Services;
 use warpgate_core::background_tasks::{self, DISCORD, Group};
 use warpgate_core::chat_settings::{self, Integration, TokenSlot};
-use warpgate_db_entities::ChatIntegrationSettings;
+use warpgate_db_entities::{ChatIntegrationSettings, Parameters};
+use warpgate_tls::TlsCryptoLevel;
 
 pub use crate::http::is_snowflake;
 pub use crate::net::ProxyAddr;
@@ -380,11 +382,13 @@ async fn load_token(
     })
 }
 
-/// What the connections are made with (token, intents, proxy). A change of
-/// any of it means new connections.
+/// What the connections are made with (token, intents, proxy, post-quantum
+/// policy). A change of any of it means new connections.
 struct Wanted {
     token: Token,
     settings: Settings,
+    /// The post-quantum policy's level for Discord
+    crypto_level: TlsCryptoLevel,
 }
 
 impl Wanted {
@@ -392,6 +396,7 @@ impl Wanted {
         self.token.value.expose_secret() == other.token.value.expose_secret()
             && self.settings.intents() == other.settings.intents()
             && self.settings.proxy == other.settings.proxy
+            && self.crypto_level == other.crypto_level
     }
 
     /// Why a token read earlier is still used, if it is
@@ -504,7 +509,22 @@ async fn wanted(
         fresh,
     )
     .await?;
-    Ok(Some(Wanted { token, settings }))
+    let crypto_level = crypto_level(&ctx.db).await?;
+    Ok(Some(Wanted {
+        token,
+        settings,
+        crypto_level,
+    }))
+}
+
+/// The post-quantum policy's level for Discord, read from the database (not
+/// from a cache), so that a change saved in the admin interface applies at
+/// once
+async fn crypto_level(db: &DatabaseConnection) -> Result<TlsCryptoLevel, String> {
+    Parameters::Entity::post_quantum_policy(db)
+        .await
+        .map(|policy| policy.service_level(PostQuantumService::Discord))
+        .map_err(|e| format!("could not read the post-quantum policy: {e}"))
 }
 
 fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
@@ -520,7 +540,7 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
         }
         None => base,
     };
-    let net = net::Net::new(wanted.settings.proxy.clone());
+    let net = net::Net::new(wanted.settings.proxy.clone(), wanted.crypto_level);
     let http = http::DiscordHttp::new(wanted.token.value.clone(), base, &net)
         .map_err(|e| e.to_string())?;
     let bot = Arc::new(Bot {
@@ -557,8 +577,9 @@ fn start_bot(ctx: &Ctx, wanted: Wanted) -> Result<Running, String> {
 /// Runs the integration for as long as Warpgate runs: starts it when it is
 /// switched on, and reconnects with the new values when the token, the
 /// intents (`record_thread_comments`) or the proxy change (in the file, the
-/// environment at start, or the admin interface). Problems are logged and leave the
-/// integration off; they never stop Warpgate.
+/// environment at start, or the admin interface), or the post-quantum policy
+/// for Discord does. Problems are logged and leave the integration off; they
+/// never stop Warpgate.
 ///
 /// If the supervisor or one of the bot's tasks stops (a panic), the stop is
 /// recorded (see `warpgate_core::background_tasks`) and nothing runs until
