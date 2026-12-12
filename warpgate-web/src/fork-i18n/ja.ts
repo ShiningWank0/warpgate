@@ -124,6 +124,9 @@ const ja: Record<string, string> = {
     Preferred: '優先',
     Disabled: '無効',
     'Verify certificate': '証明書を検証',
+    'Crypto level': '暗号レベル',
+    Normal: '標準',
+    'Post-quantum key exchange only': '耐量子鍵交換のみ',
     // admin/config/AccessRole.svelte
     role: 'ロール',
     Name: '名前',
@@ -176,6 +179,7 @@ const ja: Record<string, string> = {
     Authentication: '認証',
     Recordings: '録画',
     'Session approvals': 'セッションの承認',
+    Cryptography: '暗号',
     'Login protection': 'ログイン保護',
     Network: 'ネットワーク',
     'Secret backends': 'シークレットバックエンド',
@@ -197,6 +201,7 @@ const ja: Record<string, string> = {
     'Create user': 'ユーザーを作成',
     // admin/config/GenerateClientKeyModal.svelte
     Type: '種類',
+    'ML-DSA-44 + Ed25519 (post-quantum)': 'ML-DSA-44 + Ed25519（耐量子）',
     // admin/config/GitopsSchema.svelte
     'gitops config format': 'GitOps 設定ファイルの形式',
     'GitOps settings': 'GitOps 設定',
@@ -205,8 +210,8 @@ const ja: Record<string, string> = {
     // admin/config/GitopsSettings.svelte
     'gitops settings': 'GitOps 設定',
     'Sync status & history': '同期の状態と履歴',
-    'You have no permission to edit GitOps settings.':
-        'GitOps 設定を編集する権限がありません。',
+    'You have no permission to manage GitOps.':
+        'GitOps を管理する権限がありません。',
     'Configuration source': '設定の取得元',
     'None (API submission only)': 'なし（API 経由の送信のみ）',
     'Git repository': 'Git リポジトリ',
@@ -242,8 +247,8 @@ const ja: Record<string, string> = {
     'Export unmanaged': '管理外をエクスポート',
     'Copy the secret before saving':
         '保存する前にシークレットをコピーしてください。',
-    'The export contains the credentials of every unmanaged target and SSH client key in plain text. Download it?':
-        'エクスポートには、管理外のすべてのターゲットと SSH クライアント鍵の認証情報が平文で含まれます。ダウンロードしますか？',
+    'The export contains the credentials of every unmanaged target and SSH client key in plain text unless encryption at rest is on. Download it?':
+        'エクスポートには、管理外のすべてのターゲットと SSH クライアント鍵の認証情報が含まれます。保存時の暗号化が無効なら平文です。ダウンロードしますか？',
     // admin/config/GitopsSourceCheck.svelte
     Fetched: '取得済み',
     'from {0}:': '（{0}）：',
@@ -614,7 +619,14 @@ const ja: Record<string, string> = {
     Change: '変更',
     // admin/config/parameters/LoginProtection.svelte
     'login protection': 'ログイン保護',
+    'Brute-force protection': 'ブルートフォース対策',
     'Enable brute-force protection': 'ブルートフォース対策を有効にする',
+    'Unauthenticated connections': '未認証の接続',
+    'Max. each protocol': 'プロトコルごとの上限',
+    'Max. per source IP': '送信元 IP ごとの上限',
+    'Max. time to authenticate': '認証までの最長時間',
+    'Applies to native protocol listeners. Once maximum unauthenticated connections are reached, oldest unauthenticated connection is closed. Once maximum per IP is reached, new connections are refused.':
+        'ネイティブプロトコルのリスナーに適用します。未認証の接続が上限に達すると、最も古い未認証の接続を閉じます。IP ごとの上限に達すると、新しい接続を拒否します。',
     'Rate-limits IPs and locks accounts after repeated failed logins. When disabled, all settings below are preserved but not enforced.':
         'ログインの失敗が繰り返された場合に、IP のレート制限とアカウントのロックを行います。無効にしても以下の設定は保持されますが、適用されません。',
     'IP rate-limit': 'IP レート制限',
@@ -647,6 +659,8 @@ const ja: Record<string, string> = {
     network: 'ネットワーク',
     'Global bandwidth limit': '全体の帯域幅制限',
     // admin/config/parameters/Recordings.svelte
+    'Playback is always streamed by Warpgate since post-quantum enforcement is currently active for HTTP or recording storage and Warpgate cannot guarantee post-quantum key exchange via presigned URLs.':
+        'HTTP または録画ストレージに耐量子が強制されているため、再生は常に Warpgate を経由します。署名付き URL では耐量子鍵交換を保証できません。',
     'New recordings are encrypted.': '新しい録画は暗号化します。',
     'Recordings are not encrypted.': '録画は暗号化していません。',
     recordings: '録画',
@@ -731,6 +745,44 @@ const ja: Record<string, string> = {
     'After an administrator approves a session, remember the approval for this period and do not request it for new sessions by the same user to the same target from the same IP.':
         '管理者がセッションを承認した後、この期間は承認を記憶し、同じユーザーが同じ IP から同じターゲットに新しいセッションを開始する際に承認を求めません。',
     // admin/config/parameters/Ssh.svelte
+    'Host keys': 'ホスト鍵',
+    'Offer the ML-DSA-44 + Ed25519 (post-quantum) host key':
+        'ML-DSA-44 + Ed25519（耐量子）のホスト鍵を提示',
+    'If the ML-DSA key has not been previously enabled, clients that already trust Warpgate might report "unknown/changed host key" once you enable it. OpenSSH already knows to prefer the known key type and will handle this gracefully.':
+        'ML-DSA 鍵を初めて有効にすると、Warpgate を信頼済みのクライアントが「unknown/changed host key」と報告することがあります。OpenSSH は既知の鍵の種類を優先するため、問題なく扱えます。',
+    // admin/config/parameters/Cryptography.svelte
+    cryptography: '暗号',
+    'Post-quantum crypto enforcement': '耐量子暗号の強制',
+    'Warpgate can enforce strict PQ-only cryptography separately in any of these directions:':
+        'Warpgate は、次の方向ごとに PQ のみの暗号を強制できます：',
+    // admin/config/parameters/PostQuantumPolicy.svelte
+    'Clients → Warpgate': 'クライアント → Warpgate',
+    'Warpgate → Targets': 'Warpgate → ターゲット',
+    'Require post-quantum key exchange from {0} clients':
+        '{0} クライアントに耐量子鍵交換を必須にする',
+    'Require post-quantum key exchange to {0} targets':
+        '{0} ターゲットへの耐量子鍵交換を必須にする',
+    'When enabled, connections without post-quantum key exchange support are refused. VNC targets do not support PQ crypto. Connections that are already open stay open.':
+        '有効にすると、耐量子鍵交換に対応しない接続を拒否します。VNC ターゲットは PQ 暗号に対応していません。開いている接続はそのまま続きます。',
+    'SSH clients are not offered the post-quantum host key, so they still verify Warpgate by a classical signature. It is switched on under':
+        'SSH クライアントには耐量子ホスト鍵を提示しないため、Warpgate の検証は従来の署名のままです。有効にするには',
+    '> Host keys.': '> ホスト鍵 で切り替えます。',
+    'This connection:': 'この接続：',
+    '(post-quantum)': '（耐量子）',
+    '(not post-quantum)': '（耐量子ではない）',
+    "This connection's key exchange could not be determined. The HTTP client enforcement switch is disabled to prevent you from locking yourself out.":
+        'この接続の鍵交換を判別できません。自分を締め出さないよう、HTTP クライアントの強制スイッチは無効にしています。',
+    'Switching post-quantum enforcement for HTTP clients will lock you out.':
+        'HTTP クライアントに耐量子を強制すると、この接続は締め出されます。',
+    // admin/config/parameters/PostQuantumServices.svelte
+    Service: 'サービス',
+    'Warpgate → Service': 'Warpgate → サービス',
+    'Require post-quantum key exchange to {0}': '{0} への耐量子鍵交換を必須にする',
+    // admin/lib/PostQuantumOverride.svelte
+    'Overridden by the': 'この設定は',
+    'post-quantum policy': '耐量子ポリシー',
+    'for {0} to always require a post-quantum key exchange.':
+        'により上書きされ、{0} では常に耐量子鍵交換が必須です。',
     'Allowed authentication methods': '許可する認証方式',
     'Controls which authentication methods are offered to SSH clients. Disabling password authentication can help prevent brute-force attacks.':
         'SSH クライアントに提示する認証方式を指定します。パスワード認証を無効にすると、ブルートフォース攻撃の防止に役立ちます。',
@@ -1101,8 +1153,10 @@ const ja: Record<string, string> = {
     "This target now has its own key. Add this public key to the target's authorized_keys file.":
         'このターゲット専用の鍵を作成しました。この公開鍵をターゲットの authorized_keys ファイルに追加してください。',
     Security: 'セキュリティ',
-    'Allow insecure SSH algorithms (e.g. for older network devices)':
-        '安全でない SSH アルゴリズムを許可（古いネットワーク機器向けなど）',
+    'Cryptography level': '暗号レベル',
+    'Allow legacy algorithms (SHA-1, CBC, 3DES, DSA)':
+        'レガシーなアルゴリズムを許可（SHA-1、CBC、3DES、DSA）',
+    Modern: 'モダン',
     'Allowed channels': '許可するチャネル',
     'What users may open through this target. The gateway refuses anything switched off here before it reaches the target, and logs the refusal. Which commands may run is set on each role.':
         'ユーザーがこのターゲット経由で開けるものです。ここでオフにしたものは、ターゲットに届く前にゲートウェイが拒否し、その拒否をログに記録します。実行できるコマンドは、ロールごとに設定します。',
@@ -1288,6 +1342,7 @@ const ja: Record<string, string> = {
     Approve: '承認',
     'Edit configuration': '設定の編集',
     'Manage admin roles': '管理権限ロールの管理',
+    'Manage GitOps': 'GitOps の管理',
     // admin/log-viewer/LogViewer.svelte
     'Search...': '検索…',
     'Clear view and reload latest log':
@@ -1947,10 +2002,10 @@ const ja: Record<string, string> = {
     'SSH protocol': 'SSH プロトコル',
     'Only secure kex and encryption is allowed by default.':
         'デフォルトでは、安全な鍵交換（kex）と暗号化だけを許可します。',
-    'Per-target `Allow insecure algorithms` re-enables legacy DH-group1/14, 3DES, HMAC-SHA1 and RSA-SHA1 for older targets.':
-        'ターゲットごとの `Allow insecure algorithms` で、古いターゲット向けに従来の DH-group1/14、3DES、HMAC-SHA1、RSA-SHA1 を再び有効にできます。',
-    'Minimum target: any SSH2 server; pre-OpenSSH 6.5 (2014) may require `Allow insecure algorithms`.':
-        '対応するターゲット：SSH2 サーバーならどれでも使えます。OpenSSH 6.5（2014 年）より前のものは `Allow insecure algorithms` が必要な場合があります。',
+    'Per-target `Crypto level`: `Allow legacy algorithms` re-enables DH-group1/14, 3DES, HMAC-SHA1 and RSA-SHA1 for older targets; `Post-quantum key exchange only` restricts key exchange to ML-KEM and sntrup761 hybrids.':
+        'ターゲットごとの `Crypto level`：`Allow legacy algorithms` で古いターゲット向けに DH-group1/14、3DES、HMAC-SHA1、RSA-SHA1 を再び有効にし、`Post-quantum key exchange only` で鍵交換を ML-KEM と sntrup761 のハイブリッドに限ります。',
+    'Minimum target: any SSH2 server; pre-OpenSSH 6.5 (2014) may require `Allow legacy algorithms`; post-quantum only needs OpenSSH 8.5+.':
+        '対応するターゲット：SSH2 サーバーならどれでも使えます。OpenSSH 6.5（2014 年）より前のものは `Allow legacy algorithms` が必要な場合があります。耐量子のみには OpenSSH 8.5 以上が必要です。',
     'SSO (browser approval)': 'SSO（ブラウザーでの承認）',
     Ticket: 'チケット',
     'No credential injection.': '認証情報の付与は行いません。',
