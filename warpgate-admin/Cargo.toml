@@ -46,4 +46,6 @@ warpgate-slack = { path = "../warpgate-slack" }
 warpgate-tls = { path = "../warpgate-tls" }
 
 [dev-dependencies]
+poem = { workspace = true, features = ["test"] }
+warpgate-core = { path = "../warpgate-core", features = ["test-support"] }
 warpgate-db-migrations = { path = "../warpgate-db-migrations", features = ["sqlite"] }

@@ -917,20 +917,23 @@ mod tests {
         ForkBeforeV0320::up(&tx, None).await.unwrap();
         tx.commit().await.unwrap();
         let columns = admin_permission_columns(&db).await;
-        let values = |config_edit: bool| {
+        let values = |held: &[&str]| {
             columns
                 .iter()
-                .map(|column| (column == "config_edit" && config_edit).to_string())
+                .map(|column| held.contains(&column.as_str()).to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
         db.execute_unprepared(&format!(
             "INSERT INTO admin_roles (id, name, description, builtin, {}) VALUES \
              (X'000000000000000000000000000000c1', 'config', '', false, {}), \
-             (X'000000000000000000000000000000c2', 'plain', '', false, {})",
+             (X'000000000000000000000000000000c2', 'plain', '', false, {}), \
+             (X'000000000000000000000000000000c3', 'target keys', '', false, {})",
             columns.join(", "),
-            values(true),
-            values(false),
+            values(&["config_edit"]),
+            values(&[]),
+            // What the fork's target key endpoints needed before the merge
+            values(&["config_edit", "targets_create", "targets_edit"]),
         ))
         .await
         .unwrap();
@@ -968,5 +971,8 @@ mod tests {
         };
         assert_eq!(new_permissions("config"), [true; 4]);
         assert_eq!(new_permissions("plain"), [false; 4]);
+        // The fork's target key endpoints now need the SSH key permissions:
+        // a role that could use them before still can
+        assert_eq!(new_permissions("target keys"), [true; 4]);
     }
 }

@@ -1444,14 +1444,14 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="create_target_ssh_own_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_ssh_own_key_with_http_info(str(uuid4())),
         expected_statuses={404},
     ),
     AdminApiTestCase(
         id="create_target_with_ssh_own_key",
         permission="targets_create",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_with_ssh_own_key_with_http_info(
             _ssh_target_request(f"own-key-{uuid4()}")
         ),
@@ -1460,7 +1460,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="create_target_ssh_replacement_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_create",),
         call=lambda api, r: api.create_target_ssh_replacement_key_with_http_info(
             str(uuid4())
         ),
@@ -1469,7 +1469,7 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     AdminApiTestCase(
         id="switch_target_ssh_own_key",
         permission="targets_edit",
-        also_requires=("config_edit",),
+        also_requires=("ssh_keys_edit", "ssh_keys_delete"),
         call=lambda api, r: api.switch_target_ssh_own_key_with_http_info(
             str(uuid4()), sdk.SwitchTargetSSHKeyRequest(key_id=str(uuid4()))
         ),

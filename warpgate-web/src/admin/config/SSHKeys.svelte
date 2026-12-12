@@ -34,7 +34,7 @@
         entries.find(e => e.id === selectedId) ?? entries[0],
     )
     let canMakeTargetKeys = $derived(
-        $adminPermissions.configEdit && $adminPermissions.targetsEdit,
+        $adminPermissions.sshKeysCreate && $adminPermissions.targetsEdit,
     )
 
     async function load() {

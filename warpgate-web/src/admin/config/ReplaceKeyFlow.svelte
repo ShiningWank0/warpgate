@@ -10,6 +10,7 @@
         type SwitchedTargetSSHKey,
         type Target,
     } from 'admin/lib/api'
+    import { adminPermissions } from 'admin/lib/store'
     import AsyncButton from 'common/AsyncButton.svelte'
     import CopyableTextArea from 'common/CopyableTextArea.svelte'
     import CopyButton from 'common/CopyButton.svelte'
@@ -25,6 +26,10 @@
 
     let { target, currentKey, keyLocation, done }: Props = $props()
 
+    // Switching may delete the old key
+    let canSwitch = $derived(
+        $adminPermissions.sshKeysEdit && $adminPermissions.sshKeysDelete,
+    )
     let newKey: SSHClientKey | undefined = $state()
     let error: string | undefined = $state()
     let test: { accepted: boolean; reason?: string } | undefined = $state()
@@ -185,7 +190,7 @@
             <AsyncButton
                 color="primary"
                 type="button"
-                disabled={!test?.accepted}
+                disabled={!test?.accepted || !canSwitch}
                 click={switchKey}
             >
                 Switch to the new key
@@ -194,6 +199,11 @@
                 Cancel
             </AsyncButton>
         </div>
+        {#if !canSwitch}
+            <small class="text-muted d-block mt-2">
+                Switching needs the permissions to edit and delete SSH keys.
+            </small>
+        {/if}
         {#if !test?.accepted}
             <small class="text-muted d-block mt-2">
                 Cancelling deletes the new key. The target keeps its old key.

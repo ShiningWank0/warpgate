@@ -338,7 +338,7 @@
             />
         {:else if usesSharedKeys &&
             $adminPermissions.targetsEdit &&
-            $adminPermissions.configEdit}
+            $adminPermissions.sshKeysCreate}
             <div class="mb-3">
                 <AsyncButton
                     color="secondary"

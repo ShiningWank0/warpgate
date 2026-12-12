@@ -304,6 +304,8 @@ const ja: Record<string, string> = {
     'Switch to the new key': '新しい鍵に切り替える',
     'Cancelling deletes the new key. The target keeps its old key.':
         'キャンセルすると新しい鍵は削除され、ターゲットは古い鍵のままです。',
+    'Switching needs the permissions to edit and delete SSH keys.':
+        '切り替えには SSH 鍵の編集と削除の権限が要ります。',
     // admin/config/SSHKeys.svelte
     Generate: '作成',
     Import: 'インポート',

@@ -172,7 +172,7 @@
     onMount(async () => {
         try {
             if (params.kind === 'Ssh') {
-                if (!$adminPermissions.configEdit) {
+                if (!$adminPermissions.sshKeysCreate) {
                     keyChoice = ''
                 }
                 clientKeys = (await api.getSshOwnKeys()).filter(
@@ -277,7 +277,7 @@
                                 data-testid="key-choice"
                                 bind:value={keyChoice}
                             >
-                                {#if $adminPermissions.configEdit}
+                                {#if $adminPermissions.sshKeysCreate}
                                     <option value={GENERATE}>
                                         Generate (a new key for this target
                                         only)
