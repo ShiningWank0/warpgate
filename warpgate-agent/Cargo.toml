@@ -23,8 +23,8 @@ serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
 tempfile = { version = "3", default-features = false }
 tokio = { workspace = true, features = ["time"] }
-zeroize = { version = "1", default-features = false, features = ["alloc"] }
 warpgate-tls = { path = "../warpgate-tls" }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 rcgen.workspace = true

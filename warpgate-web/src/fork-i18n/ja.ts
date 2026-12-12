@@ -779,7 +779,8 @@ const ja: Record<string, string> = {
     // admin/config/parameters/PostQuantumServices.svelte
     Service: 'サービス',
     'Warpgate → Service': 'Warpgate → サービス',
-    'Require post-quantum key exchange to {0}': '{0} への耐量子鍵交換を必須にする',
+    'Require post-quantum key exchange to {0}':
+        '{0} への耐量子鍵交換を必須にする',
     // admin/lib/PostQuantumOverride.svelte
     'Overridden by the': 'この設定は',
     'post-quantum policy': '耐量子ポリシー',
