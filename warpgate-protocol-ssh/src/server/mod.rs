@@ -151,6 +151,14 @@ pub(super) struct SessionSettings {
     allowed_auth_methods: MethodSet,
 }
 
+/// What ties a session to its client connection
+pub(super) struct ClientConnection {
+    closer: ClientCloser,
+    /// Dropping it ends the SSH protocol task
+    protocol_task: AbortOnDropHandle<Result<()>>,
+    pre_auth: PreAuth,
+}
+
 async fn _handle_connection(
     services: Services,
     russh_config_init: Arc<RusshConfigInit>,
@@ -240,14 +248,16 @@ async fn _handle_connection(
         server_handle,
         session_handle_rx,
         event_rx,
-        client_closer,
         SessionSettings {
             accepted_at,
             ssh: ssh.clone(),
             allowed_auth_methods: methods,
         },
-        protocol_task,
-        pre_auth,
+        ClientConnection {
+            closer: client_closer,
+            protocol_task,
+            pre_auth,
+        },
     )
     .await
     {

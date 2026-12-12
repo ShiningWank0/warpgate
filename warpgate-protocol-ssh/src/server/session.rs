@@ -69,9 +69,9 @@ use super::session_deadline::SessionDeadline;
 use super::session_handle::SessionHandleCommand;
 use crate::common::{CHANNEL_ID_ENV, SESSION_ID_ENV};
 use crate::output_mask::OutputStream;
-use crate::server::SessionSettings;
 use crate::server::service_output::{VisualConnectionChainItem, paint_fg};
 use crate::server::target_menu::{MenuEvent, spawn_target_menu_loop};
+use crate::server::{ClientConnection, SessionSettings};
 use crate::{
     ChannelOperation, ConnectionError, DirectTCPIPParams, PtyRequest, RCCommand, RCCommandReply,
     RCEvent, RCState, RemoteClient, ResolvedSshChainHost, ServerChannelId, SshClientError,
@@ -635,11 +635,14 @@ impl ServerSession {
         server_handle: Arc<Mutex<WarpgateServerHandle>>,
         mut session_handle_rx: UnboundedReceiver<SessionHandleCommand>,
         mut handler_event_rx: UnboundedReceiver<ServerHandlerEvent>,
-        client_closer: ClientCloser,
         settings: SessionSettings,
-        protocol_task: AbortOnDropHandle<Result<()>>,
-        pre_auth: PreAuth,
+        connection: ClientConnection,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
+        let ClientConnection {
+            closer: client_closer,
+            protocol_task,
+            pre_auth,
+        } = connection;
         let id = server_handle.lock().await.user_session_id();
 
         let span_ = info_span!("SSH", session=%id);
