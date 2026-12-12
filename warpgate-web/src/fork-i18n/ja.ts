@@ -1352,7 +1352,7 @@ const ja: Record<string, string> = {
     'A GitOps sync can change any target, access role and SSH key, and an export contains their credentials; use with care.':
         'GitOps の同期はターゲット・アクセスロール・SSH 鍵を何でも変えられ、エクスポートにはその認証情報が含まれます。注意して付与してください。',
     'Grants the ability to manage admin roles; use with care.':
-        '管理ロールを管理できるようになります。注意して付与してください。',
+        '管理権限ロールを管理できるようになります。注意して付与してください。',
     // admin/config/parameters/PostQuantumServices.svelte
     'SSO providers': 'SSO プロバイダー',
     'Recording storage': '録画ストレージ',
