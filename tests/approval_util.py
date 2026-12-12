@@ -37,6 +37,10 @@ NO_ADMIN_PERMISSIONS = dict(
     config_edit=False,
     admin_roles_manage=False,
     ticket_requests_manage=False,
+    gitops_manage=False,
+    ssh_keys_create=False,
+    ssh_keys_edit=False,
+    ssh_keys_delete=False,
 )
 
 
