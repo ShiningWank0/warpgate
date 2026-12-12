@@ -371,6 +371,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_permissions_added_in_v0320_count_for_a_full_admin() {
+        for missing in [
+            AdminPermission::GitopsManage,
+            AdminPermission::SshKeysCreate,
+            AdminPermission::SshKeysEdit,
+            AdminPermission::SshKeysDelete,
+        ] {
+            let t = test_db().await;
+            let db = &t.db;
+            let rest: Vec<AdminPermission> =
+                AdminPermission::iter().filter(|p| *p != missing).collect();
+            let almost = role(db, "almost", &rest).await;
+            let admin = user(db, "admin", false).await;
+            assign(db, admin, almost).await;
+            let admins = AdminSnapshot::load(db).await.unwrap().full_admins();
+            assert!(admins.is_empty(), "full without {missing:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn own_role_may_grow_but_not_shrink_or_go() {
         let t = test_db().await;
         let db = &t.db;
