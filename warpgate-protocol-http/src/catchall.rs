@@ -22,6 +22,7 @@ use crate::client_cache::HttpClientCache;
 use crate::common::SessionExt;
 use crate::proxy::{proxy_normal_request, proxy_websocket_request};
 use crate::session::SessionStore;
+use crate::target_listener::on_target_listener;
 
 #[derive(Deserialize)]
 struct QueryParams {
@@ -148,6 +149,18 @@ fn target_belongs_on_host(
     }
 }
 
+/// [`target_belongs_on_host`], and on the target listener only targets not
+/// bound to a host name: a bound one is served on the main listener alone.
+fn target_served_here(
+    target: &Target,
+    request_host: Option<&str>,
+    host_owner: Option<&Target>,
+    on_target_listener: bool,
+) -> bool {
+    target_belongs_on_host(target, request_host, host_owner)
+        && !(on_target_listener && bound_host(target).is_some())
+}
+
 fn is_http_authorization(
     authorization: TargetAuthorization,
 ) -> Option<TargetAuthorization<TargetHTTPOptions>> {
@@ -197,7 +210,12 @@ async fn get_target_for_request(
             (Some(host), None) => config_provider.get_target_by_hostname(host).await?,
             _ => None,
         };
-        if !target_belongs_on_host(&target, request_host.as_deref(), host_owner.as_ref()) {
+        if !target_served_here(
+            &target,
+            request_host.as_deref(),
+            host_owner.as_ref(),
+            on_target_listener(req),
+        ) {
             debug!(target=%target.name, host=?request_host, "Ticket target refused on this host");
             return Ok(None);
         }
@@ -277,8 +295,12 @@ async fn get_target_for_request(
         let identity = full.identity(crate::common::PROTOCOL_NAME);
 
         let target = target.filter(|target| {
-            let belongs =
-                target_belongs_on_host(target, request_host.as_deref(), host_owner.as_ref());
+            let belongs = target_served_here(
+                target,
+                request_host.as_deref(),
+                host_owner.as_ref(),
+                on_target_listener(req),
+            );
             if !belongs {
                 warn!(target=%target.name, host=?request_host, "Target refused on this host");
             }
@@ -352,6 +374,44 @@ mod tests {
             Some(&target(Some("other.example.com")))
         ));
         assert!(!target_belongs_on_host(&bound, None, None));
+    }
+
+    #[test]
+    fn target_listener_serves_only_unbound_targets() {
+        let unbound = target(None);
+        let bound = target(Some("app.example.com"));
+        assert!(target_served_here(
+            &unbound,
+            Some("example.com"),
+            None,
+            true
+        ));
+        assert!(!target_served_here(
+            &bound,
+            Some("app.example.com"),
+            Some(&bound),
+            true
+        ));
+        // The main listener is as before
+        assert!(target_served_here(
+            &bound,
+            Some("app.example.com"),
+            Some(&bound),
+            false
+        ));
+        assert!(target_served_here(
+            &unbound,
+            Some("example.com"),
+            None,
+            false
+        ));
+        // A host bound to a target serves no other target on either listener
+        assert!(!target_served_here(
+            &unbound,
+            Some("app.example.com"),
+            Some(&bound),
+            true
+        ));
     }
 
     #[test]

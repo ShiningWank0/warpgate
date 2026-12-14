@@ -28,6 +28,9 @@ pub struct Api;
 pub struct PortsInfo {
     ssh: Option<u16>,
     http: Option<u16>,
+    /// The target listener (`http.target_listen`), when set: HTTP targets not
+    /// bound to a host name are opened on this port
+    http_targets: Option<u16>,
     mysql: Option<u16>,
     postgres: Option<u16>,
     kubernetes: Option<u16>,
@@ -374,6 +377,12 @@ impl Api {
                         None
                     },
                     http: Some(config.store.http.external_port()),
+                    http_targets: config
+                        .store
+                        .http
+                        .target_listen
+                        .as_ref()
+                        .map(|listen| listen.port()),
                     mysql: if config.store.mysql.enable {
                         Some(config.store.mysql.external_port())
                     } else {
@@ -404,6 +413,7 @@ impl Api {
                 PortsInfo {
                     ssh: None,
                     http: None,
+                    http_targets: None,
                     mysql: None,
                     postgres: None,
                     kubernetes: None,

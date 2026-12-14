@@ -85,6 +85,9 @@
             const url = new URL(location.origin)
             if (target.externalHost) {
                 url.hostname = target.externalHost
+            } else if ($serverInfo?.ports.httpTargets) {
+                // Served on the target listener, not here
+                url.port = String($serverInfo.ports.httpTargets)
             }
             // Keep the configured path on the portal origin, even if it starts with //.
             const defaultHttpPath = target.defaultHttpPath ?? '/'

@@ -73,6 +73,7 @@
         "proxy_protocol": false,
         "session_max_age": "30m",
         "sni_certificates": [],
+        "target_listen": null,
         "trust_x_forwarded_headers": false,
         "user_api_token_allowed_endpoints": null
       }
@@ -536,6 +537,18 @@
           "items": {
             "$ref": "#/$defs/SniCertificateConfig"
           }
+        },
+        "target_listen": {
+          "description": "A separate listener for HTTP targets not bound to a host name, e.g.\n`0.0.0.0:8889`. Another port is another origin, so target pages can't\nscript Warpgate's own pages. It uses the certificates of `listen` and\nserves no Warpgate pages: sign-in happens on `listen`, which then\nforwards such targets here. Browsers reach it on the same host name\nand this port. Unset: these targets are served on `listen`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListenEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "trust_x_forwarded_headers": {
           "type": "boolean",
