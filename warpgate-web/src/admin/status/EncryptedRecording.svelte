@@ -26,13 +26,16 @@
     })()
 
     const base = `/@warpgate/admin/api/recordings/${recording.id}`
+    // An HTTP recording has no index
     const files =
         recording.kind === RecordingKind.Traffic
             ? [{ label: 'Traffic (tcpdump)', url: `${base}/tcpdump` }]
-            : [
-                  { label: 'Data', url: `${base}/data` },
-                  { label: 'Index', url: `${base}/index` },
-              ]
+            : recording.kind === RecordingKind.Http
+              ? [{ label: 'Data', url: `${base}/data` }]
+              : [
+                    { label: 'Data', url: `${base}/data` },
+                    { label: 'Index', url: `${base}/index` },
+                ]
 
     /** The fingerprint as shown: its first 16 hex digits in groups of 4 */
     function short(fingerprint: string): string {

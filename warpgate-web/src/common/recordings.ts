@@ -59,6 +59,9 @@ export type RecordingMetadata =
           protocol: string
           target: string
       }
+    | {
+          type: 'http'
+      }
 
 export function recordingMetadataToFieldSet(
     metadata: RecordingMetadata,
@@ -98,6 +101,8 @@ export function recordingMetadataToFieldSet(
             break
         case 'desktop':
             break
+        case 'http':
+            break
     }
 
     return fieldSets
@@ -126,6 +131,8 @@ export function recordingTypeLabel(recording: Recording): string {
             return 'Remote UNIX socket forward'
         case 'desktop':
             return 'Desktop session'
+        case 'http':
+            return 'HTTP requests'
     }
 
     return 'Unknown session type'
@@ -154,6 +161,8 @@ export function recordingTypeIcon(recording: Recording): IconDefinition {
             return faArrowRightArrowLeft
         case 'desktop':
             return faDesktop
+        case 'http':
+            return faList
     }
 
     return faSquare

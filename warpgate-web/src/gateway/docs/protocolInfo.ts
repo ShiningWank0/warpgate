@@ -49,6 +49,14 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * HTTP/1.1 and HTTP/2
 * HTTP/3 is not supported.
 
+## Recording
+
+* Each request is one line: time, method, path and query, request headers, the first 64 KiB of the request body, and the response's status, \`Content-Type\` and length.
+* Not recorded: response bodies, WebSocket frames (a WebSocket is its upgrade request only), the values of \`Cookie\`, \`Authorization\` and \`X-Warpgate-*\`, and the value of \`warpgate-ticket\` in the query.
+* Registered secret values are masked, also as a form, a URL or a JSON string writes them.
+* A body is shown as text when it is UTF-8, otherwise as base64. A cut body is marked, with its full length.
+* While 64 requests on one node have their body copied, another request with a body is refused with 503.
+
 ## Supported Warpgate credentials
 
 * Password
@@ -189,7 +197,7 @@ export const topicInfo: Partial<Record<string, string>> = {
     'recording-encryption': `
 ## What is encrypted
 
-* With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.
+* With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes, HTTP) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.
 * Warpgate holds only the public keys and cannot read a finished recording. What is encrypted is what would have been written: secret masking happens first.
 * The audit log, other logs and the session list are not encrypted. A recording's description (for a port forward, its host and port) stays readable.
 * With no key registered, or encryption off, recordings are written unencrypted as before.
@@ -208,7 +216,7 @@ export const topicInfo: Partial<Record<string, string>> = {
 
 * With encryption on, a session whose recording cannot start encrypted (no key, a bad key, storage that cannot be written) is refused.
 * SSH and Web SSH also end a session whose recording fails to write later.
-* Known limit: RDP, VNC, web desktop and Kubernetes keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.
+* Known limit: RDP, VNC, web desktop, Kubernetes and HTTP keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.
 
 ## Live view
 

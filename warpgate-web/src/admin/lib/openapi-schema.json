@@ -12227,7 +12227,8 @@
           "Terminal",
           "Traffic",
           "Kubernetes",
-          "Desktop"
+          "Desktop",
+          "Http"
         ]
       },
       "RecordingsDiskConfig": {
