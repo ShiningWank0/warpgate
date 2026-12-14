@@ -82,9 +82,11 @@
                         Body
                         <small class="text-muted">
                             {#if request.request_body.truncated}
-                                Truncated ({request.request_body.length} bytes in all)
+                                Truncated ({request.request_body.length}
+                                bytes in all)
                             {:else}
-                                {request.request_body.length} bytes
+                                {request.request_body.length}
+                                bytes
                             {/if}
                         </small>
                     </div>
