@@ -65,6 +65,7 @@ ADMIN_READS = {
     ("GET", "/agents/{id}/credentials"): ANY_ADMIN,
     ("GET", "/appearance-marks"): ANY_ADMIN,
     ("GET", "/background-tasks"): "config_edit",
+    ("GET", "/command/{id}"): ANY_ADMIN,
     ("GET", "/commands"): ANY_ADMIN,
     # Ticket request comments here; agent report comments need sessions_view
     # (test_discord_comments_need_the_permission_of_their_item)
