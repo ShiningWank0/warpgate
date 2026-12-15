@@ -35,7 +35,6 @@ use warpgate_common::version::warpgate_version;
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::cluster_tls::{ClusterAwareTlsConfigs, cluster_aware_tls_acceptor};
-use warpgate_common_http::errors::render_errors;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
@@ -61,7 +60,8 @@ use crate::middleware::{
 use crate::session::SessionStore;
 pub use crate::target_listener::SharedHttpState;
 use crate::target_listener::{
-    TargetListener, send_warpgate_redirects_to_main, unbound_targets_on_target_listener,
+    TargetListener, render_errors, send_warpgate_redirects_to_main,
+    unbound_targets_on_target_listener,
 };
 
 /// Where the admin API sits under `/@warpgate`

@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use warpgate_common::WarpgateConfig;
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
+use warpgate_common_http::errors::render_errors_with_logo;
 use warpgate_core::ConfigProvider;
 
 use crate::client_cache::HttpClientCache;
@@ -32,6 +33,16 @@ pub struct TargetListener;
 
 pub fn on_target_listener(req: &Request) -> bool {
     req.data::<TargetListener>().is_some()
+}
+
+/// `render_errors` for both listeners: error pages on the target listener have
+/// no Warpgate logo, as it does not serve Warpgate's assets
+pub async fn render_errors<E: Endpoint + 'static>(
+    ep: Arc<E>,
+    req: Request,
+) -> poem::Result<Response> {
+    let logo = !on_target_listener(&req);
+    render_errors_with_logo(ep, req, logo).await
 }
 
 /// What both HTTP listeners serve from: the node's live browser sessions
@@ -276,5 +287,29 @@ mod tests {
         );
         let uri = http::Uri::from_static("/");
         assert_eq!(same_path_on(&base, &uri), "https://example.com:8889/");
+    }
+
+    #[tokio::test]
+    async fn error_pages_have_the_logo_only_on_the_main_listener() {
+        #[poem::handler]
+        fn always_fails() -> poem::Result<&'static str> {
+            Err(warpgate_common::WarpgateError::UserNotFound("someone".into()).into())
+        }
+        let browser = || {
+            Request::builder()
+                .header("accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                .finish()
+        };
+        let main = always_fails.around(render_errors).boxed();
+        let targets = always_fails
+            .around(render_errors)
+            .data(TargetListener)
+            .boxed();
+        for (app, logo) in [(main, true), (targets, false)] {
+            let response = app.call(browser()).await.unwrap();
+            let body = response.into_body().into_string().await.unwrap();
+            assert!(body.contains("<h1>Request failed</h1>"));
+            assert_eq!(body.contains("/@warpgate/assets/brand.svg"), logo);
+        }
     }
 }
