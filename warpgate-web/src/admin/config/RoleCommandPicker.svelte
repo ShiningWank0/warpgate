@@ -70,8 +70,10 @@
     </div>
     <div class="d-flex align-items-center mb-2">
         <div class="text-muted small me-auto">
-            {selected.length} of {registered.length} selected,
-            {shown.length} shown
+            {selected.length}
+            of {registered.length} selected,
+            {shown.length}
+            shown
         </div>
         <label class="d-flex align-items-center small">
             <input
