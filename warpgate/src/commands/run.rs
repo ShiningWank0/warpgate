@@ -18,7 +18,7 @@ use warpgate_common::{GlobalParams, WarpgateConfig};
 use warpgate_core::db::cleanup_db;
 use warpgate_core::logging::install_database_logger;
 use warpgate_core::{ListenerStatusRegistry, ProtocolServer, Services};
-use warpgate_protocol_http::HTTPProtocolServer;
+use warpgate_protocol_http::{HTTPProtocolServer, SharedHttpState};
 use warpgate_protocol_kubernetes::KubernetesProtocolServer;
 use warpgate_protocol_mysql::MySQLProtocolServer;
 use warpgate_protocol_postgres::PostgresProtocolServer;
@@ -205,21 +205,10 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     // killing the process) if a bind fails.
     let mut supervisors: FuturesUnordered<JoinHandle<()>> = FuturesUnordered::new();
 
-    // HTTP has no `enable` flag — it is always on.
-    {
-        let status_registry = services.listener_status.clone();
-        let services = services.clone();
-        let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
-            let services = services.clone();
-            async move {
-                HTTPProtocolServer::new(&services)
-                    .bind(address, proxy_protocol, tls)
-                    .await
-            }
-            .boxed()
-        });
+    // The certificates of `http.listen`, which `http.target_listen` uses too
+    let http_tls = {
         let base = base.clone();
-        let selector: ConfigSelector<WarpgateConfig> = Arc::new(move |c: &WarpgateConfig| {
+        move |c: &WarpgateConfig| {
             let mut tls = Vec::new();
             if let Some(pair) =
                 TlsPathPair::new(&base, &c.store.http.certificate, &c.store.http.key)
@@ -231,15 +220,76 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                     tls.push(pair);
                 }
             }
-            ListenerParams {
+            tls
+        }
+    };
+    // Browser sessions, as both HTTP listeners see them
+    let http_shared = SharedHttpState::default();
+
+    // HTTP has no `enable` flag — it is always on.
+    {
+        let status_registry = services.listener_status.clone();
+        let services = services.clone();
+        let http_shared = http_shared.clone();
+        let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
+            let services = services.clone();
+            let http_shared = http_shared.clone();
+            async move {
+                HTTPProtocolServer::new(&services, &http_shared)
+                    .bind(address, proxy_protocol, tls)
+                    .await
+            }
+            .boxed()
+        });
+        let http_tls = http_tls.clone();
+        let selector: ConfigSelector<WarpgateConfig> =
+            Arc::new(move |c: &WarpgateConfig| ListenerParams {
                 enabled: true,
                 endpoint: c.store.http.listen.clone(),
                 proxy_protocol: c.store.http.proxy_protocol,
-                tls,
-            }
-        });
+                tls: http_tls(c),
+            });
         supervisors.push(
             spawn_supervisor("HTTP", true, factory, selector, &config_rx, status_registry).await?,
+        );
+    }
+
+    // Only when `http.target_listen` is set at startup: adding it later
+    // needs a restart. Each supervisor holds a file watcher, which is not
+    // spent on a listener that is off.
+    if config_rx.borrow().store.http.target_listen.is_some() {
+        let status_registry = services.listener_status.clone();
+        let services = services.clone();
+        let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
+            let services = services.clone();
+            let http_shared = http_shared.clone();
+            async move {
+                HTTPProtocolServer::new_target_listener(&services, &http_shared)
+                    .bind(address, proxy_protocol, tls)
+                    .await
+            }
+            .boxed()
+        });
+        let selector: ConfigSelector<WarpgateConfig> =
+            Arc::new(move |c: &WarpgateConfig| ListenerParams {
+                enabled: c.store.http.target_listen.is_some(),
+                // Shown on the status page once it is taken out of the config
+                endpoint: c.store.http.target_listen.clone().unwrap_or_else(|| {
+                    std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0)).into()
+                }),
+                proxy_protocol: c.store.http.proxy_protocol,
+                tls: http_tls(c),
+            });
+        supervisors.push(
+            spawn_supervisor(
+                "HTTP targets",
+                true,
+                factory,
+                selector,
+                &config_rx,
+                status_registry,
+            )
+            .await?,
         );
     }
 

@@ -10,7 +10,7 @@ use warpgate_common::{UserFacingReason, WarpgateError};
 
 use crate::ext::is_navigation_request;
 use crate::insert_security_headers;
-use crate::internal_page::internal_page;
+use crate::internal_page::{internal_page, internal_page_without_logo};
 use crate::logging::redacted_uri;
 
 // Response-body JSON errors do not hit render_error and need manual logging here
@@ -26,6 +26,16 @@ pub fn invalid_field(field: &str, reason: &str) -> Json<String> {
 }
 
 pub fn render_error(error: poem::Error, method: &Method, uri: &Uri, as_document: bool) -> Response {
+    render_error_page(error, method, uri, as_document, true)
+}
+
+fn render_error_page(
+    error: poem::Error,
+    method: &Method,
+    uri: &Uri,
+    as_document: bool,
+    logo: bool,
+) -> Response {
     let status = error.status();
     let reason = match error.downcast_ref::<WarpgateError>() {
         Some(error) => error.user_facing_reason(),
@@ -49,7 +59,12 @@ pub fn render_error(error: poem::Error, method: &Method, uri: &Uri, as_document:
     if !as_document {
         return message.with_status(status).into_response();
     }
-    internal_page("Request failed", &message, None, None)
+    let page = if logo {
+        internal_page
+    } else {
+        internal_page_without_logo
+    };
+    page("Request failed", &message, None, None)
         .with_status(status)
         .into_response()
 }
@@ -65,13 +80,22 @@ pub async fn render_errors<E: Endpoint + 'static>(
     ep: Arc<E>,
     req: Request,
 ) -> poem::Result<Response> {
+    render_errors_with_logo(ep, req, true).await
+}
+
+/// [`render_errors`], with the page's Warpgate logo only if `logo` is set
+pub async fn render_errors_with_logo<E: Endpoint + 'static>(
+    ep: Arc<E>,
+    req: Request,
+    logo: bool,
+) -> poem::Result<Response> {
     let as_document = is_navigation_request(&req);
     let method = req.method().clone();
     let uri = req.original_uri().clone();
     Ok(match ep.call(req).await {
         Ok(response) => response.into_response(),
         Err(error) => {
-            let mut response = render_error(error, &method, &uri, as_document);
+            let mut response = render_error_page(error, &method, &uri, as_document, logo);
             insert_security_headers(response.headers_mut());
             response
         }

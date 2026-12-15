@@ -130,7 +130,12 @@ export function makeExamplePostgreSQLURI(opt: ConnectionOptions): string {
 }
 
 export function makeTargetURL(opt: ConnectionOptions): string {
-    const host = `${opt.targetExternalHost ?? protocolHost(opt, 'http')}:${protocolPort(opt, 'http') ?? 443}`
+    let port = protocolPort(opt, 'http')
+    if (!opt.targetExternalHost) {
+        // Targets not bound to a host name are on the target listener, if set
+        port = opt.serverInfo?.ports.httpTargets ?? port
+    }
+    const host = `${opt.targetExternalHost ?? protocolHost(opt, 'http')}:${port ?? 443}`
 
     if (opt.ticketSecret) {
         return `${location.protocol}//${host}/?warpgate-ticket=${encodeURIComponent(opt.ticketSecret)}`

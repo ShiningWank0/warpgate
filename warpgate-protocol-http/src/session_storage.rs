@@ -281,7 +281,9 @@ pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 /// rows of the sessions it is serving from ageing out, and removes expired
 /// stored rows.
 ///
-/// Each listener (re)bind creates a new store and calls this. The loop holds
+/// A listener (re)bind creates a new store and calls this, unless an HTTP
+/// listener or a connection it accepted still uses one: both listeners share
+/// it then (see `SharedHttpState`). The loop holds
 /// the store only weakly and ends once nothing else uses it, i.e. once the
 /// server that owned it and every connection it accepted are gone. Until
 /// then it keeps serving that store, so a connection opened before a rebind

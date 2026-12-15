@@ -3201,6 +3201,11 @@
             "type": "integer",
             "format": "uint16"
           },
+          "http_targets": {
+            "type": "integer",
+            "format": "uint16",
+            "description": "The target listener (`http.target_listen`), when set: HTTP targets not\nbound to a host name are opened on this port"
+          },
           "mysql": {
             "type": "integer",
             "format": "uint16"

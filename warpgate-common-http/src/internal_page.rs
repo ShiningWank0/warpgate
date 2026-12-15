@@ -6,6 +6,32 @@ pub fn internal_page(
     detail: Option<&str>,
     refresh_after: Option<u32>,
 ) -> Html<String> {
+    page(heading, message, detail, refresh_after, true)
+}
+
+/// [`internal_page`] without the Warpgate logo, for a listener that does not
+/// serve Warpgate's assets
+pub fn internal_page_without_logo(
+    heading: &str,
+    message: &str,
+    detail: Option<&str>,
+    refresh_after: Option<u32>,
+) -> Html<String> {
+    page(heading, message, detail, refresh_after, false)
+}
+
+fn page(
+    heading: &str,
+    message: &str,
+    detail: Option<&str>,
+    refresh_after: Option<u32>,
+    logo: bool,
+) -> Html<String> {
+    let logo = if logo {
+        r#"<img src="/@warpgate/assets/brand.svg" />"#
+    } else {
+        ""
+    };
     let refresh = refresh_after.map_or_else(String::new, |seconds| {
         format!(r#"<meta http-equiv="refresh" content="{seconds}">"#)
     });
@@ -33,7 +59,7 @@ pub fn internal_page(
             }}
         </style>
         <main>
-            <img src="/@warpgate/assets/brand.svg" />
+            {logo}
             <h1>{heading}</h1>
             <p>{message}</p>
             {detail}

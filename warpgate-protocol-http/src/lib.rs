@@ -11,6 +11,7 @@ mod recording;
 mod session;
 mod session_handle;
 mod session_storage;
+mod target_listener;
 
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -34,7 +35,6 @@ use warpgate_common::version::warpgate_version;
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::cluster_tls::{ClusterAwareTlsConfigs, cluster_aware_tls_acceptor};
-use warpgate_common_http::errors::render_errors;
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
@@ -53,14 +53,15 @@ use warpgate_web_ssh::WebSshClientManager;
 use warpgate_web_ssh::api::ws_handler as ssh_web_client_ws_handler;
 
 use crate::api::common::forward_ws_to_session_owner;
-use crate::client_cache::HttpClientCache;
 use crate::common::{SessionExt, endpoint_auth, page_auth};
 use crate::middleware::{
     CookieHostMiddleware, SecurityHeadersMiddleware, TicketMiddleware, limit_request_body,
 };
 use crate::session::SessionStore;
-use crate::session_storage::{
-    SESSION_CLEANUP_INTERVAL, SharedSessionStorage, spawn_session_cleanup,
+pub use crate::target_listener::SharedHttpState;
+use crate::target_listener::{
+    TargetListener, render_errors, send_warpgate_redirects_to_main,
+    unbound_targets_on_target_listener,
 };
 
 /// Where the admin API sits under `/@warpgate`
@@ -68,12 +69,30 @@ const ADMIN_API_MOUNT: &str = "/admin/api";
 
 pub struct HTTPProtocolServer {
     services: Services,
+    shared: SharedHttpState,
+    /// Whether this is the target listener (`http.target_listen`) rather
+    /// than the main listener
+    target_listener: bool,
 }
 
 impl HTTPProtocolServer {
-    pub fn new(services: &Services) -> Self {
+    /// The main listener (`http.listen`). `shared` must be the one given to
+    /// the target listener too.
+    pub fn new(services: &Services, shared: &SharedHttpState) -> Self {
         Self {
             services: services.clone(),
+            shared: shared.clone(),
+            target_listener: false,
+        }
+    }
+
+    /// The target listener (`http.target_listen`): HTTP targets not bound to
+    /// a host name, and nothing of Warpgate's own
+    pub fn new_target_listener(services: &Services, shared: &SharedHttpState) -> Self {
+        Self {
+            services: services.clone(),
+            shared: shared.clone(),
+            target_listener: true,
         }
     }
 }
@@ -118,10 +137,6 @@ impl ProtocolServer for HTTPProtocolServer {
         )
         .context("rustls setup")?;
 
-        let session_storage = SharedSessionStorage::new(self.services.db.clone());
-        let session_store = SessionStore::new();
-        let http_client_cache = HttpClientCache::new(std::time::Duration::MAX);
-
         let cache_bust = || {
             SetHeader::new().overriding(
                 http::header::CACHE_CONTROL,
@@ -143,6 +158,13 @@ impl ProtocolServer for HTTPProtocolServer {
                 config.store.http.session_max_age,
             )
         };
+
+        let listener_state =
+            self.shared
+                .get_or_create(&self.services.db, session_max_age, cookie_max_age);
+        let session_store = listener_state.session_store.clone();
+        let session_storage = listener_state.session_storage.clone();
+        let http_client_cache = listener_state.http_client_cache.clone();
 
         // Set cookie domain to base host (e.g., ".warp.tavahealth.com") so it works for
         // the base host and all its subdomains (e.g., "foo.warp.tavahealth.com").
@@ -300,13 +322,34 @@ impl ProtocolServer for HTTPProtocolServer {
                 .with(SecurityHeadersMiddleware)
         };
 
-        let app = Route::new()
-            .nest("/@warpgate", at_warpgate_endpoints())
-            .nest("/_warpgate", at_warpgate_endpoints())
-            .nest_no_strip(
-                "/",
-                page_auth(catchall::catchall_endpoint).around(render_errors),
-            )
+        let routes = if self.target_listener {
+            // Nothing of Warpgate's own here, and these paths never reach a
+            // target either, as on the main listener
+            let not_found = || {
+                poem::endpoint::make_sync(|_| {
+                    Err::<(), _>(poem::Error::from_status(http::StatusCode::NOT_FOUND))
+                })
+            };
+            Route::new()
+                .nest("/@warpgate", not_found())
+                .nest("/_warpgate", not_found())
+                .nest_no_strip(
+                    "/",
+                    page_auth(catchall::catchall_endpoint).around(render_errors),
+                )
+        } else {
+            Route::new()
+                .nest("/@warpgate", at_warpgate_endpoints())
+                .nest("/_warpgate", at_warpgate_endpoints())
+                .nest_no_strip(
+                    "/",
+                    unbound_targets_on_target_listener(page_auth(catchall::catchall_endpoint))
+                        .around(render_errors),
+                )
+        };
+
+        let unauthenticated_ctx = UnauthenticatedRequestContext::new(self.services.clone()).await;
+        let app = routes
             .around(inject_request_authorization)
             .around(move |ep, req| async move {
                 let ctx = Data::<&UnauthenticatedRequestContext>::from_request_without_body(&req)
@@ -338,21 +381,22 @@ impl ProtocolServer for HTTPProtocolServer {
             .with(CookieHostMiddleware::new(base_cookie_domain))
             .with(cluster_peer_extension())
             .with(tls_connection_info_extension())
-            .data(UnauthenticatedRequestContext::new(self.services.clone()).await)
-            .data(http_client_cache.clone())
-            .data(session_store.clone())
-            .data(session_storage.clone())
+            .data(unauthenticated_ctx.clone())
+            .data(http_client_cache)
+            .data(session_store)
+            .data(session_storage)
+            // Keeps the shared state alive as long as this app and its
+            // connections are
+            .data(listener_state)
             // Outermost on purpose: session loading and header parsing run
             // before routing and fail the same way a handler does.
             .around(render_errors);
 
-        spawn_session_cleanup(
-            &session_store,
-            session_storage,
-            session_max_age,
-            cookie_max_age,
-            SESSION_CLEANUP_INTERVAL,
-        );
+        let app = if self.target_listener {
+            send_warpgate_redirects_to_main(app.data(TargetListener), unauthenticated_ctx).boxed()
+        } else {
+            app.boxed()
+        };
 
         // Bind the socket now (errors here are non-fatal to the supervisor); the
         // returned future drives the accept loop (errors there restart the listener).
@@ -375,7 +419,11 @@ impl ProtocolServer for HTTPProtocolServer {
     }
 
     fn name(&self) -> &'static str {
-        "HTTP"
+        if self.target_listener {
+            "HTTP targets"
+        } else {
+            "HTTP"
+        }
     }
 }
 

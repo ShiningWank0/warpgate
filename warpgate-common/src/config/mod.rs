@@ -661,6 +661,15 @@ pub struct HttpConfig {
     #[serde(default = "_default_http_listen")]
     pub listen: ListenEndpoint,
 
+    /// A separate listener for HTTP targets not bound to a host name, e.g.
+    /// `0.0.0.0:8889`. It uses the certificates of `listen` and serves no
+    /// Warpgate pages: sign-in happens on `listen`, which then forwards such
+    /// targets here. Browsers reach it on the same host name and this port.
+    /// Unset: these targets are served on `listen`. Adding it takes a
+    /// restart.
+    #[serde(default)]
+    pub target_listen: Option<ListenEndpoint>,
+
     /// Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.
     /// Other cluster nodes connect directly and are exempt
     #[serde(default)]
@@ -702,6 +711,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             listen: _default_http_listen(),
+            target_listen: None,
             proxy_protocol: false,
             external_port: None,
             external_host: None,

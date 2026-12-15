@@ -38,6 +38,7 @@ use crate::common::{SESSION_COOKIE_NAME, SessionExt};
 use crate::recording::{
     CaptureSlots, RecordedBodyStream, ResponseHead, ResponseRecord, TargetRecording,
 };
+use crate::target_listener::on_target_listener;
 
 /// Injecting the embedded UI needs the whole page in memory. A larger page is
 /// passed through unmodified.
@@ -479,7 +480,9 @@ pub async fn proxy_normal_request(
     // The embedded UI can go in if the response is a usable HTML page - we for example
     // don't want to embed into a 404 page or a JS file - and it has something to show:
     // the session menu, the login banner, or both. An encoded body can't be edited.
-    let embed_ui = response.status() == StatusCode::OK
+    // The target listener serves none of Warpgate's own UI.
+    let embed_ui = !on_target_listener(req)
+        && response.status() == StatusCode::OK
         && !response
             .headers()
             .contains_key(http::header::CONTENT_ENCODING)
