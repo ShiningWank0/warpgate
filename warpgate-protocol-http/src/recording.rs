@@ -18,9 +18,12 @@
 //! `Authorization` and Warpgate's own (`X-Warpgate-*`) headers, are not
 //! recorded at all.
 //!
-//! At most [`MAX_CAPTURING_REQUESTS`] requests keep a copy of their body at
-//! once on each node; another request with a body is refused with 503 while
-//! they last, so the copies never hold more than a fixed amount of memory.
+//! Every recorded request holds one of [`MAX_PENDING_LINES`] line slots on
+//! each node from before it is sent to the target until its line is
+//! written, and at most [`MAX_CAPTURING_REQUESTS`] of them also keep a copy
+//! of their body. A request that finds no free slot it needs is refused
+//! with 503 before it reaches the target, so every request sent is
+//! recorded and unwritten lines never pile up past a fixed number.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -48,6 +51,9 @@ use warpgate_db_entities::Recording::RecordingKind;
 /// Most requests on one node that keep a copy of their body at once:
 /// 64 copies of at most 64 KiB, 4 MiB in all
 pub const MAX_CAPTURING_REQUESTS: usize = 64;
+
+/// Most requests on one node whose line is not written yet
+pub const MAX_PENDING_LINES: usize = 256;
 
 /// How often a target session rechecks whether its recording should run. A
 /// page's burst of requests then makes one lookup, not one each
@@ -224,30 +230,51 @@ enum HttpRecordingMetadata {
     Requests,
 }
 
-/// The slots for requests that keep a copy of their body, shared by every
-/// HTTP target on this node
+/// The slots of recorded requests, shared by every HTTP target on this
+/// node: one for each line not written yet, and one for each request that
+/// keeps a copy of its body
 #[derive(Clone)]
 pub struct CaptureSlots {
-    semaphore: Arc<Semaphore>,
+    lines: Arc<Semaphore>,
+    bodies: Arc<Semaphore>,
 }
 
 impl CaptureSlots {
-    pub fn new(count: usize) -> Self {
+    pub fn new(lines: usize, bodies: usize) -> Self {
         Self {
-            semaphore: Arc::new(Semaphore::new(count)),
+            lines: Arc::new(Semaphore::new(lines)),
+            bodies: Arc::new(Semaphore::new(bodies)),
         }
     }
 
-    /// The node's [`MAX_CAPTURING_REQUESTS`] slots
+    /// The node's [`MAX_PENDING_LINES`] line slots and
+    /// [`MAX_CAPTURING_REQUESTS`] body slots
     pub fn shared() -> &'static Self {
         static SHARED: LazyLock<CaptureSlots> =
-            LazyLock::new(|| CaptureSlots::new(MAX_CAPTURING_REQUESTS));
+            LazyLock::new(|| CaptureSlots::new(MAX_PENDING_LINES, MAX_CAPTURING_REQUESTS));
         &SHARED
     }
 
-    fn try_take(&self) -> Option<OwnedSemaphorePermit> {
-        self.semaphore.clone().try_acquire_owned().ok()
+    /// A line slot, and a body slot too when `has_body`; `None` when one of
+    /// them is not free
+    fn try_take(&self, has_body: bool) -> Option<Slots> {
+        let line = self.lines.clone().try_acquire_owned().ok()?;
+        let body = if has_body {
+            Some(self.bodies.clone().try_acquire_owned().ok()?)
+        } else {
+            None
+        };
+        Some(Slots {
+            _line: line,
+            _body: body,
+        })
     }
+}
+
+/// The slots one request holds until its line is written
+struct Slots {
+    _line: OwnedSemaphorePermit,
+    _body: Option<OwnedSemaphorePermit>,
 }
 
 #[derive(Default)]
@@ -336,8 +363,8 @@ impl TargetRecording {
 
     /// Starts the record of one request, before it is sent to the target.
     /// `None` while recording is off. Refuses the request (500) when its
-    /// recording cannot start encrypted, and a request with a body (503)
-    /// while every slot for a body copy is taken.
+    /// recording cannot start encrypted, and (503) a request that finds no
+    /// free line slot, or with a body, no free body slot.
     pub async fn begin(
         self: &Arc<Self>,
         req: &Request,
@@ -353,14 +380,9 @@ impl TargetRecording {
                 return Err(poem::Error::from_status(StatusCode::INTERNAL_SERVER_ERROR));
             }
         };
-        let permit = if has_body {
-            let Some(permit) = slots.try_take() else {
-                warn!("Every request body slot of the recording is taken, refusing the request");
-                return Err(poem::Error::from_status(StatusCode::SERVICE_UNAVAILABLE));
-            };
-            Some(permit)
-        } else {
-            None
+        let Some(slots) = slots.try_take(has_body) else {
+            warn!("Every slot of the recording is taken, refusing the request");
+            return Err(poem::Error::from_status(StatusCode::SERVICE_UNAVAILABLE));
         };
         let item = HttpRecordingItem {
             timestamp: OffsetDateTime::now_utc(),
@@ -380,9 +402,8 @@ impl TargetRecording {
                 body_ended: !has_body,
                 body_complete: !has_body,
                 response: Answer::Waiting,
-                permit,
+                slots: Some(slots),
             }),
-            slots: slots.clone(),
             recording: self.clone(),
             recorder,
         })))
@@ -425,8 +446,8 @@ struct Pending {
     /// The body was read to its end
     body_complete: bool,
     response: Answer,
-    /// Held until the line is written
-    permit: Option<OwnedSemaphorePermit>,
+    /// Held until the line is written; taken with the line
+    slots: Option<Slots>,
 }
 
 /// A line ready to be written: the body and the response are both known
@@ -434,11 +455,11 @@ struct Ready {
     item: HttpRecordingItem,
     body: Option<(BodyCapture, bool)>,
     response: Option<ResponseHead>,
-    permit: Option<OwnedSemaphorePermit>,
+    slots: Option<Slots>,
 }
 
 impl Ready {
-    fn into_item(self) -> (HttpRecordingItem, Option<OwnedSemaphorePermit>) {
+    fn into_item(self) -> (HttpRecordingItem, Option<Slots>) {
         let mut item = self.item;
         item.request_body = self
             .body
@@ -448,7 +469,7 @@ impl Ready {
             item.response_content_type = response.content_type;
             item.response_length = response.length;
         }
-        (item, self.permit)
+        (item, self.slots)
     }
 }
 
@@ -457,7 +478,6 @@ impl Ready {
 /// whichever is last.
 pub struct Exchange {
     pending: Mutex<Pending>,
-    slots: CaptureSlots,
     recording: Arc<TargetRecording>,
     recorder: Arc<HttpRecorder>,
 }
@@ -509,35 +529,25 @@ impl Exchange {
                 Answer::Came(response) => Some(response),
                 Answer::Waiting | Answer::None => None,
             },
-            permit: pending.permit.take(),
+            slots: pending.slots.take(),
         })
     }
 
     async fn write(&self, ready: Ready) {
-        let (item, permit) = ready.into_item();
+        let (item, slots) = ready.into_item();
         if let Err(error) = self.recorder.record(&item).await {
             warn!("Failed to record an HTTP request: {error}");
             if matches!(error, recordings::Error::Closed) {
                 self.recording.forget(&self.recorder).await;
             }
         }
-        drop(permit);
+        drop(slots);
     }
 
     /// For a line completed where nothing can wait for the write (a drop).
-    /// The write holds a body slot until it is done, so such writes are
-    /// never more than the slots: a line that has none and finds none free
-    /// is not written.
-    fn spawn_write(self: &Arc<Self>, mut ready: Ready) {
-        if ready.permit.is_none() {
-            ready.permit = self.slots.try_take();
-            if ready.permit.is_none() {
-                warn!(
-                    "Every request body slot of the recording is taken, an HTTP request is not recorded"
-                );
-                return;
-            }
-        }
+    /// The write holds the request's slots until it is done, so such writes
+    /// are never more than the line slots.
+    fn spawn_write(self: &Arc<Self>, ready: Ready) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             warn!("No runtime to record an HTTP request");
             return;

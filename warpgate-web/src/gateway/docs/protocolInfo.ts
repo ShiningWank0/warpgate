@@ -55,7 +55,7 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Not recorded: response bodies, WebSocket frames (a WebSocket is its upgrade request only), the values of \`Cookie\`, \`Authorization\` and \`X-Warpgate-*\`, and the value of \`warpgate-ticket\` in the query.
 * Registered secret values are masked, also as a form, a URL or a JSON string writes them.
 * A body is shown as text when it is UTF-8, otherwise as base64. A cut body is marked, with its full length.
-* While 64 requests on one node have their body copied, another request with a body is refused with 503.
+* While 64 requests on one node have their body copied, another request with a body is refused with 503. Any request is refused with 503 while 256 requests on one node wait for their line to be written.
 
 ## Supported Warpgate credentials
 

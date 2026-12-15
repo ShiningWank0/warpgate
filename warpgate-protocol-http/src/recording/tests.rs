@@ -204,6 +204,15 @@ impl Harness {
         Recording::Entity::find().all(&self.db).await.unwrap()
     }
 
+    /// The harness without its target recording, whose writer then closes
+    /// once its last line is written
+    fn ended(self) -> Self {
+        Self {
+            target: Arc::new(TargetRecording::new(TargetSessionId(Uuid::new_v4()))),
+            ..self
+        }
+    }
+
     /// The lines of the recording's `data.ndjson`, once it has ended
     async fn lines(&self) -> Vec<serde_json::Value> {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -251,7 +260,7 @@ async fn a_request_is_refused_when_its_encrypted_recording_cannot_start() {
     let req = request(Method::GET, "/", &[]);
     let error = harness
         .target
-        .begin(&req, false, &harness.recordings, &CaptureSlots::new(4))
+        .begin(&req, false, &harness.recordings, &CaptureSlots::new(4, 4))
         .await
         .err()
         .unwrap();
@@ -259,7 +268,7 @@ async fn a_request_is_refused_when_its_encrypted_recording_cannot_start() {
     // Tried again on the next request, and refused again
     let error = harness
         .target
-        .begin(&req, false, &harness.recordings, &CaptureSlots::new(4))
+        .begin(&req, false, &harness.recordings, &CaptureSlots::new(4, 4))
         .await
         .err()
         .unwrap();
@@ -268,9 +277,9 @@ async fn a_request_is_refused_when_its_encrypted_recording_cannot_start() {
 }
 
 #[tokio::test]
-async fn a_request_with_a_body_is_refused_while_every_slot_is_taken() {
+async fn a_request_with_a_body_is_refused_while_every_body_slot_is_taken() {
     let harness = Harness::new(false).await;
-    let slots = CaptureSlots::new(1);
+    let slots = CaptureSlots::new(4, 1);
     let req = request(Method::POST, "/upload", &[("content-length", "3")]);
 
     let first = harness
@@ -286,7 +295,7 @@ async fn a_request_with_a_body_is_refused_while_every_slot_is_taken() {
         .err()
         .unwrap();
     assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
-    // A request without a body needs no slot
+    // A request without a body needs no body slot
     let without_body = harness
         .target
         .begin(
@@ -318,9 +327,83 @@ async fn a_request_with_a_body_is_refused_while_every_slot_is_taken() {
 }
 
 #[tokio::test]
+async fn a_request_is_refused_while_every_line_slot_is_taken() {
+    let harness = Harness::new(false).await;
+    let slots = CaptureSlots::new(1, 4);
+    let get = request(Method::GET, "/", &[]);
+
+    let first = harness
+        .target
+        .begin(&get, false, &harness.recordings, &slots)
+        .await
+        .unwrap()
+        .unwrap();
+    for (req, has_body) in [
+        (request(Method::GET, "/", &[]), false),
+        (
+            request(Method::POST, "/upload", &[("content-length", "3")]),
+            true,
+        ),
+    ] {
+        let error = harness
+            .target
+            .begin(&req, has_body, &harness.recordings, &slots)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // The slot is free again once the first request's line is written
+    ResponseRecord::new(Some(first)).respond(None).await;
+    let again = harness
+        .target
+        .begin(&get, false, &harness.recordings, &slots)
+        .await
+        .unwrap();
+    assert!(again.is_some());
+}
+
+#[tokio::test]
+async fn a_dropped_request_is_recorded_while_every_body_slot_is_taken() {
+    let harness = Harness::new(false).await;
+    let slots = CaptureSlots::new(4, 1);
+
+    let with_body = harness
+        .target
+        .begin(
+            &request(Method::POST, "/upload", &[("content-length", "3")]),
+            true,
+            &harness.recordings,
+            &slots,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // Sent to the target, then the client went away before the response
+    let dropped = harness
+        .target
+        .begin(
+            &request(Method::GET, "/dropped", &[]),
+            false,
+            &harness.recordings,
+            &slots,
+        )
+        .await
+        .unwrap();
+    drop(ResponseRecord::new(dropped));
+    drop(with_body);
+
+    let lines = harness.ended().lines().await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["path"], "/dropped");
+    assert!(lines[0]["response_status"].is_null());
+}
+
+#[tokio::test]
 async fn requests_are_recorded_one_line_each() {
     let harness = Harness::new(false).await;
-    let slots = CaptureSlots::new(4);
+    let slots = CaptureSlots::new(4, 4);
 
     // A form post: the body passes in two chunks, then the response comes
     let req = request(

@@ -2050,8 +2050,8 @@ const ja: Record<string, string> = {
         '登録したシークレットの値はマスクします。フォーム、URL、JSON の文字列に書かれた形も対象です。',
     'A body is shown as text when it is UTF-8, otherwise as base64. A cut body is marked, with its full length.':
         '本体は UTF-8 なら文字として、そうでなければ base64 で表示します。途中で切った本体には、その印と全体の長さが付きます。',
-    'While 64 requests on one node have their body copied, another request with a body is refused with 503.':
-        '1 つのノードで 64 件のリクエストの本体を写している間は、本体のある別のリクエストを 503 で断ります。',
+    'While 64 requests on one node have their body copied, another request with a body is refused with 503. Any request is refused with 503 while 256 requests on one node wait for their line to be written.':
+        '1 つのノードで 64 件のリクエストの本体を写している間は、本体のある別のリクエストを 503 で断ります。1 つのノードで 256 件のリクエストの行を書き終えていない間は、どのリクエストも 503 で断ります。',
     'API token': 'API トークン',
     'Warpgate authenticates against the target using `caching_sha2_password`, `sha256_password` or `mysql_native_password`.':
         'Warpgate は `caching_sha2_password`、`sha256_password`、または `mysql_native_password` でターゲットに認証します。',
