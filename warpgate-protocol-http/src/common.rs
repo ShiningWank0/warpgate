@@ -120,15 +120,15 @@ fn session_host_is_authorized(request_host: Option<&str>, base_host: &str) -> bo
 /// checks. A request without `Origin`, `Referer` or `Sec-Fetch-Site` did not
 /// come from a browser page.
 ///
-/// The host and the port are compared, the port as the request names it
-/// (443 when it names none). The listener speaks TLS only, so the scheme adds
-/// nothing. Another port of the same host can serve target pages (see
-/// `http.target_listen`). A reverse proxy in front has to pass on the port
-/// the browser used.
+/// The host is compared, and with `request_port` given (when
+/// `http.target_listen` is set) the port too, as the request names it (443
+/// when it names none). Without it only the host is compared, as a reverse
+/// proxy may strip or rewrite the port. The listener speaks TLS only, so the
+/// scheme adds nothing.
 fn is_cross_origin_api_request(
     req: &Request,
     request_host: Option<&str>,
-    request_port: u16,
+    request_port: Option<u16>,
 ) -> bool {
     let headers = req.headers();
 
@@ -163,10 +163,11 @@ fn is_cross_origin_api_request(
         .to_str()
         .ok()
         .and_then(|s| url::Url::parse(s).ok())
-        .and_then(|url| Some((url.host_str()?.to_owned(), url.port_or_known_default()?)));
+        .and_then(|url| Some((url.host_str()?.to_owned(), url.port_or_known_default())));
     match (source, request_host) {
         (Some((host, port)), Some(request_host)) => {
-            !host.eq_ignore_ascii_case(request_host) || port != request_port
+            !host.eq_ignore_ascii_case(request_host)
+                || request_port.is_some_and(|request_port| port != Some(request_port))
         }
         _ => true,
     }
@@ -643,13 +644,17 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
     if session_auth.is_some() && !is_cluster_peer {
         // Host binding only means something when `external_host` pins an
         // origin. Without it the external URL is derived from Host header
-        let (base_host, control_plane_host) = {
+        let (base_host, control_plane_host, compare_ports) = {
             let config = ctx.services().config.lock().await;
             let base_host = construct_external_url(None, &config, None)
                 .await
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned));
-            (base_host, config.control_plane_host())
+            (
+                base_host,
+                config.control_plane_host(),
+                config.store.http.target_listen.is_some(),
+            )
         };
         let request_host = ctx.trusted_hostname(&req);
         if let Some(base_host) = &base_host
@@ -679,7 +684,7 @@ pub async fn inject_request_authorization<E: Endpoint + 'static>(
         } else if is_cross_origin_api_request(
             &req,
             request_host.as_deref(),
-            request_port(&ctx, &req),
+            compare_ports.then(|| request_port(&ctx, &req)),
         ) {
             tracing::warn!(
                 "Session cookie ignored for cross-origin {} {}",
@@ -889,15 +894,21 @@ mod tests {
 
         use super::is_cross_origin_api_request;
 
+        let check_with =
+            |port: Option<u16>, method: Method, path: &str, headers: &[(&str, &str)]| {
+                let mut req = poem::Request::builder().method(method).uri_str(path);
+                for (k, v) in headers {
+                    req = req.header(*k, *v);
+                }
+                is_cross_origin_api_request(&req.finish(), Some("example.com"), port)
+            };
+        // `http.target_listen` set: ports are compared
         let check_on_port = |port: u16, method: Method, path: &str, headers: &[(&str, &str)]| {
-            let mut req = poem::Request::builder().method(method).uri_str(path);
-            for (k, v) in headers {
-                req = req.header(*k, *v);
-            }
-            is_cross_origin_api_request(&req.finish(), Some("example.com"), port)
+            check_with(Some(port), method, path, headers)
         };
+        // Unset: only the host is
         let check = |method: Method, path: &str, headers: &[(&str, &str)]| {
-            check_on_port(443, method, path, headers)
+            check_with(None, method, path, headers)
         };
         let api = "/@warpgate/admin/api/sessions/x/close";
         let evil = [("origin", "https://evil.example")];
@@ -935,7 +946,22 @@ mod tests {
             api,
             &[("origin", "https://example.com")]
         ));
-        // The port counts too: another port can serve target pages.
+        // Without `http.target_listen`, proxies may strip or rewrite the
+        // port, so only the host counts.
+        assert!(!check(
+            Method::POST,
+            api,
+            &[
+                ("origin", "https://Example.com:8443"),
+                ("sec-fetch-site", "same-origin")
+            ]
+        ));
+        assert!(!check(
+            Method::POST,
+            api,
+            &[("origin", "https://example.com:8889")]
+        ));
+        // With it, the port counts too.
         assert!(!check_on_port(
             8443,
             Method::POST,
@@ -945,7 +971,8 @@ mod tests {
                 ("sec-fetch-site", "same-origin")
             ]
         ));
-        assert!(check(
+        assert!(check_on_port(
+            443,
             Method::POST,
             api,
             &[("origin", "https://example.com:8443")]
@@ -978,7 +1005,14 @@ mod tests {
             &[("origin", "https://example.com:8888")]
         ));
         // 443 is implied on either side
-        assert!(!check(
+        assert!(!check_on_port(
+            443,
+            Method::POST,
+            api,
+            &[("origin", "https://example.com")]
+        ));
+        assert!(!check_on_port(
+            443,
             Method::POST,
             api,
             &[("origin", "https://example.com:443")]

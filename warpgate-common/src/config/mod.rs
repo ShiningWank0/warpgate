@@ -662,12 +662,11 @@ pub struct HttpConfig {
     pub listen: ListenEndpoint,
 
     /// A separate listener for HTTP targets not bound to a host name, e.g.
-    /// `0.0.0.0:8889`. Another port is another origin, so target pages can't
-    /// script Warpgate's own pages. It uses the certificates of `listen` and
-    /// serves no Warpgate pages: sign-in happens on `listen`, which then
-    /// forwards such targets here. Browsers reach it on the same host name
-    /// and this port. Unset: these targets are served on `listen`. Adding it
-    /// takes a restart.
+    /// `0.0.0.0:8889`. It uses the certificates of `listen` and serves no
+    /// Warpgate pages: sign-in happens on `listen`, which then forwards such
+    /// targets here. Browsers reach it on the same host name and this port.
+    /// Unset: these targets are served on `listen`. Adding it takes a
+    /// restart.
     #[serde(default)]
     pub target_listen: Option<ListenEndpoint>,
 

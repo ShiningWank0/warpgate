@@ -1,11 +1,10 @@
 //! The target listener (`http.target_listen`): HTTP targets not bound to a
-//! host name, served apart from Warpgate's own pages.
+//! host name, served on a port of their own.
 //!
-//! Another port is another origin, so the same-origin policy keeps target
-//! pages from scripting Warpgate's pages and API. The target listener has no
-//! Warpgate pages at all: its redirects to them go to the main listener, and
-//! the main listener sends requests for these targets to the target listener.
-//! Both are reached on the request's host name; only the port differs.
+//! The target listener has no Warpgate pages: its redirects to them go to
+//! the main listener, and the main listener sends requests for these targets
+//! to the target listener. Both are reached on the request's host name; only
+//! the port differs.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;

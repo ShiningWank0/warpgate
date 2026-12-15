@@ -13,11 +13,13 @@ use poem::{IntoResponse, Request, Response};
 use tokio::sync::Mutex;
 use warpgate_common::TargetHTTPOptions;
 use warpgate_common::auth::RememberApprovalBy;
-use warpgate_common_http::internal_page::internal_page;
+use warpgate_common_http::internal_page::{internal_page, internal_page_without_logo};
 use warpgate_common_http::logging::get_client_ip_addr;
 use warpgate_common_http::{AuthenticatedRequestContext, insert_security_headers};
 use warpgate_core::approvals::{GatedConnection, PolledGate};
 use warpgate_core::{AdmittedTarget, TargetAuthorization, WarpgateServerHandle};
+
+use crate::target_listener::on_target_listener;
 
 const RETRY_AFTER_SECONDS: u32 = 3;
 
@@ -30,6 +32,8 @@ pub async fn resolve_admin_approval(
 ) -> poem::Result<Result<AdmittedTarget<TargetHTTPOptions>, Response>> {
     let services = ctx.services();
     let target_name = authorization.target().name.clone();
+    // The target listener serves no Warpgate assets
+    let logo = !on_target_listener(req);
     let session_id = handle.lock().await.user_session_id();
 
     let gate = services
@@ -58,19 +62,32 @@ pub async fn resolve_admin_approval(
             "An administrator has been asked to approve this session. This page will \
              continue automatically once they do.",
             true,
+            logo,
         )),
         PolledGate::Refused => Err(gate_response(
             &target_name,
             "Session not approved",
             "An administrator did not approve this session.",
             false,
+            logo,
         )),
     })
 }
 
 // An interstitial with auto-refresh
-fn gate_response(target_name: &str, heading: &str, message: &str, pending: bool) -> Response {
-    let page = internal_page(
+fn gate_response(
+    target_name: &str,
+    heading: &str,
+    message: &str,
+    pending: bool,
+    logo: bool,
+) -> Response {
+    let render = if logo {
+        internal_page
+    } else {
+        internal_page_without_logo
+    };
+    let page = render(
         heading,
         message,
         Some(target_name),
@@ -98,7 +115,7 @@ mod gate_page_tests {
     #[test]
     fn gate_pages_carry_security_headers() {
         for pending in [true, false] {
-            let response = gate_response("target", "heading", "message", pending);
+            let response = gate_response("target", "heading", "message", pending, true);
             for header in [
                 http::header::CONTENT_SECURITY_POLICY,
                 http::header::X_CONTENT_TYPE_OPTIONS,
@@ -110,6 +127,18 @@ mod gate_page_tests {
                     "{header} missing (pending: {pending})"
                 );
             }
+        }
+    }
+
+    /// On the target listener, which serves no Warpgate assets, the page has
+    /// no logo; on the main listener it keeps it
+    #[tokio::test]
+    async fn gate_page_logo_only_where_assets_are_served() {
+        for (logo, expected) in [(true, true), (false, false)] {
+            let response = gate_response("target", "heading", "message", true, logo);
+            let body = response.into_body().into_string().await.unwrap();
+            assert_eq!(body.contains("/@warpgate/assets/brand.svg"), expected);
+            assert!(body.contains("heading"));
         }
     }
 }

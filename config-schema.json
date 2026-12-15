@@ -539,7 +539,7 @@
           }
         },
         "target_listen": {
-          "description": "A separate listener for HTTP targets not bound to a host name, e.g.\n`0.0.0.0:8889`. Another port is another origin, so target pages can't\nscript Warpgate's own pages. It uses the certificates of `listen` and\nserves no Warpgate pages: sign-in happens on `listen`, which then\nforwards such targets here. Browsers reach it on the same host name\nand this port. Unset: these targets are served on `listen`. Adding it\ntakes a restart.",
+          "description": "A separate listener for HTTP targets not bound to a host name, e.g.\n`0.0.0.0:8889`. It uses the certificates of `listen` and serves no\nWarpgate pages: sign-in happens on `listen`, which then forwards such\ntargets here. Browsers reach it on the same host name and this port.\nUnset: these targets are served on `listen`. Adding it takes a\nrestart.",
           "anyOf": [
             {
               "$ref": "#/$defs/ListenEndpoint"
