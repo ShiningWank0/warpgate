@@ -47,10 +47,11 @@ mask_files=(secret_mask)
 # file runs on its own. They and their mutants run only with
 # KANI_SUITE=commands, in a job of their own.
 commands_files=(registered_commands)
-# The recording encryption gate (plain, encrypted or refused): each harness in
-# the file runs on its own. They and their mutants run only with
-# KANI_SUITE=recording, in a job of their own.
-recording_files=(recording_gate)
+# The recording encryption gate (plain, encrypted or refused) and the copy of
+# a request body an HTTP recording keeps: each harness in the files runs on
+# its own. They and their mutants run only with KANI_SUITE=recording, in a
+# job of their own.
+recording_files=(recording_gate http_capture)
 # Who may approve or reject a login from Slack or Discord, and who may
 # cancel an approval from Slack or Discord: each harness in the files runs on its own. They and
 # their mutants run only with KANI_SUITE=login, in a job of their own.
@@ -71,6 +72,7 @@ sources=(
     warpgate-common/src/auth/entry_point_policy.rs
     warpgate-common/src/secret_mask.rs
     warpgate-common/src/recording_gate.rs
+    warpgate-common/src/http_capture.rs
 )
 
 # The standalone driver can leave build files next to its input on failure.
@@ -104,11 +106,12 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case with KANI_SUITE=entry (its job's limit must stay above it):
 # 2 entry point harnesses + 5 entry point mutants at 5 min = 35 min.
 # Worst case with KANI_SUITE=mask (its job's limit must stay above it):
-# 3 secret masker harnesses + 7 secret masker mutants at 5 min = 50 min.
+# 5 secret masker harnesses + 11 secret masker mutants at 5 min = 80 min.
 # Worst case with KANI_SUITE=commands (its job's limit must stay above it):
 # 7 registered command harnesses + 15 of their mutants at 5 min = 110 min.
 # Worst case with KANI_SUITE=recording (its job's limit must stay above it):
-# 2 recording gate harnesses + 5 recording gate mutants at 5 min = 35 min.
+# 2 recording gate harnesses + 5 recording gate mutants + 3 HTTP body copy
+# harnesses + 2 HTTP body copy mutants at 5 min = 60 min.
 # Worst case with KANI_SUITE=login (its job's limit must stay above it):
 # 4 login approval harnesses + 6 login approval mutants + 3 cancel harnesses
 # + 7 cancel mutants at 5 min = 100 min.

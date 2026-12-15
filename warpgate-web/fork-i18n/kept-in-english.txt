@@ -56,3 +56,4 @@ RDP
 VNC
 ~/.ssh/authorized_keys
 English
+base64

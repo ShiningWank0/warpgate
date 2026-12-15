@@ -2,7 +2,9 @@
 #[allow(dead_code)]
 mod secret_mask;
 
-use secret_mask::{Automaton, Cover, Held, MARKED, MARKER, Masker, NOT_MASKED, Out, join};
+use secret_mask::{
+    Automaton, Cover, Held, MARKED, MARKER, Masker, NOT_MASKED, Out, join, json_escaped, url_encoded,
+};
 
 // What is proved: the masker itself (`Masker::push`, `feed`, `release`,
 // `end_run`, `finish` and `join` in `secret_mask.rs`, as they are) decides
@@ -376,4 +378,196 @@ fn a_value_starting_inside_an_unfinished_longer_one() {
         input == *b"abba" && long != short && is_one(&out, MARK + MARKED as u16),
         "a value overlapping another's end with a different text: the marker"
     );
+}
+
+// The forms a registered value is also matched as (`url_encoded` and
+// `json_escaped` in `secret_mask.rs`, as they are, which `patterns_of`
+// adds). What is proved: each form decodes back to exactly the value, and
+// is written exactly as a browser's form, `encodeURIComponent` and
+// `JSON.stringify` write it: only the bytes they leave as they are appear
+// as they are, every other byte is escaped the one way they escape it, with
+// upper-case percent digits and lower-case `\u00XX` digits.
+//
+// Bounds: every one-byte value, in both URL forms. Each byte is encoded
+// on its own and no form of a byte is the start of another byte's form,
+// so longer values are the same steps repeated; the Rust tests check
+// longer values and that `patterns_of` lists the forms. (Values of two
+// bytes ran past the memory and time limits of the CI job.)
+
+/// Most bytes of a value whose forms are checked
+const FORM_VALUE: usize = 1;
+
+fn any_value() -> [u8; FORM_VALUE] {
+    kani::any()
+}
+
+/// The bytes a URL form leaves as they are: letters, digits and `*-._`,
+/// and for `encodeURIComponent` also `!~'()`
+fn url_plain(byte: u8, form: bool) -> bool {
+    byte.is_ascii_alphanumeric()
+        || byte == b'*'
+        || byte == b'-'
+        || byte == b'.'
+        || byte == b'_'
+        || (!form && (byte == b'!' || byte == b'~' || byte == b'\'' || byte == b'(' || byte == b')'))
+}
+
+/// An upper-case hexadecimal digit's value
+fn upper_hex(byte: u8) -> Option<u8> {
+    if byte.is_ascii_digit() {
+        Some(byte - b'0')
+    } else if (b'A'..=b'F').contains(&byte) {
+        Some(byte - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+/// A lower-case hexadecimal digit's value
+fn lower_hex(byte: u8) -> Option<u8> {
+    if byte.is_ascii_digit() {
+        Some(byte - b'0')
+    } else if (b'a'..=b'f').contains(&byte) {
+        Some(byte - b'a' + 10)
+    } else {
+        None
+    }
+}
+
+/// A URL form, read back byte by byte: a plain byte is itself, `+` a space
+/// (in a form only), `%` and two upper-case digits a byte that is not
+/// plain. Anything else is not that form: `false`.
+fn url_decodes_to(encoded: &[u8], value: &[u8], form: bool) -> bool {
+    let mut at = 0;
+    let mut decoded = 0;
+    for _ in 0..FORM_VALUE {
+        if at == encoded.len() {
+            break;
+        }
+        let byte = encoded[at];
+        let got = if url_plain(byte, form) {
+            at += 1;
+            byte
+        } else if form && byte == b'+' {
+            at += 1;
+            b' '
+        } else if byte == b'%' && at + 2 < encoded.len() {
+            let (Some(high), Some(low)) = (upper_hex(encoded[at + 1]), upper_hex(encoded[at + 2]))
+            else {
+                return false;
+            };
+            at += 3;
+            let got = high * 16 + low;
+            // A byte that has a shorter form is never escaped
+            if url_plain(got, form) || (form && got == b' ') {
+                return false;
+            }
+            got
+        } else {
+            return false;
+        };
+        if decoded == value.len() || value[decoded] != got {
+            return false;
+        }
+        decoded += 1;
+    }
+    at == encoded.len() && decoded == value.len()
+}
+
+/// Every one-byte value, in both URL forms, decodes back to itself and is
+/// written as browsers write it.
+#[kani::proof]
+#[kani::unwind(8)]
+fn url_forms_decode_to_the_value() {
+    let bytes = any_value();
+    let value = &bytes[..];
+    let form: bool = kani::any();
+
+    let encoded = url_encoded(value, form);
+
+    assert!(url_decodes_to(&encoded, value, form));
+    kani::cover!(form && encoded.as_slice() == b"+", "a space in a form");
+    kani::cover!(!form && encoded.as_slice() == b"%20", "a space in a URL component");
+    kani::cover!(!form && encoded.as_slice() == b"~", "kept by encodeURIComponent");
+    kani::cover!(form && encoded.as_slice() == b"%7E", "escaped in a form");
+    kani::cover!(encoded.as_slice() == b"%FF", "a high byte");
+    kani::cover!(encoded.as_slice() == b"%0A", "a low byte");
+}
+
+/// A JSON string body, read back: a byte other than `"`, `\` and the
+/// control characters is itself; `\` and one of `"\bfnrt` is that byte;
+/// `\u00` and two lower-case digits is a control character without a short
+/// escape. Anything else is not that form: `false`.
+fn json_decodes_to(encoded: &[u8], value: &[u8]) -> bool {
+    let mut at = 0;
+    let mut decoded = 0;
+    for _ in 0..FORM_VALUE {
+        if at == encoded.len() {
+            break;
+        }
+        let byte = encoded[at];
+        let got = if byte == b'\\' {
+            if at + 1 >= encoded.len() {
+                return false;
+            }
+            let short = match encoded[at + 1] {
+                b'"' => Some(b'"'),
+                b'\\' => Some(b'\\'),
+                b'b' => Some(0x08),
+                b'f' => Some(0x0c),
+                b'n' => Some(b'\n'),
+                b'r' => Some(b'\r'),
+                b't' => Some(b'\t'),
+                _ => None,
+            };
+            if let Some(short) = short {
+                at += 2;
+                short
+            } else {
+                if at + 5 >= encoded.len() || &encoded[at + 1..at + 4] != b"u00" {
+                    return false;
+                }
+                let (Some(high), Some(low)) = (lower_hex(encoded[at + 4]), lower_hex(encoded[at + 5]))
+                else {
+                    return false;
+                };
+                at += 6;
+                let got = high * 16 + low;
+                // Only a control character without a short escape
+                if got >= 0x20 || got == 0x08 || got == 0x0c || got == b'\n' || got == b'\r' || got == b'\t' {
+                    return false;
+                }
+                got
+            }
+        } else if byte == b'"' || byte < 0x20 {
+            return false;
+        } else {
+            at += 1;
+            byte
+        };
+        if decoded == value.len() || value[decoded] != got {
+            return false;
+        }
+        decoded += 1;
+    }
+    at == encoded.len() && decoded == value.len()
+}
+
+/// Every one-byte value, written inside a JSON string, decodes back to
+/// itself and is written as `JSON.stringify` writes it.
+#[kani::proof]
+#[kani::unwind(8)]
+fn json_form_decodes_to_the_value() {
+    let bytes = any_value();
+    let value = &bytes[..];
+
+    let encoded = json_escaped(value);
+
+    assert!(json_decodes_to(&encoded, value));
+    kani::cover!(encoded.as_slice() == b"\\\"", "a quote");
+    kani::cover!(encoded.as_slice() == b"\\\\", "a backslash");
+    kani::cover!(encoded.as_slice() == b"\\n", "a short escape");
+    kani::cover!(encoded.as_slice() == b"\\u001f", "a long escape");
+    kani::cover!(encoded.as_slice() == b"\x7f", "DEL as it is");
+    kani::cover!(encoded.as_slice() == b"\xff", "a high byte as it is");
 }

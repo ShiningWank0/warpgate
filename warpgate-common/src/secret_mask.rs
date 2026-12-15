@@ -197,6 +197,17 @@ impl Patterns {
         }
     }
 
+    /// [`Self::mask`] for the start of a longer stream whose rest is cut
+    /// off ([`Masker::cut`]): what may be the start of a value at its end is
+    /// left out.
+    pub fn mask_start(&self, input: &[u8]) -> Vec<u8> {
+        let mut masker = Masker::new();
+        let mut out = Vec::with_capacity(input.len());
+        masker.push(self, input, &mut out);
+        masker.cut(self, &mut out);
+        out
+    }
+
     /// [`Self::mask`] for text. A cut inside a multi-byte character becomes
     /// U+FFFD, which only happens when a value starts or ends mid-character.
     pub fn mask_str<'a>(&self, input: &'a str) -> std::borrow::Cow<'a, str> {
@@ -456,6 +467,24 @@ impl<H: Held> Masker<H> {
         self.state = ROOT;
     }
 
+    /// The stream is cut off here, before its end (only its start is kept).
+    /// Held bytes that are inside an occurrence join the masked run; from
+    /// the first held byte that is not, the rest is dropped unreleased: it
+    /// may be the start of a value whose end was cut off. Then the
+    /// replacement of a run at the end is written.
+    pub fn cut<A: Automaton + ?Sized, O: Out + ?Sized>(&mut self, patterns: &A, out: &mut O) {
+        while let Some((held, cover)) = self.held.pop_front() {
+            if cover == NOT_MASKED {
+                while self.held.pop_front().is_some() {}
+                break;
+            }
+            // Masked: nothing is written but the run's cover
+            self.release(patterns, held, cover, out);
+        }
+        self.end_run(patterns, out);
+        self.state = ROOT;
+    }
+
     /// Continues with other patterns (the registry changed). The bytes held
     /// are matched again against the new patterns; what they were masked by
     /// stays masked. A replacement text kept from the old patterns stays
@@ -483,13 +512,104 @@ impl<H: Held> Masker<H> {
     }
 }
 
-/// The patterns one registered value is matched as. The value itself, and
-/// when it spans lines: the value with every lone `\n` written `\r\n` (as a
-/// terminal shows it), and each of its lines (without the line break) that
-/// is at least [`MIN_VALUE_LEN`] bytes long, so that a part of it shown on
-/// its own is masked too.
+/// The hexadecimal digit of `n` (below 16): upper-case, as browsers write
+/// percent-encoding, or lower-case, as JSON encoders write `\u00XX`
+const fn hex_digit(n: u8, upper: bool) -> u8 {
+    if n < 10 {
+        b'0' + n
+    } else if upper {
+        b'A' + n - 10
+    } else {
+        b'a' + n - 10
+    }
+}
+
+/// `byte` as a URL carries it, appended to `out`. With `form`, as an HTML
+/// form sends it (`application/x-www-form-urlencoded`): letters, digits and
+/// `*-._` as they are, a space as `+`. Without, as `encodeURIComponent`
+/// writes it: letters, digits and `-_.!~*'()` as they are. Every other byte
+/// is `%` and two upper-case hexadecimal digits.
+pub fn url_encode_byte(byte: u8, form: bool, out: &mut Vec<u8>) {
+    let plain = byte.is_ascii_alphanumeric()
+        || matches!(byte, b'*' | b'-' | b'.' | b'_')
+        || (!form && matches!(byte, b'!' | b'~' | b'\'' | b'(' | b')'));
+    if plain {
+        out.push(byte);
+    } else if form && byte == b' ' {
+        out.push(b'+');
+    } else {
+        out.push(b'%');
+        out.push(hex_digit(byte >> 4, true));
+        out.push(hex_digit(byte & 0x0f, true));
+    }
+}
+
+/// `value` as a URL carries it ([`url_encode_byte`])
+pub fn url_encoded(value: &[u8], form: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    for &byte in value {
+        url_encode_byte(byte, form, &mut out);
+    }
+    out
+}
+
+/// `byte` as it is written inside a JSON string, appended to `out`, as
+/// `JSON.stringify` and `serde_json` write it: `"` and `\` after a `\`, the
+/// control characters that have a short escape as it (`\b` `\f` `\n` `\r`
+/// `\t`), other control characters below 0x20 as `\u00` and two lower-case
+/// hexadecimal digits, and every other byte as it is.
+pub fn json_escape_byte(byte: u8, out: &mut Vec<u8>) {
+    let short = match byte {
+        b'"' => b'"',
+        b'\\' => b'\\',
+        0x08 => b'b',
+        0x0c => b'f',
+        b'\n' => b'n',
+        b'\r' => b'r',
+        b'\t' => b't',
+        0x00..=0x1f => {
+            out.extend_from_slice(b"\\u00");
+            out.push(hex_digit(byte >> 4, false));
+            out.push(hex_digit(byte & 0x0f, false));
+            return;
+        }
+        _ => {
+            out.push(byte);
+            return;
+        }
+    };
+    out.push(b'\\');
+    out.push(short);
+}
+
+/// `value` as it is written inside a JSON string ([`json_escape_byte`])
+pub fn json_escaped(value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    for &byte in value {
+        json_escape_byte(byte, &mut out);
+    }
+    out
+}
+
+/// The patterns one registered value is matched as. The value itself; as a
+/// URL carries it, both as a form sends it and as `encodeURIComponent`
+/// writes it ([`url_encoded`]); and as it is written inside a JSON string
+/// ([`json_escaped`]). And when it spans lines: the value with every lone
+/// `\n` written `\r\n` (as a terminal shows it), and each of its lines
+/// (without the line break) that is at least [`MIN_VALUE_LEN`] bytes long,
+/// so that a part of it shown on its own is masked too. Each pattern is
+/// listed once.
 pub fn patterns_of(value: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![value.to_vec()];
+    for encoded in [
+        url_encoded(value, true),
+        url_encoded(value, false),
+        json_escaped(value),
+    ] {
+        if !out.contains(&encoded) {
+            out.push(encoded);
+        }
+    }
     if !value.contains(&b'\n') {
         return out;
     }
@@ -899,7 +1019,64 @@ mod tests {
         assert_eq!(&*p.mask(shown), b"$ cat key\r\n[MASKED]\r\n$ ");
         // A single line of it on its own
         assert_eq!(&*p.mask(b"x AAAAB3NzaC1yc2E y"), b"x [MASKED] y");
-        assert_eq!(patterns_of(b"no newline"), vec![b"no newline".to_vec()]);
+        assert_eq!(
+            patterns_of(b"no newline"),
+            vec![
+                b"no newline".to_vec(),
+                b"no+newline".to_vec(),
+                b"no%20newline".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn url_and_json_forms() {
+        assert_eq!(patterns_of(b"plainvalue1"), vec![b"plainvalue1".to_vec()]);
+        let value = b"p@ss w/rd\\\"(1)~*";
+        let all = patterns_of(value);
+        assert!(all.contains(&b"p%40ss+w%2Frd%5C%22%281%29%7E*".to_vec()));
+        assert!(all.contains(&b"p%40ss%20w%2Frd%5C%22(1)~*".to_vec()));
+        assert!(all.contains(&b"p@ss w/rd\\\\\\\"(1)~*".to_vec()));
+        assert_eq!(
+            json_escaped(b"a\x01\x08\x0c\n\r\t\x1f\x7f\xe6\x97\xa5"),
+            b"a\\u0001\\b\\f\\n\\r\\t\\u001f\x7f\xe6\x97\xa5".to_vec()
+        );
+        assert_eq!(url_encoded("日".as_bytes(), false), b"%E6%97%A5".to_vec());
+
+        let refs: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+        let p = Patterns::new(refs);
+        // A form body, a query string, a JSON body
+        assert_eq!(
+            &*p.mask(b"user=me&pass=p%40ss+w%2Frd%5C%22%281%29%7E*&x=1"),
+            b"user=me&pass=[MASKED]&x=1"
+        );
+        assert_eq!(
+            &*p.mask(b"/login?p=p%40ss%20w%2Frd%5C%22(1)~*"),
+            b"/login?p=[MASKED]"
+        );
+        assert_eq!(
+            &*p.mask(b"{\"password\":\"p@ss w/rd\\\\\\\"(1)~*\"}"),
+            b"{\"password\":\"[MASKED]\"}"
+        );
+    }
+
+    #[test]
+    fn the_cut_start_of_a_stream_leaves_out_what_may_start_a_value() {
+        let p = Patterns::new([&b"secret-value"[..]]);
+        // The end may be the start of the value: left out
+        assert_eq!(p.mask_start(b"abc secret-va"), b"abc ");
+        // A whole value at the end: its replacement
+        assert_eq!(p.mask_start(b"abc secret-value"), b"abc [MASKED]");
+        // Nothing held
+        assert_eq!(p.mask_start(b"abc def"), b"abc def");
+        assert_eq!(Patterns::default().mask_start(b"abc"), b"abc");
+        // A value, then the start of another
+        assert_eq!(p.mask_start(b"secret-valuesecret"), b"[MASKED]");
+        // Overlapping values that end held: the held covered bytes join
+        // the run, the rest is dropped
+        let q = Patterns::new([&b"abcdefgh"[..], &b"defghijklmno"[..]]);
+        assert_eq!(q.mask_start(b"x abcdefgh"), b"x [MASKED]");
+        assert_eq!(q.mask_start(b"x abcdefghij"), b"x [MASKED]");
     }
 
     #[test]

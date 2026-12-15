@@ -11,6 +11,7 @@ pub mod eventhub;
 pub mod fork_names;
 pub mod fuzzy;
 pub mod helpers;
+pub mod http_capture;
 pub mod http_headers;
 pub mod recording_gate;
 pub mod request_weight;
