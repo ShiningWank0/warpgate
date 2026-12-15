@@ -2138,6 +2138,7 @@ const ja: Record<string, string> = {
     'Add a command': 'コマンドを追加',
     'Command line': 'コマンドライン',
     'No role': 'ロールなし',
+    'No target': 'ターゲットなし',
     'No commands registered': '登録されたコマンドはありません',
     'add a command': 'コマンドを追加',
     'Create command': 'コマンドを作成',
@@ -2148,6 +2149,10 @@ const ja: Record<string, string> = {
     'Command line sent': '送るコマンドライン',
     'Roles with this command': 'このコマンドを含むロール',
     'No role has this command': 'このコマンドを含むロールはありません',
+    'All targets': 'すべてのターゲット',
+    'With no target selected, this command runs nowhere.':
+        'ターゲットを 1 つも選ばないと、このコマンドはどのターゲットでも動きません。',
+    'No SSH targets': 'SSH のターゲットはありません',
     'Delete command {0}?': 'コマンド {0} を削除しますか？',
     // admin/config/commandParams.ts
     '{0}: a systemd unit name': '{0}：systemd のユニット名',
@@ -2168,7 +2173,7 @@ const ja: Record<string, string> = {
     'Do not mask secrets in output': '出力の秘密情報をマスクしない',
     'Save commands': 'コマンドを保存',
     'Unsaved: {0} to add, {1} to remove': '未保存：{0} 個を追加、{1} 個を外す',
-    // admin/config/RoleCommandPicker.svelte
+    // admin/config/ItemPicker.svelte
     'Select all shown': '表示中をすべて選ぶ',
     'Clear all shown': '表示中をすべて外す',
     '{0} of {1} selected, {2} shown': '{1} 個のうち {0} 個を選択、{2} 個を表示',

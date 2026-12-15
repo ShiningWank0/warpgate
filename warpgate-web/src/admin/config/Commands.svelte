@@ -38,6 +38,13 @@
         },
         { id: 'spacer', spacer: true },
         {
+            id: 'targets',
+            label: 'Targets',
+            hiddenByDefault: true,
+            cell: targetsCell,
+            class: 'text-muted small text-end',
+        },
+        {
             id: 'roles',
             label: 'Roles',
             cell: rolesCell,
@@ -58,6 +65,7 @@
             command.program,
             command.args,
             ...command.roles.map(role => role.name),
+            ...command.targets.map(target => target.name),
         ]
         return fields.some(field => field.toLowerCase().includes(search))
     }
@@ -87,6 +95,16 @@
 
 {#snippet commandLineCell(command: RegisteredCommandView)}
     {commandLine(command)}
+{/snippet}
+
+{#snippet targetsCell(command: RegisteredCommandView)}
+    {#if command.allTargets}
+        All
+    {:else if command.targets.length}
+        {command.targets.map(target => target.name).join(', ')}
+    {:else}
+        <span class="badge bg-secondary">No target</span>
+    {/if}
 {/snippet}
 
 {#snippet rolesCell(command: RegisteredCommandView)}
