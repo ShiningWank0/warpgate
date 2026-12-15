@@ -666,7 +666,8 @@ pub struct HttpConfig {
     /// script Warpgate's own pages. It uses the certificates of `listen` and
     /// serves no Warpgate pages: sign-in happens on `listen`, which then
     /// forwards such targets here. Browsers reach it on the same host name
-    /// and this port. Unset: these targets are served on `listen`.
+    /// and this port. Unset: these targets are served on `listen`. Adding it
+    /// takes a restart.
     #[serde(default)]
     pub target_listen: Option<ListenEndpoint>,
 

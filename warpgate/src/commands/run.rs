@@ -254,8 +254,10 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         );
     }
 
-    // On when `http.target_listen` is set
-    {
+    // Only when `http.target_listen` is set at startup: adding it later
+    // needs a restart. Each supervisor holds a file watcher, which is not
+    // spent on a listener that is off.
+    if config_rx.borrow().store.http.target_listen.is_some() {
         let status_registry = services.listener_status.clone();
         let services = services.clone();
         let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
@@ -271,7 +273,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         let selector: ConfigSelector<WarpgateConfig> =
             Arc::new(move |c: &WarpgateConfig| ListenerParams {
                 enabled: c.store.http.target_listen.is_some(),
-                // Shown on the status page when off
+                // Shown on the status page once it is taken out of the config
                 endpoint: c.store.http.target_listen.clone().unwrap_or_else(|| {
                     std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0)).into()
                 }),
