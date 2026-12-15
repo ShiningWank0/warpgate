@@ -1,143 +1,143 @@
 <script lang="ts">
-    import { Alert, FormGroup, Input } from '@sveltestrap/sveltestrap'
-    import {
-        api,
-        type RegisteredCommandData,
-        type RegisteredCommandView,
-    } from 'admin/lib/api'
-    import AsyncButton from 'common/AsyncButton.svelte'
-    import { stringifyError } from 'common/errors'
-    import Loadable from 'common/Loadable.svelte'
+    import { api, type RegisteredCommandView } from 'admin/lib/api'
+    import EmptyState from 'common/EmptyState.svelte'
+    import ItemList, {
+        type Column,
+        type LoadOptions,
+        type PaginatedResponse,
+    } from 'common/ItemList.svelte'
+    import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
+    import { from, map, type Observable } from 'rxjs'
+    import { link } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
 
-    let commands: RegisteredCommandView[] = $state([])
-    let error: string | undefined = $state()
-    let draft: RegisteredCommandData = $state(emptyDraft())
+    let count: number | undefined = $state()
 
-    const initPromise = load()
-
-    function emptyDraft(): RegisteredCommandData {
-        return { name: '', description: '', program: '', args: '', params: '' }
-    }
-
-    async function load() {
-        commands = await api.getRegisteredCommands()
+    // The list has no pages, so it is read once and searched here
+    const commandsPromise = api.getRegisteredCommands().then(commands => {
+        count = commands.length
         return commands
+    })
+
+    const columns: Column<RegisteredCommandView>[] = [
+        { id: 'name', cell: nameCell },
+        {
+            id: 'description',
+            label: 'Description',
+            cell: descriptionCell,
+            grow: true,
+            class: 'text-truncate text-muted small',
+        },
+        {
+            id: 'commandLine',
+            label: 'Command line',
+            hiddenByDefault: true,
+            cell: commandLineCell,
+            grow: true,
+            class: 'text-truncate text-muted small font-monospace',
+        },
+        { id: 'spacer', spacer: true },
+        {
+            id: 'roles',
+            label: 'Roles',
+            cell: rolesCell,
+            class: 'text-muted small text-end',
+        },
+    ]
+
+    function commandLine(command: RegisteredCommandView): string {
+        return [command.program, command.args]
+            .filter(part => part.trim())
+            .join(' ')
     }
 
-    async function run(action: () => Promise<unknown>) {
-        error = undefined
-        try {
-            await action()
-            await load()
-        } catch (err) {
-            error = await stringifyError(err)
-        }
+    function matches(command: RegisteredCommandView, search: string): boolean {
+        const fields = [
+            command.name,
+            command.description,
+            command.program,
+            command.args,
+            ...command.roles.map(role => role.name),
+        ]
+        return fields.some(field => field.toLowerCase().includes(search))
     }
 
-    async function create() {
-        await run(async () => {
-            await api.createRegisteredCommand({ registeredCommandData: draft })
-            draft = emptyDraft()
-        })
-    }
-
-    async function save(command: RegisteredCommandView) {
-        await run(() =>
-            api.updateRegisteredCommand({
-                id: command.id,
-                registeredCommandData: command,
+    function getCommands(
+        options: LoadOptions,
+    ): Observable<PaginatedResponse<RegisteredCommandView>> {
+        const search = options.search?.trim().toLowerCase() ?? ''
+        return from(commandsPromise).pipe(
+            map(commands => {
+                const items = search
+                    ? commands.filter(c => matches(c, search))
+                    : commands
+                return { items, offset: 0, total: items.length }
             }),
         )
     }
-
-    async function remove(command: RegisteredCommandView) {
-        if (confirm(`Delete command ${command.name}?`)) {
-            await run(() => api.deleteRegisteredCommand({ id: command.id }))
-        }
-    }
 </script>
 
-{#snippet fields(command: RegisteredCommandData)}
-    <fieldset disabled={!$adminPermissions.accessRolesEdit}>
-        <FormGroup floating label="Name">
-            <Input class="font-monospace" bind:value={command.name} />
-        </FormGroup>
-        <FormGroup floating label="Description">
-            <Input bind:value={command.description} />
-        </FormGroup>
-        <FormGroup floating label="Program">
-            <Input
-                class="font-monospace"
-                placeholder="/usr/bin/systemctl"
-                bind:value={command.program}
-            />
-        </FormGroup>
-        <FormGroup floating label="Arguments">
-            <Input
-                class="font-monospace"
-                placeholder="status --no-pager -- {'{unit}'}"
-                bind:value={command.args}
-            />
-        </FormGroup>
-        <FormGroup floating label="Parameters (one name = type per line)">
-            <textarea
-                class="form-control font-monospace"
-                style="height: 6rem"
-                bind:value={command.params}
-            ></textarea>
-        </FormGroup>
-    </fieldset>
+{#snippet nameCell(command: RegisteredCommandView)}
+    <strong>{command.name}</strong>
 {/snippet}
 
-<div class="container-max-md">
+{#snippet descriptionCell(command: RegisteredCommandView)}
+    {command.description}
+{/snippet}
+
+{#snippet commandLineCell(command: RegisteredCommandView)}
+    {commandLine(command)}
+{/snippet}
+
+{#snippet rolesCell(command: RegisteredCommandView)}
+    {#if command.roles.length}
+        {command.roles.map(role => role.name).join(', ')}
+    {:else}
+        <span class="badge bg-secondary">No role</span>
+    {/if}
+{/snippet}
+
+<div>
     <div class="page-summary-bar">
-        <h1>commands</h1>
+        <div>
+            <h1>commands</h1>
+            {#if count !== undefined}
+                <div class="text-muted">
+                    {count} command{count === 1 ? '' : 's'}. Roles without "any
+                    command" can run them.
+                </div>
+            {/if}
+        </div>
+        <a
+            class="btn btn-primary ms-auto"
+            href="/manage/commands/create"
+            class:disabled={!$adminPermissions.accessRolesEdit}
+            use:link
+        >
+            Add a command
+        </a>
     </div>
 
-    <p class="text-muted">
-        Roles without "any command" may run only these, as "name key=value".
-        Warpgate checks each request and sends the exact command line to the
-        target.
-    </p>
-
-    {#if error}
-        <Alert color="danger">{error}</Alert>
-    {/if}
-
-    <Loadable promise={initPromise}>
-        {#snippet children()}
-            {#each commands as command (command.id)}
-                <div class="card mb-3">
-                    <div class="card-body">
-                        {@render fields(command)}
-                        <div class="d-flex gap-2">
-                            <AsyncButton
-                                color="primary"
-                                disabled={!$adminPermissions.accessRolesEdit}
-                                click={() => save(command)}
-                            >
-                                Save
-                            </AsyncButton>
-                            <AsyncButton
-                                color="danger"
-                                disabled={!$adminPermissions.accessRolesEdit}
-                                click={() => remove(command)}
-                            >
-                                Remove
-                            </AsyncButton>
-                        </div>
-                    </div>
-                </div>
-            {:else}
-                <Alert color="info">No commands registered</Alert>
-            {/each}
+    <ItemList
+        load={getCommands}
+        {columns}
+        storageKey="admin-commands"
+        showSearch={true}
+    >
+        {#snippet header(_items, groupControls, columnControls)}
+            <ListOverflowMenu {groupControls} {columnControls} />
         {/snippet}
-    </Loadable>
-
-    {#if $adminPermissions.accessRolesEdit}
-        <h4 class="mt-4">New command</h4>
-        {@render fields(draft)}
-        <AsyncButton color="primary" click={create}>Add</AsyncButton>
-    {/if}
+        {#snippet empty()}
+            <EmptyState title="No commands registered" />
+        {/snippet}
+        {#snippet item(command, cells)}
+            <a
+                class="list-group-item list-group-item-action"
+                href="/manage/commands/{command.id}"
+                use:link
+            >
+                {@render cells(command)}
+            </a>
+        {/snippet}
+    </ItemList>
 </div>
