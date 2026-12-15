@@ -103,8 +103,9 @@
             <h1>commands</h1>
             {#if count !== undefined}
                 <div class="text-muted">
-                    {count} command{count === 1 ? '' : 's'}. Roles without "any
-                    command" can run them.
+                    {count}
+                    command{count === 1 ? '' : 's'}. Roles without "any command"
+                    can run them.
                 </div>
             {/if}
         </div>
