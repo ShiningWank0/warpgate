@@ -314,6 +314,21 @@ struct TargetLimit {
     targets: Vec<Target::Model>,
 }
 
+/// Whether a saved command runs on all targets: as the body says, else as
+/// stored, else (a new command) yes. Targets sent with a result of all
+/// targets are refused rather than dropped, so a limit cannot be lost
+fn resolved_all_targets(
+    given: Option<bool>,
+    stored: Option<bool>,
+    target_ids: Option<&[TargetId]>,
+) -> Result<bool, &'static str> {
+    let all_targets = given.or(stored).unwrap_or(true);
+    if all_targets && target_ids.is_some_and(|ids| !ids.is_empty()) {
+        return Err("target_ids needs all_targets: false");
+    }
+    Ok(all_targets)
+}
+
 /// The limit a save asks for, from the body and, for fields it leaves out,
 /// the command as stored (`None` for a new one). `Err` when a target does not
 /// exist
@@ -322,9 +337,14 @@ async fn wanted_limit(
     body: &RegisteredCommandData,
     stored: Option<&RegisteredCommand::Model>,
 ) -> Result<Result<TargetLimit, String>, WarpgateError> {
-    let all_targets = body
-        .all_targets
-        .unwrap_or_else(|| stored.is_none_or(|row| row.all_targets));
+    let all_targets = match resolved_all_targets(
+        body.all_targets,
+        stored.map(|row| row.all_targets),
+        body.target_ids.as_deref(),
+    ) {
+        Ok(all_targets) => all_targets,
+        Err(message) => return Ok(Err(message.into())),
+    };
     if all_targets {
         return Ok(Ok(TargetLimit {
             all_targets,
@@ -681,4 +701,30 @@ fn audit_command(
         actor_user_id: admin.auth.user_id(),
     }
     .emit();
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+    use warpgate_common::TargetId;
+
+    use super::resolved_all_targets;
+
+    #[test]
+    fn targets_with_all_targets_are_refused() {
+        let one = [TargetId(Uuid::new_v4())];
+        // Left out: a new command runs on all targets, an update keeps it
+        assert_eq!(resolved_all_targets(None, None, None), Ok(true));
+        assert_eq!(resolved_all_targets(None, Some(false), None), Ok(false));
+        assert_eq!(resolved_all_targets(None, Some(true), Some(&[])), Ok(true));
+        assert_eq!(
+            resolved_all_targets(Some(false), Some(true), Some(&one)),
+            Ok(false)
+        );
+        // Targets that would be dropped: sent with all targets, or left
+        // to an all-targets default
+        for (given, stored) in [(Some(true), Some(false)), (None, Some(true)), (None, None)] {
+            assert!(resolved_all_targets(given, stored, Some(&one)).is_err());
+        }
+    }
 }

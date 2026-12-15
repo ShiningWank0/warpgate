@@ -327,10 +327,34 @@ class Test:
             fetched = api.get_registered_command(created.id)
             assert fetched.all_targets is False and fetched.targets == []
 
-            # With all targets the list is not kept
+            # Targets sent with all targets are refused, not dropped: given
+            # with all_targets, or left to an all-targets default
             c = ssh_target(api)
-            saved = limit_targets(api, created, True, [c])
+            saved = limit_targets(api, created, True, [])
             assert saved.all_targets is True and saved.targets == []
+            for data in (
+                sdk.RegisteredCommandData(
+                    name=created.name,
+                    program="/usr/bin/uptime",
+                    all_targets=True,
+                    target_ids=[c.id],
+                ),
+                sdk.RegisteredCommandData(
+                    name=created.name, program="/usr/bin/uptime", target_ids=[c.id]
+                ),
+            ):
+                with pytest.raises(sdk.ApiException) as error:
+                    api.update_registered_command(created.id, data)
+                assert error.value.status == 400
+            with pytest.raises(sdk.ApiException) as error:
+                api.create_registered_command(
+                    sdk.RegisteredCommandData(
+                        name=f"w-{suffix}", program="/usr/bin/w", target_ids=[c.id]
+                    )
+                )
+            assert error.value.status == 400
+            fetched = api.get_registered_command(created.id)
+            assert fetched.all_targets is True and fetched.targets == []
             saved = api.update_registered_command(
                 created.id,
                 sdk.RegisteredCommandData(
