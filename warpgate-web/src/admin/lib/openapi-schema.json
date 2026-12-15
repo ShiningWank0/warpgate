@@ -12406,7 +12406,7 @@
           },
           "target_ids": {
             "type": "array",
-            "description": "The targets it is limited to without `all_targets` (not saved with\nit). Left out: none for a new command, unchanged for an update",
+            "description": "The targets it is limited to without `all_targets` (a non-empty list\nwith it is refused). Left out: none for a new command, unchanged for\nan update",
             "items": {
               "type": "string",
               "format": "uuid"

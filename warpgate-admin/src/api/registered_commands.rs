@@ -189,8 +189,9 @@ struct RegisteredCommandData {
     /// Runs on every target of its roles. Left out: on for a new command,
     /// unchanged for an update
     all_targets: Option<bool>,
-    /// The targets it is limited to without `all_targets` (not saved with
-    /// it). Left out: none for a new command, unchanged for an update
+    /// The targets it is limited to without `all_targets` (a non-empty list
+    /// with it is refused). Left out: none for a new command, unchanged for
+    /// an update
     target_ids: Option<Vec<TargetId>>,
 }
 
