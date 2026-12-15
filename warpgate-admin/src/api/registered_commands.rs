@@ -10,11 +10,16 @@ use std::collections::{HashMap, HashSet};
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
 use poem_openapi::{ApiResponse, Object, OpenApi};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, SqlErr};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
+    SqlErr,
+};
 use uuid::Uuid;
-use warpgate_common::{AdminPermission, RoleId, WarpgateError};
+use warpgate_common::{AdminPermission, RoleId, TargetId, WarpgateError};
 use warpgate_core::logging::AuditEvent;
-use warpgate_db_entities::{RegisteredCommand, Role, RoleCommand, begin_write};
+use warpgate_db_entities::{
+    CommandTarget, RegisteredCommand, Role, RoleCommand, Target, begin_write,
+};
 use warpgate_named_ops::Command;
 
 use super::AdminContext;
@@ -23,6 +28,8 @@ use super::AdminContext;
 const MAX_DESCRIPTION_LEN: usize = 1000;
 /// Longest `args` or `params` text accepted
 const MAX_DEFINITION_LEN: usize = 8192;
+/// Most targets one command may be limited to
+const MAX_COMMAND_TARGETS: usize = 1000;
 
 #[derive(Object)]
 struct RegisteredCommandView {
@@ -39,6 +46,11 @@ struct RegisteredCommandView {
     params: String,
     /// Roles the command is assigned to, by name
     roles: Vec<RegisteredCommandRole>,
+    /// Runs on every target of its roles. Off: only on `targets`, and on
+    /// none when it is empty
+    all_targets: bool,
+    /// The targets it is limited to, by name (empty with `all_targets`)
+    targets: Vec<RegisteredCommandTarget>,
 }
 
 #[derive(Object, Clone)]
@@ -47,8 +59,18 @@ struct RegisteredCommandRole {
     name: String,
 }
 
+#[derive(Object, Clone)]
+struct RegisteredCommandTarget {
+    id: TargetId,
+    name: String,
+}
+
 impl RegisteredCommandView {
-    fn new(row: RegisteredCommand::Model, roles: Vec<RegisteredCommandRole>) -> Self {
+    fn new(
+        row: RegisteredCommand::Model,
+        roles: Vec<RegisteredCommandRole>,
+        targets: Vec<RegisteredCommandTarget>,
+    ) -> Self {
         Self {
             id: row.id,
             name: row.name,
@@ -57,8 +79,48 @@ impl RegisteredCommandView {
             args: row.args,
             params: row.params,
             roles,
+            all_targets: row.all_targets,
+            targets,
         }
     }
+}
+
+/// The targets each limited command is limited to, sorted by name: two
+/// queries however many commands there are. `command` limits it to one
+/// command.
+async fn command_targets(
+    db: &impl ConnectionTrait,
+    command: Option<Uuid>,
+) -> Result<HashMap<Uuid, Vec<RegisteredCommandTarget>>, WarpgateError> {
+    let mut query = CommandTarget::Entity::find();
+    if let Some(command) = command {
+        query = query.filter(CommandTarget::Column::CommandId.eq(command));
+    }
+    let links = query.all(db).await?;
+    let target_ids: HashSet<TargetId> = links.iter().map(|link| link.target_id).collect();
+    let names: HashMap<TargetId, String> = Target::Entity::find()
+        .filter(Target::Column::Id.is_in(target_ids))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|target| (target.id, target.name))
+        .collect();
+    let mut targets: HashMap<Uuid, Vec<RegisteredCommandTarget>> = HashMap::new();
+    for link in links {
+        if let Some(name) = names.get(&link.target_id) {
+            targets
+                .entry(link.command_id)
+                .or_default()
+                .push(RegisteredCommandTarget {
+                    id: link.target_id,
+                    name: name.clone(),
+                });
+        }
+    }
+    for list in targets.values_mut() {
+        list.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    }
+    Ok(targets)
 }
 
 /// The roles of each command that has any, sorted by name: two queries
@@ -98,7 +160,7 @@ async fn command_roles(
     Ok(roles)
 }
 
-/// One command with its roles
+/// One command with its roles and targets
 async fn command_view(
     db: &impl sea_orm::ConnectionTrait,
     row: RegisteredCommand::Model,
@@ -107,7 +169,11 @@ async fn command_view(
         .await?
         .remove(&row.id)
         .unwrap_or_default();
-    Ok(RegisteredCommandView::new(row, roles))
+    let targets = command_targets(db, Some(row.id))
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    Ok(RegisteredCommandView::new(row, roles, targets))
 }
 
 #[derive(Object)]
@@ -120,6 +186,12 @@ struct RegisteredCommandData {
     args: String,
     #[oai(default)]
     params: String,
+    /// Runs on every target of its roles. Left out: on for a new command,
+    /// unchanged for an update
+    all_targets: Option<bool>,
+    /// The targets it is limited to without `all_targets` (not saved with
+    /// it). Left out: none for a new command, unchanged for an update
+    target_ids: Option<Vec<TargetId>>,
 }
 
 impl RegisteredCommandData {
@@ -134,6 +206,13 @@ impl RegisteredCommandData {
             return Err(format!(
                 "args and params: at most {MAX_DEFINITION_LEN} characters each"
             ));
+        }
+        if self
+            .target_ids
+            .as_ref()
+            .is_some_and(|ids| ids.len() > MAX_COMMAND_TARGETS)
+        {
+            return Err(format!("targets: at most {MAX_COMMAND_TARGETS}"));
         }
         Command::parse(&self.name, &self.program, &self.args, &self.params)
             .map(|_| ())
@@ -228,6 +307,91 @@ async fn role_commands_view(
     })
 }
 
+/// What a command runs on after a save
+struct TargetLimit {
+    all_targets: bool,
+    /// Sorted by name; empty with `all_targets`
+    targets: Vec<Target::Model>,
+}
+
+/// The limit a save asks for, from the body and, for fields it leaves out,
+/// the command as stored (`None` for a new one). `Err` when a target does not
+/// exist
+async fn wanted_limit(
+    db: &impl ConnectionTrait,
+    body: &RegisteredCommandData,
+    stored: Option<&RegisteredCommand::Model>,
+) -> Result<Result<TargetLimit, String>, WarpgateError> {
+    let all_targets = body
+        .all_targets
+        .unwrap_or_else(|| stored.is_none_or(|row| row.all_targets));
+    if all_targets {
+        return Ok(Ok(TargetLimit {
+            all_targets,
+            targets: vec![],
+        }));
+    }
+    let (ids, given): (HashSet<TargetId>, bool) = match (&body.target_ids, stored) {
+        (Some(ids), _) => (ids.iter().copied().collect(), true),
+        (None, Some(row)) => (
+            CommandTarget::Entity::find()
+                .filter(CommandTarget::Column::CommandId.eq(row.id))
+                .all(db)
+                .await?
+                .into_iter()
+                .map(|link| link.target_id)
+                .collect(),
+            false,
+        ),
+        (None, None) => (HashSet::new(), false),
+    };
+    let targets = Target::Entity::find()
+        .filter(Target::Column::Id.is_in(ids.iter().copied()))
+        .order_by_asc(Target::Column::Name)
+        .all(db)
+        .await?;
+    // A stored row whose target is gone is dropped: the list only shrinks
+    if given && targets.len() != ids.len() {
+        return Ok(Err("a target does not exist".into()));
+    }
+    Ok(Ok(TargetLimit {
+        all_targets,
+        targets,
+    }))
+}
+
+/// Replaces the command's target rows with `limit`'s
+async fn save_limit(
+    db: &impl ConnectionTrait,
+    command: Uuid,
+    limit: &TargetLimit,
+) -> Result<(), WarpgateError> {
+    CommandTarget::Entity::delete_many()
+        .filter(CommandTarget::Column::CommandId.eq(command))
+        .exec(db)
+        .await?;
+    for target in &limit.targets {
+        CommandTarget::ActiveModel {
+            command_id: Set(command),
+            target_id: Set(target.id),
+        }
+        .insert(db)
+        .await?;
+    }
+    Ok(())
+}
+
+fn limit_view(limit: &TargetLimit) -> Vec<RegisteredCommandTarget> {
+    limit
+        .targets
+        .iter()
+        .map(|target| RegisteredCommandTarget {
+            id: target.id,
+            name: target.name.clone(),
+        })
+        .collect()
+}
+
 pub struct Api;
 
 #[OpenApi]
@@ -244,11 +408,13 @@ impl Api {
             .all(db)
             .await?;
         let mut roles = command_roles(db, None).await?;
+        let mut targets = command_targets(db, None).await?;
         Ok(ListResponse::Ok(Json(
             rows.into_iter()
                 .map(|row| {
                     let command_roles = roles.remove(&row.id).unwrap_or_default();
-                    RegisteredCommandView::new(row, command_roles)
+                    let command_targets = targets.remove(&row.id).unwrap_or_default();
+                    RegisteredCommandView::new(row, command_roles, command_targets)
                 })
                 .collect(),
         )))
@@ -285,6 +451,11 @@ impl Api {
         if let Err(message) = body.check() {
             return Ok(SaveResponse::BadRequest(Json(message)));
         }
+        let txn = begin_write(&admin.services().db).await?;
+        let limit = match wanted_limit(&txn, &body, None).await? {
+            Ok(limit) => limit,
+            Err(message) => return Ok(SaveResponse::BadRequest(Json(message))),
+        };
         let row = RegisteredCommand::ActiveModel {
             id: Set(Uuid::new_v4()),
             name: Set(body.name.clone()),
@@ -292,15 +463,19 @@ impl Api {
             program: Set(body.program.clone()),
             args: Set(body.args.clone()),
             params: Set(body.params.clone()),
+            all_targets: Set(limit.all_targets),
         };
-        let row = match row.insert(&admin.services().db).await {
+        let row = match row.insert(&txn).await {
             Ok(row) => row,
             Err(error) => return name_taken(error),
         };
-        audit_command(&admin, "created", &row);
+        save_limit(&txn, row.id, &limit).await?;
+        txn.commit().await?;
+        audit_command(&admin, "created", &row, &limit);
         Ok(SaveResponse::Ok(Json(RegisteredCommandView::new(
             row,
             vec![],
+            limit_view(&limit),
         ))))
     }
 
@@ -320,8 +495,16 @@ impl Api {
             return Ok(SaveResponse::BadRequest(Json(message)));
         }
         let db = &admin.services().db;
-        let Some(before) = RegisteredCommand::Entity::find_by_id(id.0).one(db).await? else {
+        let txn = begin_write(db).await?;
+        let Some(before) = RegisteredCommand::Entity::find_by_id(id.0)
+            .one(&txn)
+            .await?
+        else {
             return Ok(SaveResponse::NotFound);
+        };
+        let limit = match wanted_limit(&txn, &body, Some(&before)).await? {
+            Ok(limit) => limit,
+            Err(message) => return Ok(SaveResponse::BadRequest(Json(message))),
         };
         let mut row: RegisteredCommand::ActiveModel = before.into();
         row.name = Set(body.name.clone());
@@ -329,12 +512,16 @@ impl Api {
         row.program = Set(body.program.clone());
         row.args = Set(body.args.clone());
         row.params = Set(body.params.clone());
-        let row = match row.update(db).await {
+        row.all_targets = Set(limit.all_targets);
+        let row = match row.update(&txn).await {
             Ok(row) => row,
             Err(error) => return name_taken(error),
         };
-        audit_command(&admin, "updated", &row);
-        Ok(SaveResponse::Ok(Json(command_view(db, row).await?)))
+        save_limit(&txn, row.id, &limit).await?;
+        let view = command_view(&txn, row.clone()).await?;
+        txn.commit().await?;
+        audit_command(&admin, "updated", &row, &limit);
+        Ok(SaveResponse::Ok(Json(view)))
     }
 
     #[oai(
@@ -362,11 +549,35 @@ impl Api {
             .filter(RoleCommand::Column::CommandId.eq(row.id))
             .exec(&txn)
             .await?;
+        // The limit as it was, for the record
+        let limit = TargetLimit {
+            all_targets: row.all_targets,
+            targets: if row.all_targets {
+                vec![]
+            } else {
+                let ids: Vec<TargetId> = CommandTarget::Entity::find()
+                    .filter(CommandTarget::Column::CommandId.eq(row.id))
+                    .all(&txn)
+                    .await?
+                    .into_iter()
+                    .map(|link| link.target_id)
+                    .collect();
+                Target::Entity::find()
+                    .filter(Target::Column::Id.is_in(ids))
+                    .order_by_asc(Target::Column::Name)
+                    .all(&txn)
+                    .await?
+            },
+        };
+        CommandTarget::Entity::delete_many()
+            .filter(CommandTarget::Column::CommandId.eq(row.id))
+            .exec(&txn)
+            .await?;
         RegisteredCommand::Entity::delete_by_id(row.id)
             .exec(&txn)
             .await?;
         txn.commit().await?;
-        audit_command(&admin, "deleted", &row);
+        audit_command(&admin, "deleted", &row, &limit);
         Ok(DeleteResponse::Deleted)
     }
 
@@ -448,7 +659,12 @@ impl Api {
     }
 }
 
-fn audit_command(admin: &AdminContext, action: &'static str, row: &RegisteredCommand::Model) {
+fn audit_command(
+    admin: &AdminContext,
+    action: &'static str,
+    row: &RegisteredCommand::Model,
+    limit: &TargetLimit,
+) {
     AuditEvent::RegisteredCommandChanged {
         action,
         command_id: row.id,
@@ -456,6 +672,12 @@ fn audit_command(admin: &AdminContext, action: &'static str, row: &RegisteredCom
         program: row.program.clone(),
         args: row.args.clone(),
         params: row.params.clone(),
+        all_targets: limit.all_targets,
+        targets: limit
+            .targets
+            .iter()
+            .map(|target| (target.id, target.name.clone()))
+            .collect(),
         actor_user_id: admin.auth.user_id(),
     }
     .emit();
