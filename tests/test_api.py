@@ -347,6 +347,12 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         expected_statuses={200},
     ),
     AdminApiTestCase(
+        id="get_registered_command",
+        permission=None,
+        call=lambda api, r: api.get_registered_command_with_http_info(r["command_id"]),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
         id="create_registered_command",
         permission="access_roles_edit",
         call=lambda api, r: api.create_registered_command_with_http_info(

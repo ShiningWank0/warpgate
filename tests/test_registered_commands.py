@@ -6,6 +6,8 @@ import subprocess
 import time
 from uuid import uuid4
 
+import pytest
+
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
 from .test_ssh_proto import common_args
@@ -190,3 +192,43 @@ class Test:
         with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
             set_commands(api, role, True, [])
         assert run("echo any-command")[:2] == (0, b"any-command\n")
+
+    def test_command_roles(self, shared_wg: WarpgateProcess):
+        suffix = uuid4().hex[:8]
+        with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
+            created = command(api, f"uptime-{suffix}", "/usr/bin/uptime")
+            assert created.roles == []
+            assert api.get_registered_command(created.id).roles == []
+
+            # Listed by name, whatever the order of assignment
+            second = api.create_role(sdk.RoleDataRequest(name=f"b-{suffix}"))
+            first = api.create_role(sdk.RoleDataRequest(name=f"a-{suffix}"))
+            set_commands(api, second, False, [created])
+            set_commands(api, first, True, [created])
+            other = api.create_role(sdk.RoleDataRequest(name=f"c-{suffix}"))
+            set_commands(api, other, True, [])
+
+            expected = [(first.id, first.name), (second.id, second.name)]
+            fetched = api.get_registered_command(created.id)
+            assert fetched.name == created.name
+            assert [(r.id, r.name) for r in fetched.roles] == expected
+            listed = next(
+                c for c in api.get_registered_commands() if c.id == created.id
+            )
+            assert [(r.id, r.name) for r in listed.roles] == expected
+            updated = api.update_registered_command(
+                created.id,
+                sdk.RegisteredCommandData(
+                    name=created.name, description="changed", program="/usr/bin/uptime"
+                ),
+            )
+            assert [(r.id, r.name) for r in updated.roles] == expected
+
+            set_commands(api, second, False, [])
+            assert [r.id for r in api.get_registered_command(created.id).roles] == [
+                first.id
+            ]
+
+            with pytest.raises(sdk.ApiException) as error:
+                api.get_registered_command(str(uuid4()))
+            assert error.value.status == 404

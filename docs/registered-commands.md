@@ -45,7 +45,8 @@ GitOps のマニフェストはこれらの設定を扱いません。プロバ�
 ## 登録コマンドの定義
 
 管理画面の「Commands」のページか、管理 API の `GET`/`POST /commands`、
-`PUT`/`DELETE /command/:id` で登録します。変更にはロールを編集する権限が要り、
+`GET`/`PUT`/`DELETE /command/:id` で登録します。`GET` の応答には、そのコマンドを
+割り当てたロール（id と名前）が入ります。変更にはロールを編集する権限が要り、
 監査イベント `RegisteredCommandChanged1` が残ります。
 
 | 項目 | 例 | 意味 |
