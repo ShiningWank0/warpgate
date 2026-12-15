@@ -6,6 +6,7 @@
     import DelayedSpinner from 'common/DelayedSpinner.svelte'
     import { stringifyError } from 'common/errors'
     import EncryptedRecording from './EncryptedRecording.svelte'
+    import HttpRecording from './HttpRecording.svelte'
     import KubernetesRecording from './KubernetesRecording.svelte'
 
     interface Props {
@@ -63,5 +64,8 @@
     {/if}
     {#if recording?.kind === RecordingKind.Kubernetes}
         <KubernetesRecording {recording} />
+    {/if}
+    {#if recording?.kind === RecordingKind.Http}
+        <HttpRecording {recording} />
     {/if}
 {/if}

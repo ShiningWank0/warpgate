@@ -72,9 +72,9 @@ jobs:
   verify-secret-masking:
     name: Kani proofs of the secret masker
     runs-on: ubuntu-24.04
-    # Above the 50 min worst case of the per-run limits in security/kani/check.sh
+    # Above the 80 min worst case of the per-run limits in security/kani/check.sh
     # with KANI_SUITE=mask.
-    timeout-minutes: 60
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -100,9 +100,9 @@ jobs:
   verify-recording-gate:
     name: Kani proofs of the recording encryption gate
     runs-on: ubuntu-24.04
-    # Above the 35 min worst case of the per-run limits in security/kani/check.sh
+    # Above the 60 min worst case of the per-run limits in security/kani/check.sh
     # with KANI_SUITE=recording.
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
         with:

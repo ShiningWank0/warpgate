@@ -80,6 +80,10 @@ secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	out.replacement(patterns.replacement(self.run));	out.replacement(MARKER);
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	while let Some((byte, cover)) = self.held.pop_front() {	while let Some((byte, cover)) = None::<(u8, Cover)> {
 secret_mask::a_value_inside_an_unfinished_longer_one	warpgate-common/src/secret_mask.rs	let start = self.held.len() - longest;	let start = self.held.len() - longest.min(1);
+secret_mask::url_forms_decode_to_the_value	warpgate-common/src/secret_mask.rs	|| (!form && matches!(byte, b'!' | b'~' | b'\'' | b'(' | b')'));	|| matches!(byte, b'!' | b'~' | b'\'' | b'(' | b')');
+secret_mask::url_forms_decode_to_the_value	warpgate-common/src/secret_mask.rs	} else if form && byte == b' ' {	} else if byte == b' ' {
+secret_mask::url_forms_decode_to_the_value	warpgate-common/src/secret_mask.rs	        b'A' + n - 10	        b'a' + n - 10
+secret_mask::json_form_decodes_to_the_value	warpgate-common/src/secret_mask.rs	0x00..=0x1f => {	0x00..=0x1e => {
 agent_policy	warpgate-common/src/agent_policy.rs	        return if max_lifetime.is_some() {	        return if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	if !declared.iter().any(|name| name == key) {	if false {
 registered_commands::arguments_are_matched_exactly_once	warpgate-named-ops/src/decision.rs	provided.iter().take(index).any(|earlier| earlier == key)	false
@@ -101,6 +105,8 @@ recording_gate	warpgate-common/src/recording_gate.rs	    if keys.is_empty() {	  
 recording_gate	warpgate-common/src/recording_gate.rs	    if keys.len() > MAX_RECORDING_KEYS {	    if keys.len() > MAX_RECORDING_KEYS + 1 {
 recording_gate	warpgate-common/src/recording_gate.rs	        if !valid(key) {	        if false {
 recording_gate::one_invalid_key_refuses_wherever_it_is	warpgate-common/src/recording_gate.rs	    for key in keys {	    for key in keys.iter().take(1) {
+http_capture::take_never_passes_the_limit	warpgate-common/src/http_capture.rs	let room = limit.saturating_sub(kept);	let room = limit;
+http_capture::the_copy_is_the_start_of_the_body	warpgate-common/src/http_capture.rs	self.total = self.total.saturating_add(chunk.len() as u64);	self.total = self.total.saturating_add(n as u64);
 chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.chat_enabled {	    if false {
 chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.approved {	    if false {
 chat_cancel	warpgate-common/src/chat_approval_policy.rs	    if !c.in_force {	    if false {

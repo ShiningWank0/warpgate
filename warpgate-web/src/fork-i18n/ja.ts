@@ -1510,6 +1510,12 @@ const ja: Record<string, string> = {
     'No body': 'ボディなし',
     // admin/status/KubernetesRecording.svelte
     'Show more': 'さらに表示',
+    // admin/status/HttpRecording.svelte
+    'What is recorded': '記録する内容',
+    'No response': '応答なし',
+    Body: '本体',
+    'Truncated ({0} bytes in all)': '途中まで（全体 {0} バイト）',
+    '{0} bytes': '{0} バイト',
     // admin/status/LoginProtection.svelte
     Retry: '再試行',
     'blocked IPs': 'ブロック中の IP',
@@ -2035,6 +2041,17 @@ const ja: Record<string, string> = {
     'HTTP protocol': 'HTTP プロトコル',
     'HTTP/1.1 and HTTP/2': 'HTTP/1.1 と HTTP/2',
     'HTTP/3 is not supported.': 'HTTP/3 には対応していません。',
+    Recording: '録画',
+    "Each request is one line: time, method, path and query, request headers, the first 64 KiB of the request body, and the response's status, `Content-Type` and length.":
+        '1 リクエストを 1 行に記録します：時刻、メソッド、パスとクエリ、リクエストのヘッダー、リクエストの本体の先頭 64 KiB、応答のステータス・`Content-Type`・長さ。',
+    'Not recorded: response bodies, WebSocket frames (a WebSocket is its upgrade request only), the values of `Cookie`, `Authorization` and `X-Warpgate-*`, and the value of `warpgate-ticket` in the query.':
+        '記録しないもの：応答の本体、WebSocket のフレーム（WebSocket はアップグレードのリクエストだけ）、`Cookie`・`Authorization`・`X-Warpgate-*` の値、クエリの `warpgate-ticket` の値。',
+    'Registered secret values are masked, also as a form, a URL or a JSON string writes them.':
+        '登録したシークレットの値はマスクします。フォーム、URL、JSON の文字列に書かれた形も対象です。',
+    'A body is shown as text when it is UTF-8, otherwise as base64. A cut body is marked, with its full length.':
+        '本体は UTF-8 なら文字として、そうでなければ base64 で表示します。途中で切った本体には、その印と全体の長さが付きます。',
+    'While 64 requests on one node have their body copied, another request with a body is refused with 503. Any request is refused with 503 while 256 requests on one node wait for their line to be written.':
+        '1 つのノードで 64 件のリクエストの本体を写している間は、本体のある別のリクエストを 503 で断ります。1 つのノードで 256 件のリクエストの行を書き終えていない間は、どのリクエストも 503 で断ります。',
     'API token': 'API トークン',
     'Warpgate authenticates against the target using `caching_sha2_password`, `sha256_password` or `mysql_native_password`.':
         'Warpgate は `caching_sha2_password`、`sha256_password`、または `mysql_native_password` でターゲットに認証します。',
@@ -2135,8 +2152,8 @@ const ja: Record<string, string> = {
         '任意のコマンドかマスクなしの間は常にオン',
     // gateway/docs/protocolInfo.ts: recording-encryption
     'What is encrypted': '暗号化するもの',
-    'With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.':
-        '暗号化を有効にすると、新しい録画のファイル（端末、ポートフォワードの通信、デスクトップ、Kubernetes）はすべて、登録した各鍵あてに暗号化した age のファイルを tar にまとめた形で保存します。どちらの秘密鍵でも読めます。',
+    'With encryption on, every file of a new recording (terminal, port-forward traffic, desktop, Kubernetes, HTTP) is stored as a tar archive of age files encrypted to each registered key. Either private key reads it.':
+        '暗号化を有効にすると、新しい録画のファイル（端末、ポートフォワードの通信、デスクトップ、Kubernetes、HTTP）はすべて、登録した各鍵あてに暗号化した age のファイルを tar にまとめた形で保存します。どちらの秘密鍵でも読めます。',
     'Warpgate holds only the public keys and cannot read a finished recording. What is encrypted is what would have been written: secret masking happens first.':
         'Warpgate が持つのは公開鍵だけなので、書き終えた録画を読めません。暗号化するのは、書くはずだった内容です。シークレットのマスクは暗号化の前に行います。',
     "The audit log, other logs and the session list are not encrypted. A recording's description (for a port forward, its host and port) stays readable.":
@@ -2162,8 +2179,8 @@ const ja: Record<string, string> = {
         '暗号化が有効なとき、暗号化した録画を始められないセッション（鍵がない、鍵が壊れている、保存先に書けないなど）は拒否します。',
     'SSH and Web SSH also end a session whose recording fails to write later.':
         'SSH と Web SSH では、録画の書き込みが後で失敗したときも、そのセッションを終えます。',
-    'Known limit: RDP, VNC, web desktop and Kubernetes keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.':
-        '既知の制限：RDP、VNC、Web デスクトップ、Kubernetes では、後で書き込みに失敗したとき、暗号化しないときと同じく、録画せずにセッションを続けます。平文を書くことはありません。',
+    'Known limit: RDP, VNC, web desktop, Kubernetes and HTTP keep a session going after a later write failure, unrecorded, as they do without encryption. Nothing is written in the clear.':
+        '既知の制限：RDP、VNC、Web デスクトップ、Kubernetes、HTTP では、後で書き込みに失敗したとき、暗号化しないときと同じく、録画せずにセッションを続けます。平文を書くことはありません。',
     'Live view': 'ライブ表示',
     'A running encrypted recording can be watched from the moment you open it. Nothing earlier is shown: a terminal starts blank.':
         '録画中の暗号化した録画は、開いた時点から見られます。それより前は表示しません。端末は空の画面から始まります。',

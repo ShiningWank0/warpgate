@@ -16,6 +16,7 @@ use warpgate_db_entities::HttpSession;
 
 use crate::common::{PROTOCOL_NAME, SessionExt};
 use crate::middleware::ticket::{TicketSessionKey, ticket_session_key};
+use crate::recording::TargetRecordings;
 use crate::session_handle::{HttpSessionHandle, SessionHandleCommand};
 
 /// The node's view of one user session. Removing the entry fires its
@@ -31,6 +32,9 @@ struct SessionEntry {
     /// Set for a [`TemporaryTicketSession`]: the key this entry is indexed
     /// under in `ticket_sessions`, so removing it clears the index too.
     ticket_key: Option<TicketSessionKey>,
+    /// The recordings of the session's targets on this node. A target's
+    /// recording ends once the entry is removed and its last request is done.
+    recordings: Arc<TargetRecordings>,
 }
 
 fn is_session_expired(
@@ -288,6 +292,7 @@ impl SessionStore {
                 last_activity: Instant::now(),
                 keepalive: Weak::new(),
                 ticket_key,
+                recordings: Arc::default(),
             },
         );
         if let Some(key) = ticket_key {
@@ -340,6 +345,12 @@ impl SessionStore {
         self.sessions
             .get(&id)
             .map(|entry| entry.close_sender.subscribe())
+    }
+
+    /// The recordings of the session's targets on this node. `None` only for
+    /// a session this node holds no entry for.
+    pub fn recordings_by_id(&self, id: UserSessionId) -> Option<Arc<TargetRecordings>> {
+        self.sessions.get(&id).map(|entry| entry.recordings.clone())
     }
 
     /// Get a token that prevents the session from getting cleaned up

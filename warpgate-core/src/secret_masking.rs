@@ -115,6 +115,13 @@ pub fn mask_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+/// [`mask_bytes`] for the start of a longer stream whose rest is cut off:
+/// what may be the start of a value at its end is left out
+/// ([`Patterns::mask_start`])
+pub fn mask_start_bytes(bytes: &[u8]) -> Vec<u8> {
+    current().patterns.mask_start(bytes)
+}
+
 /// The masking state of one stream (one direction of one channel). It
 /// follows the registry: when the patterns change, what it holds is matched
 /// again against the new ones.

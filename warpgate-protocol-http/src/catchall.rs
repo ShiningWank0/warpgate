@@ -63,14 +63,17 @@ pub async fn catchall_endpoint(
         ));
     };
 
-    let (handle, close_rx) = {
+    let (handle, close_rx, recordings) = {
         let mut store = session_store.lock().await;
         let handle = store.handle_for_request(req, &unauthenticated_ctx).await?;
         let id = handle.lock().await.user_session_id();
         let close_rx = store.close_receiver_by_id(id).ok_or_else(|| {
             poem::Error::from_status(poem::http::StatusCode::INTERNAL_SERVER_ERROR)
         })?;
-        (handle, close_rx)
+        let recordings = store.recordings_by_id(id).ok_or_else(|| {
+            poem::Error::from_status(poem::http::StatusCode::INTERNAL_SERVER_ERROR)
+        })?;
+        (handle, close_rx, recordings)
     };
 
     // start_target_session already sets/checks session user info
@@ -102,11 +105,13 @@ pub async fn catchall_endpoint(
         .ok()
         .map(|keepalive| keepalive.guard());
 
+    let recording = recordings.for_target(admitted.id());
+
     // `session` field is UserSession, not this
     let span = info_span!("", target_session=%admitted.id(), target=%admitted.target().name);
 
     Ok(match ws {
-        Some(ws) => proxy_websocket_request(req, ws, &ctx, admitted, close_rx)
+        Some(ws) => proxy_websocket_request(req, ws, &ctx, admitted, &recording, close_rx)
             .instrument(span)
             .await?
             .into_response(),
@@ -116,6 +121,7 @@ pub async fn catchall_endpoint(
             body,
             *http_client_cache,
             admitted,
+            &recording,
             close_rx,
             keepalive_guard,
         )

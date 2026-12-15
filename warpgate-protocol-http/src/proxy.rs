@@ -35,6 +35,9 @@ use warpgate_web::lookup_built_file;
 
 use crate::client_cache::{HttpClientCache, build_client};
 use crate::common::{SESSION_COOKIE_NAME, SessionExt};
+use crate::recording::{
+    CaptureSlots, RecordedBodyStream, ResponseHead, ResponseRecord, TargetRecording,
+};
 
 /// Injecting the embedded UI needs the whole page in memory. A larger page is
 /// passed through unmodified.
@@ -398,9 +401,24 @@ pub async fn proxy_normal_request(
     body: Body,
     client_cache: &HttpClientCache,
     admitted: AdmittedTarget<TargetHTTPOptions>,
+    recording: &Arc<TargetRecording>,
     mut close_rx: broadcast::Receiver<()>,
     keepalive_guard: Option<SessionKeepaliveGuard>,
 ) -> poem::Result<Response> {
+    let has_body = req.headers().contains_key(http::header::CONTENT_LENGTH)
+        || req.headers().contains_key(http::header::TRANSFER_ENCODING);
+    // Before anything reaches the target: a request whose recording cannot
+    // start encrypted is refused here
+    let exchange = recording
+        .begin(
+            req,
+            has_body,
+            &ctx.services().recordings,
+            CaptureSlots::shared(),
+        )
+        .await?;
+    let response_record = ResponseRecord::new(exchange.clone());
+
     let options = admitted.specific_target().options().clone();
     let uri = construct_uri(req, &options, false)?;
 
@@ -424,22 +442,35 @@ pub async fn proxy_normal_request(
         client_request = client_request.header(http::header::AUTHORIZATION, authorization_header);
     }
 
-    if req.headers().contains_key(http::header::CONTENT_LENGTH)
-        || req.headers().contains_key(http::header::TRANSFER_ENCODING)
-    {
-        client_request = client_request.body(reqwest::Body::wrap_stream(body.into_bytes_stream()));
+    if has_body {
+        // Streamed through as it arrives; the recording copies its start
+        let body = Box::pin(body.into_bytes_stream());
+        client_request = client_request.body(match exchange {
+            Some(exchange) => reqwest::Body::wrap_stream(RecordedBodyStream::new(body, exchange)),
+            None => reqwest::Body::wrap_stream(body),
+        });
     }
 
     let client_request = client_request.build().context("Could not build request")?;
     let client_response = tokio::select! {
         result = client.execute(client_request) => {
-            result.map_err(poem::error::BadGateway)?
+            match result {
+                Ok(response) => response,
+                Err(error) => {
+                    response_record.respond(None).await;
+                    return Err(poem::error::BadGateway(error));
+                }
+            }
         }
         _ = close_rx.recv() => {
+            response_record.respond(None).await;
             return Err(poem::Error::from_status(StatusCode::GONE));
         }
     };
     let status = client_response.status();
+    response_record
+        .respond(Some(ResponseHead::of(status, client_response.headers())))
+        .await;
 
     let mut response: Response = "".into();
 
@@ -550,16 +581,35 @@ pub async fn proxy_websocket_request(
     ws: WebSocket,
     ctx: &AuthenticatedRequestContext,
     admitted: AdmittedTarget<TargetHTTPOptions>,
+    recording: &Arc<TargetRecording>,
     close_rx: broadcast::Receiver<()>,
 ) -> poem::Result<impl IntoResponse> {
+    // Only the upgrade request is recorded, not the frames that follow
+    let exchange = recording
+        .begin(
+            req,
+            false,
+            &ctx.services().recordings,
+            CaptureSlots::shared(),
+        )
+        .await?;
+    let response_record = ResponseRecord::new(exchange);
     let options = admitted.specific_target().options().clone();
     let uri = construct_uri(req, &options, true)?;
-    proxy_ws_inner(req, ws, uri.clone(), ctx, options, close_rx)
-        .await
-        .map_err(|error| {
-            tracing::error!(?uri, ?error, "WebSocket proxy failed");
-            error
-        })
+    proxy_ws_inner(
+        req,
+        ws,
+        uri.clone(),
+        ctx,
+        options,
+        response_record,
+        close_rx,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(?uri, ?error, "WebSocket proxy failed");
+        error
+    })
 }
 
 /// Remove the username/password from the URL before using it for the Host header
@@ -598,6 +648,7 @@ async fn proxy_ws_inner(
     uri: Uri,
     ctx: &AuthenticatedRequestContext,
     options: TargetHTTPOptions,
+    response_record: ResponseRecord,
     mut close_rx: broadcast::Receiver<()>,
 ) -> poem::Result<impl IntoResponse> {
     let keepalive_guard = Data::<&SessionKeepalive>::from_request_without_body(req)
@@ -647,11 +698,24 @@ async fn proxy_ws_inner(
         Some(connector),
     );
     let (client, client_response) = tokio::select! {
-        result = connect => result.map_err(poem::error::BadGateway)?,
+        result = connect => match result {
+            Ok(connected) => connected,
+            Err(error) => {
+                response_record.respond(None).await;
+                return Err(poem::error::BadGateway(error));
+            }
+        },
         _ = close_rx.recv() => {
+            response_record.respond(None).await;
             return Err(poem::Error::from_status(StatusCode::GONE));
         }
     };
+    response_record
+        .respond(Some(ResponseHead::of(
+            client_response.status(),
+            client_response.headers(),
+        )))
+        .await;
 
     tracing::info!("{:?} {:?} - WebSocket", client_response.status(), uri);
 
