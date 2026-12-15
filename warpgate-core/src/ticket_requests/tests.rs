@@ -559,6 +559,7 @@ async fn add_command(db: &DatabaseConnection, role: RoleId, name: &str, args: &s
         program: Set("/usr/bin/systemctl".into()),
         args: Set(args.into()),
         params: Set("unit = unit".into()),
+        all_targets: Set(true),
     }
     .insert(db)
     .await

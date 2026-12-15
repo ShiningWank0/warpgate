@@ -28,6 +28,9 @@ pub struct Model {
     /// One `name type` per line
     #[sea_orm(column_type = "Text")]
     pub params: String,
+    /// Runs on every target its roles include. Off: only on the targets in
+    /// `command_targets`, and on none when there are none
+    pub all_targets: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

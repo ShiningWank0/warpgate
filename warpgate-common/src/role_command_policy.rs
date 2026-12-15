@@ -54,6 +54,16 @@ pub const fn command_permitted(any_command: bool, registered_for_user: bool) -> 
     any_command || registered_for_user
 }
 
+/// Whether a registered command that a role assigns may run on the target.
+/// `all_targets`: the command is not limited to some targets.
+/// `target_listed`: the target is one the command is limited to. Without
+/// `all_targets`, a command limited to no target runs nowhere. This only
+/// narrows what the roles allow; a role with "any command" does not use
+/// registered commands and is not affected
+pub const fn runs_on_target(all_targets: bool, target_listed: bool) -> bool {
+    all_targets || target_listed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +112,14 @@ mod tests {
         assert!(!command_permitted(false, false));
         assert!(command_permitted(false, true));
         assert!(command_permitted(true, false));
+    }
+
+    #[test]
+    fn a_command_limited_to_targets_runs_only_on_them() {
+        assert!(runs_on_target(true, false));
+        assert!(runs_on_target(true, true));
+        assert!(runs_on_target(false, true));
+        // Limited to other targets, or to none
+        assert!(!runs_on_target(false, false));
     }
 }
