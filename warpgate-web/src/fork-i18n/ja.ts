@@ -2167,6 +2167,12 @@ const ja: Record<string, string> = {
         '登録されたコマンドがありません。このままでは、このロールのターゲットで何も実行できません。',
     'Do not mask secrets in output': '出力の秘密情報をマスクしない',
     'Save commands': 'コマンドを保存',
+    'Unsaved: {0} to add, {1} to remove': '未保存：{0} 個を追加、{1} 個を外す',
+    // admin/config/RoleCommandPicker.svelte
+    'Select all shown': '表示中をすべて選ぶ',
+    'Clear all shown': '表示中をすべて外す',
+    '{0} of {1} selected, {2} shown': '{1} 個のうち {0} 個を選択、{2} 個を表示',
+    'Selected only': '選択中だけ表示',
     'Heavy role': '重いロール',
     'Always on with any command or unmasked secrets':
         '任意のコマンドかマスクなしの間は常にオン',
