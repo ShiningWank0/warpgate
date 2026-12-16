@@ -16,7 +16,7 @@ use poem::web::websocket::WebSocket;
 use poem::{Body, FromRequest, IntoResponse, Request, Response};
 use tokio::sync::broadcast;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config, tungstenite};
-use tracing::{Instrument, debug, error, warn};
+use tracing::{Instrument, debug, error};
 use url::{Url, form_urlencoded};
 use warpgate_common::helpers::websocket::pump_websocket;
 use warpgate_common::http_headers::{
@@ -251,7 +251,7 @@ fn rewrite_response(
                 .and_then(|value| Cookie::parse(value).ok())
                 .is_some_and(|cookie| cookie.name() != SESSION_COOKIE_NAME);
             if !keep {
-                warn!(header=?value, "Dropped a response cookie");
+                crate::fork_target_log::log_dropped_cookie(value);
             }
             keep
         })
@@ -279,7 +279,7 @@ fn rewrite_response(
                 cookie.unset_domain();
                 *value = cookie.to_string().parse()?;
             } catch (error: anyhow::Error) {
-                warn!(?error, header=?value, "Failed to parse response cookie");
+                crate::fork_target_log::log_cookie_parse_error(&error);
             });
         }
     }
@@ -472,6 +472,7 @@ pub async fn proxy_normal_request(
         }
         _ = close_rx.recv() => {
             response_record.respond(None).await;
+            crate::fork_target_log::session_closed();
             return Err(poem::Error::from_status(StatusCode::GONE));
         }
     };
@@ -534,7 +535,9 @@ async fn copy_client_body(
     };
     let body = match body {
         UpstreamBody::Buffered(page) => return embed_ui_into_page(&page, response),
-        UpstreamBody::Streamed(body) => body.map_err(std::io::Error::other),
+        UpstreamBody::Streamed(body) => body.map_err(crate::fork_target_log::body_error_logger(
+            tracing::Span::current(),
+        )),
     };
     let guarded = futures::stream::unfold(
         (body, close_rx, keepalive_guard),
@@ -721,6 +724,7 @@ async fn proxy_ws_inner(
         },
         _ = close_rx.recv() => {
             response_record.respond(None).await;
+            crate::fork_target_log::session_closed();
             return Err(poem::Error::from_status(StatusCode::GONE));
         }
     };
@@ -731,7 +735,11 @@ async fn proxy_ws_inner(
         )))
         .await;
 
-    tracing::info!("{:?} {:?} - WebSocket", client_response.status(), uri);
+    tracing::info!(
+        "{:?} {} - WebSocket",
+        client_response.status(),
+        target_url_for_log(&uri)
+    );
 
     // poem drives the upgraded stream after this handler has returned, so the
     // request span is carried over explicitly; the database log layer keeps
@@ -798,7 +806,7 @@ async fn proxy_ws_inner(
 
                     Ok::<_, anyhow::Error>(())
                 } {
-                    error!(?error, "Websocket stream error");
+                    error!(error = %error_chain_text(error.as_ref()), "Websocket stream error");
                 }
 
                 drop(keepalive_guard);

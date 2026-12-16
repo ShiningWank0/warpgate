@@ -6,20 +6,19 @@ use poem::web::{Data, FromRequest, Redirect};
 use poem::{Body, IntoResponse, Request, Response, handler};
 use serde::Deserialize;
 use tokio::sync::Mutex;
-use tracing::{Instrument, debug, info_span, warn};
+use tracing::{Instrument, debug, info_span};
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::{Target, TargetHTTPOptions, WarpgateError};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
 use warpgate_common_http::{
     AuthenticatedRequestContext, RequestAuthorization, SessionAuthorization, SessionKeepalive,
 };
-use warpgate_core::{
-    ConfigProvider, TargetAuthorization, TargetSessionStart, authorize_for_target,
-};
+use warpgate_core::{ConfigProvider, TargetAuthorization, TargetSessionStart};
 
 use crate::approval_gate::resolve_admin_approval;
 use crate::client_cache::HttpClientCache;
 use crate::common::SessionExt;
+use crate::fork_target_log::{self, NameSource, TurnedAway};
 use crate::proxy::{proxy_normal_request, proxy_websocket_request};
 use crate::session::SessionStore;
 use crate::target_listener::on_target_listener;
@@ -77,6 +76,7 @@ pub async fn catchall_endpoint(
         (handle, close_rx, recordings)
     };
 
+    let target_name = authorization.target().name.clone();
     // start_target_session already sets/checks session user info
     let started = handle
         .lock()
@@ -86,13 +86,17 @@ pub async fn catchall_endpoint(
     let admitted = match started {
         Err(WarpgateError::UserSessionEnded) => {
             // got revoked in the meantime
+            fork_target_log::session_ended(&target_name);
             session.purge();
             return Err(poem::Error::from_status(
                 poem::http::StatusCode::UNAUTHORIZED,
             ));
         }
         Ok(TargetSessionStart::Started(started)) => started,
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            fork_target_log::session_refused(&target_name, &error);
+            return Err(error.into());
+        }
         Ok(TargetSessionStart::NeedsApproval(authorization)) => {
             // Fail early, before we get to websocket
             match resolve_admin_approval(req, &ctx, &handle, authorization).await? {
@@ -167,12 +171,6 @@ fn target_served_here(
         && !(on_target_listener && bound_host(target).is_some())
 }
 
-fn is_http_authorization(
-    authorization: TargetAuthorization,
-) -> Option<TargetAuthorization<TargetHTTPOptions>> {
-    authorization.narrow().ok()
-}
-
 struct RequestTarget {
     authorization: TargetAuthorization<TargetHTTPOptions>,
     /// Whether later requests that name no target should get this one. False
@@ -201,6 +199,10 @@ async fn get_target_for_request(
     }) = &ctx.auth
     {
         let Some(target) = config_provider.get_target_by_id(*target_id).await? else {
+            TurnedAway::TicketTargetGone {
+                target_id: *target_id,
+            }
+            .log();
             return Ok(None);
         };
 
@@ -222,19 +224,26 @@ async fn get_target_for_request(
             host_owner.as_ref(),
             on_target_listener(req),
         ) {
-            debug!(target=%target.name, host=?request_host, "Ticket target refused on this host");
+            TurnedAway::TicketTargetOnOtherHost {
+                target: &target.name,
+                host: request_host.as_deref(),
+            }
+            .log();
             return Ok(None);
         }
 
-        return Ok(is_http_authorization(TargetAuthorization::new(
-            AuthStateUserInfo {
-                id: *user_id,
-                username: username.clone(),
-            },
-            target,
-            crate::common::PROTOCOL_NAME,
-            *ticket_id,
-        ))
+        return Ok(fork_target_log::narrow_or_log(
+            TargetAuthorization::new(
+                AuthStateUserInfo {
+                    id: *user_id,
+                    username: username.clone(),
+                },
+                target,
+                crate::common::PROTOCOL_NAME,
+                *ticket_id,
+            ),
+            true,
+        )
         .map(|authorization| RequestTarget {
             authorization,
             remember: false,
@@ -242,6 +251,10 @@ async fn get_target_for_request(
     }
 
     let RequestAuthorization::Session(SessionAuthorization::User { .. }) = &ctx.auth else {
+        TurnedAway::NoBrowserSession {
+            auth: fork_target_log::auth_kind(&ctx.auth),
+        }
+        .log();
         return Ok(None);
     };
 
@@ -266,6 +279,7 @@ async fn get_target_for_request(
         None
     };
 
+    let name_source = NameSource::of(params.warpgate_target.is_some());
     let selected_target_name = if let Some(warpgate_target) = params.warpgate_target {
         Some(warpgate_target)
     } else if let Some(ref rebound_target) = host_based_target {
@@ -300,6 +314,13 @@ async fn get_target_for_request(
         };
         let identity = full.identity(crate::common::PROTOCOL_NAME);
 
+        if target.is_none() {
+            TurnedAway::NotFound {
+                name: &target_name,
+                source: name_source,
+            }
+            .log();
+        }
         let target = target.filter(|target| {
             let belongs = target_served_here(
                 target,
@@ -308,15 +329,19 @@ async fn get_target_for_request(
                 on_target_listener(req),
             );
             if !belongs {
-                warn!(target=%target.name, host=?request_host, "Target refused on this host");
+                TurnedAway::OnOtherHost {
+                    target: &target.name,
+                    host: request_host.as_deref(),
+                }
+                .log();
             }
             belongs
         });
 
         if let Some(target) = target
             && let Some(authorization) =
-                authorize_for_target(config_provider, &identity, target).await?
-            && let Some(authorization) = is_http_authorization(authorization)
+                fork_target_log::authorize_or_log(config_provider, &identity, target).await?
+            && let Some(authorization) = fork_target_log::narrow_or_log(authorization, false)
         {
             return Ok(Some(RequestTarget {
                 authorization,
