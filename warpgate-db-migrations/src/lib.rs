@@ -170,6 +170,10 @@ mod m00108_ssh_post_quantum_host_key;
 mod m00109_post_quantum_policy;
 mod m00110_ssh_post_quantum_client_key;
 mod m00111_post_quantum_services;
+// Fork migrations added after the upstream v0.32.0 ones above. A database
+// migrated by the fork's v0.32.0 releases already has m00106-m00111, so these
+// come after them.
+mod mfork00040_command_targets;
 
 pub(crate) mod helpers;
 
@@ -332,6 +336,8 @@ impl MigratorTrait for Migrator {
             Box::new(m00109_post_quantum_policy::Migration),
             Box::new(m00110_ssh_post_quantum_client_key::Migration),
             Box::new(m00111_post_quantum_services::Migration),
+            // Fork migrations after the upstream v0.32.0 ones (see above)
+            Box::new(mfork00040_command_targets::Migration),
         ]
     }
 }
@@ -515,6 +521,9 @@ mod tests {
         "m00111_post_quantum_services",
     ];
 
+    /// Fork migrations added after the fork merged upstream v0.32.0
+    const FORK_AFTER_V0320: [&str; 1] = ["mfork00040_command_targets"];
+
     /// The migration list the fork shipped before it merged upstream v0.31.0
     /// (no `mfork*` migration existed then)
     struct ForkBeforeV0310;
@@ -629,6 +638,7 @@ mod tests {
                     !UPSTREAM_V0311.contains(&m.name())
                         && !FORK_AFTER_V0311.contains(&m.name())
                         && !UPSTREAM_V0320.contains(&m.name())
+                        && !FORK_AFTER_V0320.contains(&m.name())
                 })
                 .collect()
         }
@@ -643,7 +653,9 @@ mod tests {
             Migrator::migrations()
                 .into_iter()
                 .filter(|m| {
-                    !FORK_AFTER_V0311.contains(&m.name()) && !UPSTREAM_V0320.contains(&m.name())
+                    !FORK_AFTER_V0311.contains(&m.name())
+                        && !UPSTREAM_V0320.contains(&m.name())
+                        && !FORK_AFTER_V0320.contains(&m.name())
                 })
                 .collect()
         }
@@ -678,6 +690,7 @@ mod tests {
         let expected: Vec<String> = FORK_AFTER_V0311
             .iter()
             .chain(UPSTREAM_V0320.iter())
+            .chain(FORK_AFTER_V0320.iter())
             .map(|s| (*s).to_string())
             .collect();
         assert_eq!(pending, expected);
@@ -804,6 +817,7 @@ mod tests {
             .iter()
             .chain(FORK_AFTER_V0311.iter())
             .chain(UPSTREAM_V0320.iter())
+            .chain(FORK_AFTER_V0320.iter())
             .map(|s| (*s).to_string())
             .collect();
         assert_eq!(pending, expected);
@@ -822,16 +836,128 @@ mod tests {
     }
 
     /// The migration list of the fork before it merged upstream v0.32.0:
-    /// everything but upstream's m00106-m00111
+    /// everything but upstream's m00106-m00111 and the fork's later ones
     struct ForkBeforeV0320;
 
     impl MigratorTrait for ForkBeforeV0320 {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|m| !UPSTREAM_V0320.contains(&m.name()))
+                .filter(|m| {
+                    !UPSTREAM_V0320.contains(&m.name()) && !FORK_AFTER_V0320.contains(&m.name())
+                })
                 .collect()
         }
+    }
+
+    /// The migration list of the fork's v0.32.0 releases: everything but the
+    /// fork migrations added since
+    struct ForkV0320;
+
+    impl MigratorTrait for ForkV0320 {
+        fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+            Migrator::migrations()
+                .into_iter()
+                .filter(|m| !FORK_AFTER_V0320.contains(&m.name()))
+                .collect()
+        }
+    }
+
+    /// A database migrated by the fork's v0.32.0 releases takes exactly the
+    /// fork migrations added since. Commands that exist then run on all
+    /// targets, as before; a target restriction goes with its command and
+    /// with its target.
+    #[tokio::test]
+    async fn existing_commands_run_on_all_targets() {
+        use sea_orm::{ConnectionTrait, Statement};
+
+        set_config_migration_values(ConfigMigrationValues::default());
+        let dir = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(dir.path().join("commands.sqlite3"))
+                    .foreign_keys(true)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+        let tx = db.begin().await.unwrap();
+        ForkV0320::up(&tx, None).await.unwrap();
+        tx.commit().await.unwrap();
+        db.execute_unprepared(
+            "INSERT INTO commands (id, name, description, program, args, params) VALUES \
+             (X'000000000000000000000000000000d1', 'uptime', '', '/usr/bin/uptime', '', '')",
+        )
+        .await
+        .unwrap();
+        let pending: Vec<String> = Migrator::get_pending_migrations(&db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.name().to_owned())
+            .collect();
+        assert_eq!(pending, FORK_AFTER_V0320.map(String::from).to_vec());
+
+        migrate_database(&db).await.unwrap();
+        let all_targets = |name: &'static str| {
+            let db = &db;
+            async move {
+                db.query_one_raw(Statement::from_string(
+                    db.get_database_backend(),
+                    format!("SELECT all_targets FROM commands WHERE name = '{name}'"),
+                ))
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get::<bool>("", "all_targets")
+                .unwrap()
+            }
+        };
+        assert!(all_targets("uptime").await);
+        // A command added later without the column runs on all targets too
+        db.execute_unprepared(
+            "INSERT INTO commands (id, name, description, program, args, params) VALUES \
+             (X'000000000000000000000000000000d2', 'df', '', '/usr/bin/df', '', '')",
+        )
+        .await
+        .unwrap();
+        assert!(all_targets("df").await);
+
+        let rows = |db: &sea_orm::DatabaseConnection| {
+            let db = db.clone();
+            async move {
+                db.query_one_raw(Statement::from_string(
+                    db.get_database_backend(),
+                    "SELECT COUNT(*) AS n FROM command_targets",
+                ))
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get::<i64>("", "n")
+                .unwrap()
+            }
+        };
+        db.execute_unprepared(
+            "INSERT INTO targets (id, name, kind, options) VALUES \
+             (X'000000000000000000000000000000e1', 'a', 'Ssh', '{}'), \
+             (X'000000000000000000000000000000e2', 'b', 'Ssh', '{}'); \
+             INSERT INTO command_targets (command_id, target_id) VALUES \
+             (X'000000000000000000000000000000d1', X'000000000000000000000000000000e1'), \
+             (X'000000000000000000000000000000d2', X'000000000000000000000000000000e2')",
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows(&db).await, 2);
+        db.execute_unprepared("DELETE FROM targets WHERE name = 'a'")
+            .await
+            .unwrap();
+        assert_eq!(rows(&db).await, 1);
+        db.execute_unprepared("DELETE FROM commands WHERE name = 'df'")
+            .await
+            .unwrap();
+        assert_eq!(rows(&db).await, 0);
     }
 
     /// The boolean permission columns of `admin_roles` (`builtin` is not a
@@ -946,7 +1072,12 @@ mod tests {
             .iter()
             .map(|m| m.name().to_owned())
             .collect();
-        assert_eq!(pending, UPSTREAM_V0320.map(String::from).to_vec());
+        let expected: Vec<String> = UPSTREAM_V0320
+            .iter()
+            .chain(FORK_AFTER_V0320.iter())
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(pending, expected);
 
         migrate_database(&db).await.unwrap();
         assert!(

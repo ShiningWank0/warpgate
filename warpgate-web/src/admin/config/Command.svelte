@@ -1,11 +1,12 @@
 <script lang="ts">
-    import { Alert } from '@sveltestrap/sveltestrap'
+    import { Alert, Input } from '@sveltestrap/sveltestrap'
     import AdminName from 'admin/lib/AdminName.svelte'
     import {
         api,
         type RegisteredCommandData,
         type RegisteredCommandView,
         type Role,
+        type Target,
     } from 'admin/lib/api'
     import { adminRegion } from 'admin/lib/appearanceMarks'
     import AsyncButton from 'common/AsyncButton.svelte'
@@ -17,6 +18,7 @@
     import { adminPermissions } from '../lib/store'
     import CommandFields from './CommandFields.svelte'
     import { describeParams } from './commandParams'
+    import ItemPicker from './ItemPicker.svelte'
 
     interface Props {
         params: { id: string }
@@ -25,8 +27,14 @@
     let { params }: Props = $props()
 
     let command: RegisteredCommandView | undefined = $state()
-    let draft: RegisteredCommandData = $state(dataOf())
+    // The target fields are always sent, so a save keeps what is shown
+    type Draft = RegisteredCommandData &
+        Required<Pick<RegisteredCommandData, 'allTargets' | 'targetIds'>>
+
+    let draft: Draft = $state(dataOf())
     let roles: Role[] = $state([])
+    // Registered commands run only on SSH targets
+    let sshTargets: Target[] = $state([])
     // Shown right above the action bar, next to the buttons that set it
     let saved = $state(false)
     let error: string | null = $state(null)
@@ -45,21 +53,28 @@
         })),
     )
 
-    function dataOf(view?: RegisteredCommandView): RegisteredCommandData {
+    function dataOf(view?: RegisteredCommandView): Draft {
         return {
             name: view?.name ?? '',
             description: view?.description ?? '',
             program: view?.program ?? '',
             args: view?.args ?? '',
             params: view?.params ?? '',
+            allTargets: view?.allTargets ?? true,
+            targetIds: view?.targets.map(target => target.id) ?? [],
         }
     }
 
     async function init() {
-        ;[command, roles] = await Promise.all([
+        let targets: Target[]
+        ;[command, roles, targets] = await Promise.all([
             api.getRegisteredCommand({ id: params.id }),
             api.getRoles({}),
+            api.getTargets({}),
         ])
+        sshTargets = targets
+            .filter(target => target.options.kind === 'Ssh')
+            .sort((a, b) => a.name.localeCompare(b.name))
         draft = dataOf(command)
         return command
     }
@@ -70,7 +85,11 @@
         try {
             command = await api.updateRegisteredCommand({
                 id: params.id,
-                registeredCommandData: draft,
+                // With all targets the list is not saved
+                registeredCommandData: {
+                    ...draft,
+                    targetIds: draft.allTargets ? [] : draft.targetIds,
+                },
             })
             saved = true
         } catch (err) {
@@ -117,6 +136,42 @@
                 {#each paramRules as rule, i (i)}
                     <div class="text-muted small">{rule}</div>
                 {/each}
+
+                <h4 class="mt-5">Targets</h4>
+                <fieldset disabled={!$adminPermissions.accessRolesEdit}>
+                    <label class="d-flex align-items-center" for="allTargets">
+                        <Input
+                            id="allTargets"
+                            type="switch"
+                            bind:checked={draft.allTargets}
+                            on:change={() => {
+                                saved = false
+                            }}
+                        />
+                        <div>All targets</div>
+                    </label>
+                    {#if !draft.allTargets}
+                        <div class="ms-4 mt-2">
+                            {#if !draft.targetIds.length}
+                                <Alert color="warning"
+                                    >With no target selected, this command runs
+                                    nowhere.</Alert
+                                >
+                            {/if}
+                            <ItemPicker
+                                items={sshTargets}
+                                bind:selected={draft.targetIds}
+                                onchange={() => {
+                                    saved = false
+                                }}
+                            >
+                                {#snippet empty()}
+                                    <Alert color="info">No SSH targets</Alert>
+                                {/snippet}
+                            </ItemPicker>
+                        </div>
+                    {/if}
+                </fieldset>
 
                 <h4 class="mt-5">Roles with this command</h4>
                 {#if commandRoles.length}

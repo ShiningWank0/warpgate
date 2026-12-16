@@ -11,7 +11,9 @@ mod decision;
 mod role_command_policy;
 
 use decision::{ArgumentError, Part, assemble, command_line, is_safe_byte, match_arguments};
-use role_command_policy::{RoleCommands, admits_request, combine, command_permitted};
+use role_command_policy::{
+    RoleCommands, admits_request, combine, command_permitted, runs_on_target,
+};
 
 /// Bytes that mean something to at least one common shell (sh, bash, zsh,
 /// dash, fish, csh), inside single quotes or outside them, and whitespace
@@ -222,4 +224,47 @@ fn without_any_command_only_registered_exec_runs() {
         assert!(!admits_request(any_command, false));
         assert!(!command_permitted(any_command, false));
     }
+}
+
+/// docs/registered-commands.md「コマンドのターゲットの制限は、ロールが許したものを狭める
+/// だけです。」 and 「「選んだターゲットだけ」で選んだターゲットが 1 つもなければ、
+/// どのターゲットでも動きません。」
+///
+/// A command's target list of up to two targets (ids as bytes) and the
+/// target a request is for. `assigned`: a role the user holds for the target
+/// assigns the command. With "any command" registered commands are not used,
+/// so the limit cannot narrow it.
+#[kani::proof]
+#[kani::unwind(4)]
+fn a_target_limit_only_narrows() {
+    let listed_all: [u8; 2] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 2);
+    let listed = &listed_all[..len];
+    let target: u8 = kani::any();
+    let all_targets: bool = kani::any();
+    let assigned: bool = kani::any();
+    let any_command: bool = kani::any();
+
+    let runs = runs_on_target(all_targets, listed.contains(&target));
+    // The command is available only where a role assigns it and it runs
+    let available = assigned && runs;
+    // "All targets": what the roles allow, unchanged
+    if all_targets {
+        assert_eq!(available, assigned);
+    }
+    // "Selected targets only": only the listed ones, none when none is listed
+    if !all_targets {
+        assert_eq!(runs, listed.contains(&target));
+        if len == 0 {
+            assert!(!runs);
+        }
+    }
+    // A role with "any command" does not use registered commands
+    if any_command {
+        assert!(command_permitted(any_command, available));
+    }
+    kani::cover!(!all_targets && len == 2 && runs, "a listed target");
+    kani::cover!(!all_targets && len == 2 && !runs, "a target not listed");
+    kani::cover!(all_targets && assigned && available, "all targets");
 }

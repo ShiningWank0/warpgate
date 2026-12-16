@@ -12399,12 +12399,41 @@
           "params": {
             "type": "string",
             "default": ""
+          },
+          "all_targets": {
+            "type": "boolean",
+            "description": "Runs on every target of its roles. Left out: on for a new command,\nunchanged for an update"
+          },
+          "target_ids": {
+            "type": "array",
+            "description": "The targets it is limited to without `all_targets` (a non-empty list\nwith it is refused). Left out: none for a new command, unchanged for\nan update",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
       "RegisteredCommandRole": {
         "type": "object",
         "title": "RegisteredCommandRole",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "RegisteredCommandTarget": {
+        "type": "object",
+        "title": "RegisteredCommandTarget",
         "required": [
           "id",
           "name"
@@ -12429,7 +12458,9 @@
           "program",
           "args",
           "params",
-          "roles"
+          "roles",
+          "all_targets",
+          "targets"
         ],
         "properties": {
           "id": {
@@ -12460,6 +12491,17 @@
             "description": "Roles the command is assigned to, by name",
             "items": {
               "$ref": "#/components/schemas/RegisteredCommandRole"
+            }
+          },
+          "all_targets": {
+            "type": "boolean",
+            "description": "Runs on every target of its roles. Off: only on `targets`, and on\nnone when it is empty"
+          },
+          "targets": {
+            "type": "array",
+            "description": "The targets it is limited to, by name (empty with `all_targets`)",
+            "items": {
+              "$ref": "#/components/schemas/RegisteredCommandTarget"
             }
           }
         }

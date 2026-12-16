@@ -108,7 +108,7 @@ memory_limit_kib=$((10 * 1024 * 1024))
 # Worst case with KANI_SUITE=mask (its job's limit must stay above it):
 # 5 secret masker harnesses + 11 secret masker mutants at 5 min = 80 min.
 # Worst case with KANI_SUITE=commands (its job's limit must stay above it):
-# 7 registered command harnesses + 15 of their mutants at 5 min = 110 min.
+# 8 registered command harnesses + 17 of their mutants at 5 min = 125 min.
 # Worst case with KANI_SUITE=recording (its job's limit must stay above it):
 # 2 recording gate harnesses + 5 recording gate mutants + 3 HTTP body copy
 # harnesses + 2 HTTP body copy mutants at 5 min = 60 min.

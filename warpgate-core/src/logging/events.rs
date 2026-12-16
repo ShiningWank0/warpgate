@@ -813,6 +813,11 @@ pub enum AuditEvent {
         program: String,
         args: String,
         params: String,
+        /// Runs on every target of its roles; otherwise only on `targets`
+        all_targets: bool,
+        /// The targets it is limited to, by id and name (empty with
+        /// `all_targets`)
+        targets: Vec<(TargetId, String)>,
         actor_user_id: UserId,
     },
     /// What a role allows on its targets was changed
@@ -2477,6 +2482,8 @@ impl AuditEvent {
                 program,
                 args,
                 params,
+                all_targets,
+                targets,
                 actor_user_id,
             } => {
                 info!(
@@ -2488,6 +2495,17 @@ impl AuditEvent {
                     program = %program,
                     args = %args,
                     params = %params.replace('\n', "; "),
+                    all_targets,
+                    target_ids = %targets
+                        .iter()
+                        .map(|(id, _)| id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    target_names = %targets
+                        .iter()
+                        .map(|(_, name)| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","),
                     actor_user_id = %actor_user_id,
                     related_users = %format_related_ids(&[*actor_user_id]),
                     "Registered command changed"

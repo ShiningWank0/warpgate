@@ -2,17 +2,18 @@
 //! include the target (see `warpgate_common::role_command_policy`).
 //!
 //! [`effective_access`] is the one place that reads it. The SSH server asks
-//! at every request, so a role that is revoked or expires stops new commands
-//! in a session that is already open.
+//! at every request, so a role that is revoked or expires, or a command that
+//! is limited to other targets, stops new commands in a session that is
+//! already open.
 
 use std::collections::HashSet;
 
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
 use uuid::Uuid;
-use warpgate_common::role_command_policy::{RoleCommands, combine};
+use warpgate_common::role_command_policy::{RoleCommands, combine, runs_on_target};
 use warpgate_common::{RoleId, TargetId, UserId, WarpgateError};
 use warpgate_db_entities::{
-    RegisteredCommand, Role, RoleCommand, TargetRoleAssignment, UserRoleAssignment,
+    CommandTarget, RegisteredCommand, Role, RoleCommand, TargetRoleAssignment, UserRoleAssignment,
 };
 
 /// What may run on the target
@@ -20,7 +21,8 @@ use warpgate_db_entities::{
 pub enum CommandPermission {
     /// Any command, as the client sends it
     Any,
-    /// Only these registered commands, by name, each at most once
+    /// Only these registered commands, by name, each at most once: those the
+    /// roles assign that may run on the target
     Only(Vec<RegisteredCommand::Model>),
 }
 
@@ -93,12 +95,24 @@ pub async fn effective_access(
             .into_iter()
             .map(|assignment| assignment.command_id)
             .collect();
+        // The assigned commands limited to this target, in one query
+        let listed: HashSet<Uuid> = CommandTarget::Entity::find()
+            .filter(CommandTarget::Column::TargetId.eq(target_id))
+            .filter(CommandTarget::Column::CommandId.is_in(command_ids.iter().copied()))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| row.command_id)
+            .collect();
         CommandPermission::Only(
             RegisteredCommand::Entity::find()
                 .filter(RegisteredCommand::Column::Id.is_in(command_ids))
                 .order_by_asc(RegisteredCommand::Column::Name)
                 .all(db)
-                .await?,
+                .await?
+                .into_iter()
+                .filter(|command| runs_on_target(command.all_targets, listed.contains(&command.id)))
+                .collect(),
         )
     };
     Ok(Some(EffectiveAccess {
@@ -142,12 +156,18 @@ mod tests {
         .await
         .unwrap();
         let target = TargetId(Uuid::new_v4());
+        add_target(&db, target, "db").await;
+        Fixture { db, user, target }
+    }
+
+    async fn add_target(db: &DatabaseConnection, target: TargetId, name: &str) {
         Target::ActiveModel {
             id: Set(target),
-            name: Set("db".into()),
+            name: Set(name.into()),
             description: Set(String::new()),
             kind: Set(Target::TargetKind::Ssh),
-            options: Set(serde_json::json!({})),
+            // What deleting a target reads
+            options: Set(serde_json::json!({"ssh": {"host": "h"}})),
             rate_limit_bytes_per_second: Set(None),
             group_id: Set(None),
             ticket_max_duration_seconds: Set(None),
@@ -158,10 +178,9 @@ mod tests {
             require_approval: Set(false),
             ..Default::default()
         }
-        .insert(&db)
+        .insert(db)
         .await
         .unwrap();
-        Fixture { db, user, target }
     }
 
     async fn role(
@@ -210,7 +229,7 @@ mod tests {
         id
     }
 
-    async fn command(f: &Fixture, name: &str, roles: &[RoleId]) {
+    async fn command(f: &Fixture, name: &str, roles: &[RoleId]) -> Uuid {
         let id = Uuid::new_v4();
         RegisteredCommand::ActiveModel {
             id: Set(id),
@@ -219,6 +238,7 @@ mod tests {
             program: Set("/usr/bin/true".into()),
             args: Set(String::new()),
             params: Set(String::new()),
+            all_targets: Set(true),
         }
         .insert(&f.db)
         .await
@@ -227,6 +247,29 @@ mod tests {
             RoleCommand::ActiveModel {
                 role_id: Set(*role),
                 command_id: Set(id),
+            }
+            .insert(&f.db)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    /// Limits the command to `targets` ("selected targets only")
+    async fn limit(f: &Fixture, command: Uuid, targets: &[TargetId]) {
+        let mut row: RegisteredCommand::ActiveModel =
+            RegisteredCommand::Entity::find_by_id(command)
+                .one(&f.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .into();
+        row.all_targets = Set(false);
+        row.update(&f.db).await.unwrap();
+        for target in targets {
+            CommandTarget::ActiveModel {
+                command_id: Set(command),
+                target_id: Set(*target),
             }
             .insert(&f.db)
             .await
@@ -294,6 +337,90 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .secrets_masked
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_limited_to_targets_runs_only_on_them() {
+        let f = fixture().await;
+        let elsewhere = TargetId(Uuid::new_v4());
+        add_target(&f.db, elsewhere, "elsewhere").await;
+        let r = role(&f, "r", false, false, true, Some(None)).await;
+        let uptime = command(&f, "uptime", &[r]).await;
+        let restart = command(&f, "service-restart", &[r]).await;
+        command(&f, "unit-status", &[r]).await;
+        limit(&f, restart, &[elsewhere]).await;
+        assert_eq!(
+            access(&f).await.unwrap().commands.names(),
+            Some(vec!["unit-status", "uptime"])
+        );
+        // Listed for this target too
+        limit(&f, restart, &[f.target]).await;
+        assert_eq!(
+            access(&f).await.unwrap().commands.names(),
+            Some(vec!["service-restart", "unit-status", "uptime"])
+        );
+        // "Selected targets only" with no target runs nowhere
+        limit(&f, uptime, &[]).await;
+        let narrowed = access(&f).await.unwrap();
+        assert_eq!(
+            narrowed.commands.names(),
+            Some(vec!["service-restart", "unit-status"])
+        );
+        // The role still applies: only its commands are narrowed
+        assert_eq!(narrowed.roles, vec![r]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_target_does_not_widen_a_limited_command() {
+        let f = fixture().await;
+        let gone = TargetId(Uuid::new_v4());
+        add_target(&f.db, gone, "gone").await;
+        let r = role(&f, "r", false, false, true, Some(None)).await;
+        let restart = command(&f, "service-restart", &[r]).await;
+        limit(&f, restart, &[gone]).await;
+        let (_, _) = crate::resources::targets::delete(&f.db, crate::resources::Actor::Admin, gone)
+            .await
+            .unwrap();
+        assert!(
+            CommandTarget::Entity::find()
+                .all(&f.db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let row = RegisteredCommand::Entity::find_by_id(restart)
+            .one(&f.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!row.all_targets);
+        assert_eq!(access(&f).await.unwrap().commands.names(), Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_role_with_any_command_is_not_limited() {
+        let f = fixture().await;
+        let restricted = role(&f, "restricted", false, false, true, Some(None)).await;
+        let uptime = command(&f, "uptime", &[restricted]).await;
+        limit(&f, uptime, &[]).await;
+        role(&f, "any", true, false, true, Some(None)).await;
+        assert_eq!(access(&f).await.unwrap().commands, CommandPermission::Any);
+    }
+
+    #[tokio::test]
+    async fn the_limit_is_the_same_through_every_role() {
+        let f = fixture().await;
+        let elsewhere = TargetId(Uuid::new_v4());
+        add_target(&f.db, elsewhere, "elsewhere").await;
+        let a = role(&f, "a", false, false, true, Some(None)).await;
+        let b = role(&f, "b", false, false, true, Some(None)).await;
+        let restart = command(&f, "service-restart", &[a, b]).await;
+        command(&f, "uptime", &[b]).await;
+        limit(&f, restart, &[elsewhere]).await;
+        assert_eq!(
+            access(&f).await.unwrap().commands.names(),
+            Some(vec!["uptime"])
         );
     }
 }

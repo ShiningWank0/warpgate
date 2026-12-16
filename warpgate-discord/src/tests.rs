@@ -2577,6 +2577,7 @@ async fn big_role(db: &DatabaseConnection, secret: &str) -> RoleId {
             program: Set("/usr/bin/systemctl".into()),
             args: Set(format!("restart --tag={literal} {{unit}}")),
             params: Set("unit = unit".into()),
+            all_targets: Set(true),
         }
         .insert(db)
         .await

@@ -14,6 +14,7 @@ macro_rules! with_every_entity {
             CertificateCredential,
             CertificateRevocation,
             ChatIntegrationSettings,
+            CommandTarget,
             DiscordApprovalReply,
             DiscordCancelConfirm,
             DiscordComment,

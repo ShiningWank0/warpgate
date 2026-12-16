@@ -12,8 +12,8 @@ use warpgate_common::{
     TargetGroupId, TargetId, TargetOptions, WarpgateError,
 };
 use warpgate_db_entities::{
-    KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment, TargetSession,
-    Ticket, TicketRequest, begin_write,
+    CommandTarget, KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment,
+    TargetSession, Ticket, TicketRequest, begin_write,
 };
 use warpgate_resources::{
     Comparable, ComparableValues, OptionReferences, ResourceKind, Row, TargetSpec,
@@ -226,6 +226,14 @@ pub async fn delete<C: ConnectionTrait + TransactionTrait>(
 
     TargetRoleAssignment::Entity::delete_many()
         .filter(TargetRoleAssignment::Column::TargetId.eq(target.id))
+        .exec(&txn)
+        .await?;
+
+    // A command limited to this target loses it and keeps its other targets
+    // (none left: it runs nowhere). The foreign key cascades too; deleting
+    // here keeps SQLite without enforced foreign keys consistent
+    CommandTarget::Entity::delete_many()
+        .filter(CommandTarget::Column::TargetId.eq(target.id))
         .exec(&txn)
         .await?;
 
