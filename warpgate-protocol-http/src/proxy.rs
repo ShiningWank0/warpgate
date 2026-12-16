@@ -457,8 +457,13 @@ pub async fn proxy_normal_request(
         result = client.execute(client_request) => {
             match result {
                 Ok(response) => response,
-                Err(error) => {
+                Err(mut error) => {
                     response_record.respond(None).await;
+                    // The error's text names this URL and is logged; the
+                    // request's own query is already logged redacted
+                    if let Some(url) = error.url_mut() {
+                        url.set_query(None);
+                    }
                     return Err(poem::error::BadGateway(error));
                 }
             }
