@@ -9,6 +9,7 @@ use uuid::Uuid;
 use warpgate_common::{UserFacingReason, WarpgateError};
 
 use crate::ext::is_navigation_request;
+use crate::fork_error_chain::error_chain_text;
 use crate::insert_security_headers;
 use crate::internal_page::{internal_page, internal_page_without_logo};
 use crate::logging::redacted_uri;
@@ -48,8 +49,7 @@ fn render_error_page(
             correlation_id = %correlation_id,
             %method,
             uri = %redacted_uri(uri),
-            // {:#} for single line format
-            error = %format!("{error:#}"),
+            error = %error_chain_text(&error),
             "Request failed with an internal error"
         );
         format!("{reason} (reference: {correlation_id})")
@@ -110,6 +110,7 @@ mod tests {
     use warpgate_common::WarpgateError;
 
     use super::{Method, Uri, render_error, render_errors};
+    use crate::fork_error_chain::test_support::{NESTED, chain};
 
     const LEAK: &str = "no such table: credentials";
 
@@ -227,6 +228,23 @@ mod tests {
                 .await
                 .starts_with("Bad Gateway (reference: ")
         );
+    }
+
+    #[tokio::test]
+    async fn no_cause_reaches_the_client() {
+        for as_document in [false, true] {
+            let gateway = poem::error::BadGateway(chain(&NESTED));
+            let response = render_error(gateway, &Method::GET, &root(), as_document);
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let body = body_of(response).await;
+            assert!(body.contains("Bad Gateway (reference: "), "{body}");
+            for message in ["upstream.example", "SendRequest", "connection closed"] {
+                assert!(
+                    !body.contains(message),
+                    "a cause reached the client: {body}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

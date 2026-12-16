@@ -2,6 +2,7 @@ pub mod auth;
 pub mod cluster_tls;
 pub mod errors;
 pub mod ext;
+pub mod fork_error_chain;
 pub mod internal_page;
 mod keepalive;
 pub mod logging;
