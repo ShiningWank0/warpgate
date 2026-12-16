@@ -64,13 +64,16 @@ pub async fn resolve_admin_approval(
             true,
             logo,
         )),
-        PolledGate::Refused => Err(gate_response(
-            &target_name,
-            "Session not approved",
-            "An administrator did not approve this session.",
-            false,
-            logo,
-        )),
+        PolledGate::Refused => Err({
+            crate::fork_target_log::session_not_approved(&target_name);
+            gate_response(
+                &target_name,
+                "Session not approved",
+                "An administrator did not approve this session.",
+                false,
+                logo,
+            )
+        }),
     })
 }
 
