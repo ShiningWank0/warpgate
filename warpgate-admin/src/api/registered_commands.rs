@@ -177,27 +177,27 @@ async fn command_view(
 }
 
 #[derive(Object)]
-struct RegisteredCommandData {
-    name: String,
+pub(super) struct RegisteredCommandData {
+    pub(super) name: String,
     #[oai(default)]
-    description: String,
-    program: String,
+    pub(super) description: String,
+    pub(super) program: String,
     #[oai(default)]
-    args: String,
+    pub(super) args: String,
     #[oai(default)]
-    params: String,
+    pub(super) params: String,
     /// Runs on every target of its roles. Left out: on for a new command,
     /// unchanged for an update
-    all_targets: Option<bool>,
+    pub(super) all_targets: Option<bool>,
     /// The targets it is limited to without `all_targets` (a non-empty list
     /// with it is refused). Left out: none for a new command, unchanged for
     /// an update
-    target_ids: Option<Vec<TargetId>>,
+    pub(super) target_ids: Option<Vec<TargetId>>,
 }
 
 impl RegisteredCommandData {
     /// The reason the definition is refused, for the administrator
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         if self.description.len() > MAX_DESCRIPTION_LEN {
             return Err(format!(
                 "description: at most {MAX_DESCRIPTION_LEN} characters"
@@ -309,10 +309,38 @@ async fn role_commands_view(
 }
 
 /// What a command runs on after a save
-struct TargetLimit {
-    all_targets: bool,
+pub(super) struct TargetLimit {
+    pub(super) all_targets: bool,
     /// Sorted by name; empty with `all_targets`
-    targets: Vec<Target::Model>,
+    pub(super) targets: Vec<Target::Model>,
+}
+
+/// The limit of a command as stored
+pub(super) async fn stored_limit(
+    db: &impl ConnectionTrait,
+    row: &RegisteredCommand::Model,
+) -> Result<TargetLimit, WarpgateError> {
+    if row.all_targets {
+        return Ok(TargetLimit {
+            all_targets: true,
+            targets: vec![],
+        });
+    }
+    let ids: Vec<TargetId> = CommandTarget::Entity::find()
+        .filter(CommandTarget::Column::CommandId.eq(row.id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|link| link.target_id)
+        .collect();
+    Ok(TargetLimit {
+        all_targets: false,
+        targets: Target::Entity::find()
+            .filter(Target::Column::Id.is_in(ids))
+            .order_by_asc(Target::Column::Name)
+            .all(db)
+            .await?,
+    })
 }
 
 /// Whether a saved command runs on all targets: as the body says, else as
@@ -571,25 +599,7 @@ impl Api {
             .exec(&txn)
             .await?;
         // The limit as it was, for the record
-        let limit = TargetLimit {
-            all_targets: row.all_targets,
-            targets: if row.all_targets {
-                vec![]
-            } else {
-                let ids: Vec<TargetId> = CommandTarget::Entity::find()
-                    .filter(CommandTarget::Column::CommandId.eq(row.id))
-                    .all(&txn)
-                    .await?
-                    .into_iter()
-                    .map(|link| link.target_id)
-                    .collect();
-                Target::Entity::find()
-                    .filter(Target::Column::Id.is_in(ids))
-                    .order_by_asc(Target::Column::Name)
-                    .all(&txn)
-                    .await?
-            },
-        };
+        let limit = stored_limit(&txn, &row).await?;
         CommandTarget::Entity::delete_many()
             .filter(CommandTarget::Column::CommandId.eq(row.id))
             .exec(&txn)
@@ -680,7 +690,7 @@ impl Api {
     }
 }
 
-fn audit_command(
+pub(super) fn audit_command(
     admin: &AdminContext,
     action: &'static str,
     row: &RegisteredCommand::Model,

@@ -22,6 +22,9 @@
         '/commands/create': wrap({
             asyncComponent: () => import('./CreateCommand.svelte'),
         }),
+        '/commands/import': wrap({
+            asyncComponent: () => import('./ImportCommands.svelte'),
+        }),
         '/commands/:id': wrap({
             asyncComponent: () => import('./Command.svelte'),
         }),

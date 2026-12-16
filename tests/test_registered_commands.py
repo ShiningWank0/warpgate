@@ -2,14 +2,22 @@
 the registered commands assigned to it, and Warpgate sends the target the
 exact command line it built from the checked request."""
 
+import json
 import subprocess
 import time
 from uuid import uuid4
 
 import pytest
+import requests
 
 from .api_client import admin_client, sdk
 from .conftest import ProcessManager, WarpgateProcess
+from .test_api import (
+    _create_admin_role,
+    _create_user_api_token,
+    _create_user_with_role,
+    make_limited_admin_role_payload,
+)
 from .test_ssh_proto import common_args
 from .util import wait_port
 
@@ -374,3 +382,208 @@ class Test:
             )
             assert limited.all_targets is False
             assert [t.id for t in limited.targets] == [c.id]
+
+    def test_command_import(self, shared_wg: WarpgateProcess):
+        url = f"https://localhost:{shared_wg.http_port}"
+        suffix = uuid4().hex[:8]
+        with admin_client(url) as api:
+            kept = command(api, f"kept-{suffix}", "/usr/bin/uptime")
+            changed = command(api, f"status-{suffix}", "/usr/bin/systemctl")
+            target = ssh_target(api)
+            changed = limit_targets(api, changed, False, [target])
+            role = api.create_role(
+                sdk.RoleDataRequest(name=f"role-{suffix}"), any_command=False
+            )
+            set_commands(api, role, False, [changed])
+
+            # An export imported as it is changes nothing
+            exported = export_text(url)
+            assert exported == export_text(url)
+            data = json.loads(exported)
+            assert data["version"] == 1
+            assert [c["name"] for c in data["commands"]] == sorted(
+                c["name"] for c in data["commands"]
+            )
+            entry = next(c for c in data["commands"] if c["name"] == changed.name)
+            assert set(entry) == {"name", "description", "program", "args", "params"}
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=exported)
+            )
+            assert preview.added == [] and preview.changed == []
+            assert preview.refused == []
+            assert len(preview.unchanged) == len(data["commands"])
+            result = import_file(api, exported, preview.digest)
+            assert (result.created, result.updated) == (0, 0)
+
+            # A new command and a change; a command the file leaves out stays
+            text = command_file(
+                {
+                    "name": changed.name,
+                    "description": "changed",
+                    "program": "/usr/bin/systemctl",
+                    "args": "status {unit}",
+                    "params": "unit = unit",
+                },
+                {"name": f"df-{suffix}", "program": "/usr/bin/df"},
+            )
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=text)
+            )
+            assert [c.name for c in preview.added] == [f"df-{suffix}"]
+            assert [(c.current.args, c.wanted.args) for c in preview.changed] == [
+                ("", "status {unit}")
+            ]
+            result = import_file(api, text, preview.digest)
+            assert (result.created, result.updated) == (1, 1)
+
+            updated = api.get_registered_command(changed.id)
+            assert (updated.description, updated.args) == ("changed", "status {unit}")
+            # Its roles and target limit are as they were
+            assert [r.id for r in updated.roles] == [role.id]
+            assert updated.all_targets is False
+            assert [t.id for t in updated.targets] == [target.id]
+            assert api.get_role_commands(role.id).command_ids == [changed.id]
+            added = next(
+                c for c in api.get_registered_commands() if c.name == f"df-{suffix}"
+            )
+            assert added.all_targets is True and added.roles == []
+            assert api.get_registered_command(kept.id).program == "/usr/bin/uptime"
+            # Recorded with the limit the command keeps
+            def imported(found):
+                return [e for e in found if e.get("args") == "status {unit}"]
+
+            events = wait_for(
+                lambda: imported(command_events(shared_wg, changed.name)), bool
+            )
+            assert [e.get("action") for e in events] == ["updated"]
+            event = events[0]
+            assert event["all_targets"] == "false"
+            assert event["target_ids"] == str(target.id)
+
+            # One refused definition: nothing is written
+            before = export_text(url)
+            text = command_file(
+                {"name": f"new-{suffix}", "program": "/usr/bin/w"},
+                {"name": kept.name, "program": "/usr/bin/w"},
+                {"name": f"bad-{suffix}", "program": "relative"},
+            )
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=text)
+            )
+            assert [r.name for r in preview.refused] == [f"bad-{suffix}"]
+            with pytest.raises(sdk.ApiException) as error:
+                import_file(api, text, preview.digest)
+            assert error.value.status == 400
+            assert export_text(url) == before
+
+            # Refused as a whole
+            too_many = command_file(
+                *({"name": f"c{i}-{suffix}", "program": "/bin/true"} for i in range(2001))
+            )
+            for text in (
+                "not json",
+                json.dumps({"version": 2, "commands": []}),
+                json.dumps({"version": 1, "commands": [], "roles": []}),
+                command_file(
+                    {"name": kept.name, "program": "/usr/bin/w", "target_ids": []}
+                ),
+                too_many,
+            ):
+                with pytest.raises(sdk.ApiException) as error:
+                    api.preview_registered_command_import(
+                        sdk.CommandImportRequest(file=text)
+                    )
+                assert error.value.status == 400, text[:80]
+                with pytest.raises(sdk.ApiException) as error:
+                    import_file(api, text, "0" * 32)
+                assert error.value.status == 400, text[:80]
+            duplicate = command_file(
+                {"name": f"twice-{suffix}", "program": "/usr/bin/w"},
+                {"name": f"twice-{suffix}", "program": "/usr/bin/id"},
+            )
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=duplicate)
+            )
+            assert [r.name for r in preview.refused] == [f"twice-{suffix}"]
+            large = command_file() + " " * (1024 * 1024)
+            with pytest.raises(sdk.ApiException) as error:
+                api.preview_registered_command_import(
+                    sdk.CommandImportRequest(file=large)
+                )
+            assert error.value.status == 400
+            assert export_text(url) == before
+
+            # A change after the preview: the import is refused
+            text = command_file({"name": kept.name, "program": "/usr/bin/w"})
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=text)
+            )
+            api.update_registered_command(
+                kept.id,
+                sdk.RegisteredCommandData(
+                    name=kept.name, description="other", program="/usr/bin/uptime"
+                ),
+            )
+            with pytest.raises(sdk.ApiException) as error:
+                import_file(api, text, preview.digest)
+            assert error.value.status == 409
+            assert api.get_registered_command(kept.id).program == "/usr/bin/uptime"
+
+            # Without the permission to edit roles: neither preview nor import
+            viewer = limited_admin_api(api, url)
+            empty = command_file()
+            with viewer as limited:
+                assert limited.export_registered_commands().version == 1
+                with pytest.raises(sdk.ApiException) as error:
+                    limited.preview_registered_command_import(
+                        sdk.CommandImportRequest(file=empty)
+                    )
+                assert error.value.status == 403
+                digest = api.preview_registered_command_import(
+                    sdk.CommandImportRequest(file=empty)
+                ).digest
+                with pytest.raises(sdk.ApiException) as error:
+                    import_file(limited, empty, digest)
+                assert error.value.status == 403
+
+
+def command_file(*commands):
+    return json.dumps({"version": 1, "commands": list(commands)}, indent=2)
+
+
+def export_text(url):
+    response = requests.get(
+        f"{url}/@warpgate/admin/api/commands/export",
+        headers={"X-Warpgate-Token": "token-value"},
+        verify=False,
+    )
+    response.raise_for_status()
+    return response.text
+
+
+def import_file(api, text, digest):
+    return api.import_registered_commands(
+        sdk.CommandImportApplyRequest(file=text, digest=digest)
+    )
+
+
+def command_events(wg: WarpgateProcess, name):
+    with admin_client(f"https://localhost:{wg.http_port}") as api:
+        return [
+            entry.values
+            for entry in api.get_logs(sdk.GetLogsRequest(limit=200))
+            if (entry.values or {}).get("_type") == "RegisteredCommandChanged1"
+            and (entry.values or {}).get("name") == name
+        ]
+
+
+def limited_admin_api(api, url):
+    """A client for an administrator who may do everything but edit roles"""
+    permissions = {
+        key: True
+        for key, value in make_limited_admin_role_payload().items()
+        if value is False and key != "access_roles_edit"
+    }
+    role = _create_admin_role(api, make_limited_admin_role_payload(**permissions))
+    user = _create_user_with_role(api, role.id)
+    return admin_client(url, _create_user_api_token(url, user.username, "123"))
