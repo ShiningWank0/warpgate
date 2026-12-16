@@ -84,7 +84,7 @@ const CUT_MARKER: &str = "[truncated]";
 /// line. A message that already contains the next cause's text (anyhow's
 /// `{:#}`, thiserror's `"...: {0}"`) leaves that cause out. Only for logs:
 /// the text can name the target and its URL.
-fn error_chain_text(error: &(dyn StdError + 'static)) -> String {
+pub fn error_chain_text(error: &(dyn StdError + 'static)) -> String {
     let mut text = String::new();
     let mut last_written = String::new();
     let mut current = Some(error);

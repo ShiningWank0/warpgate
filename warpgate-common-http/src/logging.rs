@@ -5,7 +5,7 @@ use poem::http::{Method, StatusCode, Uri};
 use poem::web::RemoteAddr;
 use poem::{Addr, Request};
 use tracing::*;
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 use warpgate_common::UserSessionId;
 use warpgate_core::Services;
 
@@ -103,9 +103,49 @@ pub fn redacted_uri(uri: &Uri) -> String {
     format!("{}?{query}", uri.path())
 }
 
+/// Removes the userinfo and the query of a target URL that is to be logged;
+/// scheme, host, port and path stay.
+pub fn strip_url_for_log(url: &mut Url) {
+    // Both fail only for a URL that cannot have userinfo
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+}
+
+/// A target URL for logs, without userinfo and query (see [`strip_url_for_log`])
+pub fn target_url_for_log(uri: &Uri) -> String {
+    match Url::parse(&uri.to_string()) {
+        Ok(mut url) => {
+            strip_url_for_log(&mut url);
+            url.to_string()
+        }
+        // Not absolute: only the path is certain to hold neither
+        Err(_) => uri.path().to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_url_is_logged_without_userinfo_and_query() {
+        let uri: Uri = "https://user:pass@app.example:8443/a/b?token=x&c=1"
+            .parse()
+            .unwrap();
+        assert_eq!(target_url_for_log(&uri), "https://app.example:8443/a/b");
+
+        let ws: Uri = "ws://user@app.example/socket?k=v".parse().unwrap();
+        assert_eq!(target_url_for_log(&ws), "ws://app.example/socket");
+
+        let mut url = Url::parse("http://u:p@app.example/x?q=1#f").unwrap();
+        strip_url_for_log(&mut url);
+        assert_eq!(url.as_str(), "http://app.example/x");
+
+        let relative: Uri = "/x?q=1".parse().unwrap();
+        assert_eq!(target_url_for_log(&relative), "/x");
+    }
 
     #[test]
     fn ticket_query_value_is_redacted() {

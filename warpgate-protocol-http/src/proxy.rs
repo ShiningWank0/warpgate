@@ -23,7 +23,10 @@ use warpgate_common::http_headers::{
     X_FORWARDED_FOR, X_FORWARDED_HOST, X_FORWARDED_PROTO, may_forward_header,
 };
 use warpgate_common::{TargetHTTPOptions, WarpgateError, try_block};
-use warpgate_common_http::logging::{get_client_ip, log_request_result};
+use warpgate_common_http::errors::error_chain_text;
+use warpgate_common_http::logging::{
+    get_client_ip, log_request_result, strip_url_for_log, target_url_for_log,
+};
 use warpgate_common_http::{
     AuthenticatedRequestContext, SessionAuthorization, SessionKeepalive, SessionKeepaliveGuard,
     UpstreamBody, WARPGATE_AUTH_SCHEME, authorization_credential, buffer_response,
@@ -423,7 +426,7 @@ pub async fn proxy_normal_request(
     let options = admitted.specific_target().options().clone();
     let uri = construct_uri(req, &options, false)?;
 
-    tracing::debug!("URI: {:?}", uri);
+    tracing::debug!(uri = %target_url_for_log(&uri), "Target request");
 
     let client = client_cache
         .get_or_build(&admitted.target().name, &options, || async {
@@ -459,10 +462,9 @@ pub async fn proxy_normal_request(
                 Ok(response) => response,
                 Err(mut error) => {
                     response_record.respond(None).await;
-                    // The error's text names this URL and is logged; the
-                    // request's own query is already logged redacted
+                    // The error's text names this URL and is logged
                     if let Some(url) = error.url_mut() {
-                        url.set_query(None);
+                        strip_url_for_log(url);
                     }
                     return Err(poem::error::BadGateway(error));
                 }
@@ -615,7 +617,11 @@ pub async fn proxy_websocket_request(
     )
     .await
     .map_err(|error| {
-        tracing::error!(?uri, ?error, "WebSocket proxy failed");
+        tracing::error!(
+            uri = %target_url_for_log(&uri),
+            error = %error_chain_text(&error),
+            "WebSocket proxy failed"
+        );
         error
     })
 }
