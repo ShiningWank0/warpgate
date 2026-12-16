@@ -30,6 +30,8 @@ const MAX_DESCRIPTION_LEN: usize = 1000;
 const MAX_DEFINITION_LEN: usize = 8192;
 /// Most targets one command may be limited to
 const MAX_COMMAND_TARGETS: usize = 1000;
+/// Most registered commands one role may be assigned
+const MAX_ROLE_COMMANDS: usize = 1000;
 
 #[derive(Object)]
 struct RegisteredCommandView {
@@ -272,7 +274,7 @@ struct RoleCommandsView {
 enum RoleCommandsResponse {
     #[oai(status = 200)]
     Ok(Json<RoleCommandsView>),
-    /// A command id does not exist
+    /// A command id does not exist, or there are too many
     #[oai(status = 400)]
     BadRequest(Json<String>),
     #[oai(status = 404)]
@@ -356,6 +358,15 @@ fn resolved_all_targets(
         return Err("target_ids needs all_targets: false");
     }
     Ok(all_targets)
+}
+
+/// The reason a role's command list is refused, checked before anything is
+/// read: more than [`MAX_ROLE_COMMANDS`] distinct commands
+fn check_role_command_count(distinct: usize) -> Result<(), String> {
+    if distinct > MAX_ROLE_COMMANDS {
+        return Err(format!("at most {MAX_ROLE_COMMANDS} commands"));
+    }
+    Ok(())
 }
 
 /// Whether every target a save names is an SSH target: registered
@@ -661,12 +672,15 @@ impl Api {
         body: Json<RoleCommandsView>,
     ) -> Result<RoleCommandsResponse, WarpgateError> {
         admin.require(AdminPermission::AccessRolesEdit)?;
+        let wanted: HashSet<Uuid> = body.command_ids.iter().copied().collect();
+        if let Err(message) = check_role_command_count(wanted.len()) {
+            return Ok(RoleCommandsResponse::BadRequest(Json(message)));
+        }
         let db = &admin.services().db;
         let txn = begin_write(db).await?;
         let Some(role) = Role::Entity::find_by_id(id.0).one(&txn).await? else {
             return Ok(RoleCommandsResponse::NotFound);
         };
-        let wanted: HashSet<Uuid> = body.command_ids.iter().copied().collect();
         let commands = RegisteredCommand::Entity::find()
             .filter(RegisteredCommand::Column::Id.is_in(wanted.iter().copied()))
             .order_by_asc(RegisteredCommand::Column::Name)
@@ -738,7 +752,20 @@ mod tests {
     use warpgate_common::TargetId;
     use warpgate_db_entities::Target::TargetKind;
 
-    use super::{only_ssh_targets, resolved_all_targets};
+    use super::{
+        MAX_ROLE_COMMANDS, check_role_command_count, only_ssh_targets, resolved_all_targets,
+    };
+
+    #[test]
+    fn a_role_has_at_most_a_thousand_commands() {
+        assert_eq!(MAX_ROLE_COMMANDS, 1000);
+        assert_eq!(check_role_command_count(0), Ok(()));
+        assert_eq!(check_role_command_count(1000), Ok(()));
+        assert_eq!(
+            check_role_command_count(1001),
+            Err("at most 1000 commands".into())
+        );
+    }
 
     #[test]
     fn only_ssh_targets_may_be_listed() {
