@@ -8147,6 +8147,134 @@
         "operationId": "update_role_commands"
       }
     },
+    "/commands/export": {
+      "get": {
+        "summary": "Every registered command's definition, sorted by name",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandFile"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "export_registered_commands"
+      }
+    },
+    "/commands/import/preview": {
+      "post": {
+        "summary": "What an import of the file would do, without writing anything",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandImportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file is refused as a whole; the body says why",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "preview_registered_command_import"
+      }
+    },
+    "/commands/import": {
+      "post": {
+        "summary": "Imports the file as previewed: adds the new commands and updates the\nchanged ones, keeping their ids, roles and target limits",
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandImportApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file or a definition in it is refused; nothing was written",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The import would differ from the preview; nothing was written",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "import_registered_commands"
+      }
+    },
     "/requestable-roles": {
       "get": {
         "responses": {
@@ -9459,6 +9587,183 @@
           },
           "remote_key_base64": {
             "type": "string"
+          }
+        }
+      },
+      "CommandDefinition": {
+        "type": "object",
+        "title": "CommandDefinition",
+        "description": "A command as an administrator defines it, as in a file",
+        "required": [
+          "name",
+          "description",
+          "program",
+          "args",
+          "params"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "program": {
+            "type": "string"
+          },
+          "args": {
+            "type": "string"
+          },
+          "params": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandFile": {
+        "type": "object",
+        "title": "CommandFile",
+        "description": "The file: every command, sorted by name",
+        "required": [
+          "version",
+          "commands"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandDefinition"
+            }
+          }
+        }
+      },
+      "CommandImportApplyRequest": {
+        "type": "object",
+        "title": "CommandImportApplyRequest",
+        "required": [
+          "file",
+          "digest"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The file's text, as previewed"
+          },
+          "digest": {
+            "type": "string",
+            "description": "The `digest` of the preview"
+          }
+        }
+      },
+      "CommandImportChange": {
+        "type": "object",
+        "title": "CommandImportChange",
+        "required": [
+          "current",
+          "wanted"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/CommandDefinition"
+          },
+          "wanted": {
+            "$ref": "#/components/schemas/CommandDefinition"
+          }
+        }
+      },
+      "CommandImportPreview": {
+        "type": "object",
+        "title": "CommandImportPreview",
+        "description": "What an import of the file would do, each list sorted by name",
+        "required": [
+          "added",
+          "changed",
+          "unchanged",
+          "refused",
+          "digest"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "description": "Commands the import would add",
+            "items": {
+              "$ref": "#/components/schemas/CommandDefinition"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "description": "Commands it would update",
+            "items": {
+              "$ref": "#/components/schemas/CommandImportChange"
+            }
+          },
+          "unchanged": {
+            "type": "array",
+            "description": "Names of commands the file defines as they are",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refused": {
+            "type": "array",
+            "description": "Definitions refused; with any, the import writes nothing",
+            "items": {
+              "$ref": "#/components/schemas/CommandImportRefusal"
+            }
+          },
+          "digest": {
+            "type": "string",
+            "description": "What the preview showed, for the import"
+          }
+        }
+      },
+      "CommandImportRefusal": {
+        "type": "object",
+        "title": "CommandImportRefusal",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandImportRequest": {
+        "type": "object",
+        "title": "CommandImportRequest",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The file's text"
+          }
+        }
+      },
+      "CommandImportResult": {
+        "type": "object",
+        "title": "CommandImportResult",
+        "required": [
+          "created",
+          "updated"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "uint32"
           }
         }
       },

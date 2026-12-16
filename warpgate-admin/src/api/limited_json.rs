@@ -12,6 +12,8 @@ pub const SELF_LIMITED_ROUTES: &[(Method, &str)] = &[
     (Method::POST, "/gitops/sync"),
     (Method::POST, "/gitops/dry-run"),
     (Method::PUT, "/parameters/logo"),
+    (Method::POST, "/commands/import/preview"),
+    (Method::POST, "/commands/import"),
 ];
 
 /// A JSON body of up to `LIMIT` bytes, for the routes that take more than the

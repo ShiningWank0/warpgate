@@ -54,6 +54,9 @@ def _registered_command_data() -> sdk.RegisteredCommandData:
     )
 
 
+_EMPTY_COMMAND_FILE = '{"version": 1, "commands": []}'
+
+
 def _ssh_target_request(name: str) -> sdk.TargetDataRequest:
     return sdk.TargetDataRequest(
         name=name,
@@ -366,6 +369,34 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
         call=lambda api, r: api.update_registered_command_with_http_info(
             r["command_id"],
             _registered_command_data(),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="export_registered_commands",
+        permission=None,
+        call=lambda api, r: api.export_registered_commands_with_http_info(),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="preview_registered_command_import",
+        permission="access_roles_edit",
+        call=lambda api, r: api.preview_registered_command_import_with_http_info(
+            sdk.CommandImportRequest(file=_EMPTY_COMMAND_FILE),
+        ),
+        expected_statuses={200},
+    ),
+    AdminApiTestCase(
+        id="import_registered_commands",
+        permission="access_roles_edit",
+        # The preview needs the same permission and gives the digest
+        call=lambda api, r: api.import_registered_commands_with_http_info(
+            sdk.CommandImportApplyRequest(
+                file=_EMPTY_COMMAND_FILE,
+                digest=api.preview_registered_command_import(
+                    sdk.CommandImportRequest(file=_EMPTY_COMMAND_FILE)
+                ).digest,
+            ),
         ),
         expected_statuses={200},
     ),

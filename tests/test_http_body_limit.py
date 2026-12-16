@@ -32,6 +32,8 @@ pre_auth_routes = pytest.mark.parametrize(
 # The routes that take more than BODY_LIMIT, with the limit each one applies
 # itself once it has let the caller in.
 GITOPS_LIMIT = 32 * 1024 * 1024
+# A file of up to 1 MiB, quoted in a JSON string
+COMMAND_IMPORT_LIMIT = 2 * 1024 * 1024 + 4096
 self_limited_routes = pytest.mark.parametrize(
     "method,path,limit",
     [
@@ -46,6 +48,18 @@ self_limited_routes = pytest.mark.parametrize(
             "/@warpgate/admin/api/gitops/dry-run",
             GITOPS_LIMIT,
             id="gitops-dry-run",
+        ),
+        pytest.param(
+            "POST",
+            "/@warpgate/admin/api/commands/import/preview",
+            COMMAND_IMPORT_LIMIT,
+            id="command-import-preview",
+        ),
+        pytest.param(
+            "POST",
+            "/@warpgate/admin/api/commands/import",
+            COMMAND_IMPORT_LIMIT,
+            id="command-import",
         ),
     ],
 )
