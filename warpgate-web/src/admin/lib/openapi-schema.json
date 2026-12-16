@@ -8064,7 +8064,7 @@
             }
           },
           "400": {
-            "description": "A command id does not exist",
+            "description": "A command id does not exist, or there are too many",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
@@ -8123,7 +8123,7 @@
             }
           },
           "400": {
-            "description": "A command id does not exist",
+            "description": "A command id does not exist, or there are too many",
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {

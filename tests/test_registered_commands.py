@@ -71,6 +71,25 @@ def ssh_target(api, port=22):
     )
 
 
+def http_target(api):
+    return api.create_target(
+        sdk.TargetDataRequest(
+            name=f"http-{uuid4()}",
+            require_approval=False,
+            ticket_requests_disabled=False,
+            ticket_require_approval=False,
+            options=sdk.TargetOptions(
+                sdk.TargetOptionsTargetHTTPOptions(
+                    kind="Http",
+                    headers={},
+                    url="http://localhost:9",
+                    tls=sdk.Tls(mode=sdk.TlsMode.DISABLED, verify=False),
+                )
+            ),
+        )
+    )
+
+
 def limit_targets(api, cmd, all_targets, targets):
     """Saves the command's definition as it is, with this target limit"""
     return api.update_registered_command(
@@ -382,6 +401,87 @@ class Test:
             )
             assert limited.all_targets is False
             assert [t.id for t in limited.targets] == [c.id]
+
+    def test_command_targets_are_ssh_targets(self, shared_wg: WarpgateProcess):
+        suffix = uuid4().hex[:8]
+        with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
+            ssh = ssh_target(api)
+            web = http_target(api)
+            created = command(api, f"uptime-{suffix}", "/usr/bin/uptime")
+            saved = limit_targets(api, created, False, [ssh])
+            assert [t.id for t in saved.targets] == [ssh.id]
+
+            # A target of another kind is refused and nothing changes
+            with pytest.raises(sdk.ApiException) as error:
+                limit_targets(api, created, False, [ssh, web])
+            assert error.value.status == 400
+            assert "not an SSH target" in error.value.body
+            fetched = api.get_registered_command(created.id)
+            assert fetched.all_targets is False
+            assert [t.id for t in fetched.targets] == [ssh.id]
+
+            name = f"df-{suffix}"
+            with pytest.raises(sdk.ApiException) as error:
+                api.create_registered_command(
+                    sdk.RegisteredCommandData(
+                        name=name,
+                        program="/usr/bin/df",
+                        all_targets=False,
+                        target_ids=[web.id],
+                    )
+                )
+            assert error.value.status == 400
+            assert name not in [c.name for c in api.get_registered_commands()]
+
+    def test_role_command_limit(self, shared_wg: WarpgateProcess):
+        suffix = uuid4().hex[:8]
+        with admin_client(f"https://localhost:{shared_wg.http_port}") as api:
+            names = [f"c{i:04d}-{suffix}" for i in range(1001)]
+            text = command_file(
+                *({"name": name, "program": "/usr/bin/true"} for name in names)
+            )
+            preview = api.preview_registered_command_import(
+                sdk.CommandImportRequest(file=text)
+            )
+            assert import_file(api, text, preview.digest).created == 1001
+            ids = {c.name: c.id for c in api.get_registered_commands()}
+            commands = [ids[name] for name in names]
+            role = api.create_role(
+                sdk.RoleDataRequest(name=f"role-{suffix}"), any_command=False
+            )
+            first = commands[0]
+            api.update_role_commands(
+                role.id,
+                sdk.RoleCommandsView(
+                    any_command=False, secrets_unmasked=False, command_ids=[first]
+                ),
+            )
+
+            # More than 1000: refused, and nothing changes
+            with pytest.raises(sdk.ApiException) as error:
+                api.update_role_commands(
+                    role.id,
+                    sdk.RoleCommandsView(
+                        any_command=True,
+                        secrets_unmasked=False,
+                        command_ids=commands,
+                    ),
+                )
+            assert error.value.status == 400
+            assert "at most 1000 commands" in error.value.body
+            kept = api.get_role_commands(role.id)
+            assert kept.any_command is False and kept.command_ids == [first]
+
+            # 1000 distinct commands pass, also when one is sent twice
+            saved = api.update_role_commands(
+                role.id,
+                sdk.RoleCommandsView(
+                    any_command=False,
+                    secrets_unmasked=False,
+                    command_ids=commands[:1000] + [first],
+                ),
+            )
+            assert sorted(saved.command_ids) == sorted(commands[:1000])
 
     def test_command_import(self, shared_wg: WarpgateProcess):
         url = f"https://localhost:{shared_wg.http_port}"
