@@ -1,6 +1,9 @@
 <script lang="ts">
+    import { Alert, DropdownItem } from '@sveltestrap/sveltestrap'
     import { api, type RegisteredCommandView } from 'admin/lib/api'
     import EmptyState from 'common/EmptyState.svelte'
+    import { stringifyError } from 'common/errors'
+    import { downloadBlob } from 'common/helpers'
     import ItemList, {
         type Column,
         type LoadOptions,
@@ -8,10 +11,11 @@
     } from 'common/ItemList.svelte'
     import ListOverflowMenu from 'common/ListOverflowMenu.svelte'
     import { from, map, type Observable } from 'rxjs'
-    import { link } from 'svelte-spa-router'
+    import { link, push } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
 
     let count: number | undefined = $state()
+    let error: string | undefined = $state()
 
     // The list has no pages, so it is read once and searched here
     const commandsPromise = api.getRegisteredCommands().then(commands => {
@@ -70,6 +74,19 @@
         return fields.some(field => field.toLowerCase().includes(search))
     }
 
+    async function exportCommands() {
+        error = undefined
+        try {
+            const file = await api.exportRegisteredCommands()
+            downloadBlob(
+                `${JSON.stringify(file, null, 2)}\n`,
+                'warpgate-commands.json',
+            )
+        } catch (err) {
+            error = await stringifyError(err)
+        }
+    }
+
     function getCommands(
         options: LoadOptions,
     ): Observable<PaginatedResponse<RegisteredCommandView>> {
@@ -116,6 +133,10 @@
 {/snippet}
 
 <div>
+    {#if error}
+        <Alert color="danger">{error}</Alert>
+    {/if}
+
     <div class="page-summary-bar">
         <div>
             <h1>commands</h1>
@@ -144,7 +165,15 @@
         showSearch={true}
     >
         {#snippet header(_items, groupControls, columnControls)}
-            <ListOverflowMenu {groupControls} {columnControls} />
+            <ListOverflowMenu {groupControls} {columnControls}>
+                <DropdownItem onclick={exportCommands}>Export</DropdownItem>
+                <DropdownItem
+                    disabled={!$adminPermissions.accessRolesEdit}
+                    onclick={() => push('/manage/commands/import')}
+                >
+                    Import
+                </DropdownItem>
+            </ListOverflowMenu>
         {/snippet}
         {#snippet empty()}
             <EmptyState title="No commands registered" />

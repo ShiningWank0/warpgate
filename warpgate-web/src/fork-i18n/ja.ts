@@ -2154,6 +2154,23 @@ const ja: Record<string, string> = {
         'ターゲットを 1 つも選ばないと、このコマンドはどのターゲットでも動きません。',
     'No SSH targets': 'SSH のターゲットはありません',
     'Delete command {0}?': 'コマンド {0} を削除しますか？',
+    Export: 'エクスポート',
+    // admin/config/ImportCommands.svelte
+    'import commands': 'コマンドをインポート',
+    'You have no permission to edit roles.':
+        'ロールを編集する権限がありません。',
+    'No file selected': 'ファイルが選ばれていません',
+    'Choose a file': 'ファイルを選ぶ',
+    'The file is larger than 1 MiB': 'ファイルが 1 MiB を超えています',
+    'The commands changed since the preview. Choose the file again.':
+        '確認のあとでコマンドが変わりました。ファイルを選び直してください。',
+    'Imported: {0} created, {1} updated':
+        'インポートしました：作成 {0} 個、更新 {1} 個',
+    '{0} new, {1} changed, {2} unchanged, {3} refused':
+        '新規 {0} 個、変更あり {1} 個、変更なし {2} 個、断られたもの {3} 個',
+    Refused: '断られたもの',
+    New: '新規',
+    Parameters: 'パラメータ',
     // admin/config/commandParams.ts
     '{0}: a systemd unit name': '{0}：systemd のユニット名',
     '{0}: a systemd service, NAME.service':
