@@ -264,8 +264,10 @@ pub fn session_refused(target: &str, error: &WarpgateError) {
     }
 }
 
+/// warn, like the refusal line of the blocking approval path in
+/// `warpgate_core::approvals::gate`; the poll path writes none
 pub fn session_not_approved(target: &str) {
-    info!(target = %target, "Target session not approved");
+    warn!(target = %target, "Target session not approved");
 }
 
 pub fn session_closed() {
