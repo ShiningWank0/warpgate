@@ -358,6 +358,20 @@ fn resolved_all_targets(
     Ok(all_targets)
 }
 
+/// Whether every target a save names is an SSH target: registered
+/// commands run only there, so another kind could never be used
+fn only_ssh_targets(
+    kinds: impl IntoIterator<Item = Target::TargetKind>,
+) -> Result<(), &'static str> {
+    if kinds
+        .into_iter()
+        .any(|kind| kind != Target::TargetKind::Ssh)
+    {
+        return Err("a target is not an SSH target");
+    }
+    Ok(())
+}
+
 /// The limit a save asks for, from the body and, for fields it leaves out,
 /// the command as stored (`None` for a new one). `Err` when a target does not
 /// exist
@@ -402,6 +416,10 @@ async fn wanted_limit(
     // A stored row whose target is gone is dropped: the list only shrinks
     if given && targets.len() != ids.len() {
         return Ok(Err("a target does not exist".into()));
+    }
+    // Rows already stored are kept as they are
+    if given && let Err(message) = only_ssh_targets(targets.iter().map(|target| target.kind)) {
+        return Ok(Err(message.into()));
     }
     Ok(Ok(TargetLimit {
         all_targets,
@@ -718,8 +736,16 @@ pub(super) fn audit_command(
 mod tests {
     use uuid::Uuid;
     use warpgate_common::TargetId;
+    use warpgate_db_entities::Target::TargetKind;
 
-    use super::resolved_all_targets;
+    use super::{only_ssh_targets, resolved_all_targets};
+
+    #[test]
+    fn only_ssh_targets_may_be_listed() {
+        assert_eq!(only_ssh_targets([]), Ok(()));
+        assert_eq!(only_ssh_targets([TargetKind::Ssh, TargetKind::Ssh]), Ok(()));
+        assert!(only_ssh_targets([TargetKind::Ssh, TargetKind::Http]).is_err());
+    }
 
     #[test]
     fn targets_with_all_targets_are_refused() {
