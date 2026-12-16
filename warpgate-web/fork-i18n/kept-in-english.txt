@@ -57,3 +57,6 @@ VNC
 ~/.ssh/authorized_keys
 English
 base64
+/usr/bin/systemctl
+{unit}
+status --no-pager -- {0}

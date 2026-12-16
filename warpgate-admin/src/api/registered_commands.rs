@@ -5,7 +5,7 @@
 //! A role's command settings can be changed even when a provider (GitOps)
 //! manages the role: they are not part of any provider's resources.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use poem_openapi::param::Path;
 use poem_openapi::payload::Json;
@@ -37,10 +37,18 @@ struct RegisteredCommandView {
     args: String,
     /// One `name = type` per line
     params: String,
+    /// Roles the command is assigned to, by name
+    roles: Vec<RegisteredCommandRole>,
 }
 
-impl From<RegisteredCommand::Model> for RegisteredCommandView {
-    fn from(row: RegisteredCommand::Model) -> Self {
+#[derive(Object, Clone)]
+struct RegisteredCommandRole {
+    id: RoleId,
+    name: String,
+}
+
+impl RegisteredCommandView {
+    fn new(row: RegisteredCommand::Model, roles: Vec<RegisteredCommandRole>) -> Self {
         Self {
             id: row.id,
             name: row.name,
@@ -48,8 +56,58 @@ impl From<RegisteredCommand::Model> for RegisteredCommandView {
             program: row.program,
             args: row.args,
             params: row.params,
+            roles,
         }
     }
+}
+
+/// The roles of each command that has any, sorted by name: two queries
+/// however many commands there are. `command` limits it to one command.
+async fn command_roles(
+    db: &impl sea_orm::ConnectionTrait,
+    command: Option<Uuid>,
+) -> Result<HashMap<Uuid, Vec<RegisteredCommandRole>>, WarpgateError> {
+    let mut query = RoleCommand::Entity::find();
+    if let Some(command) = command {
+        query = query.filter(RoleCommand::Column::CommandId.eq(command));
+    }
+    let links = query.all(db).await?;
+    let role_ids: HashSet<RoleId> = links.iter().map(|link| link.role_id).collect();
+    let names: HashMap<RoleId, String> = Role::Entity::find()
+        .filter(Role::Column::Id.is_in(role_ids))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|role| (role.id, role.name))
+        .collect();
+    let mut roles: HashMap<Uuid, Vec<RegisteredCommandRole>> = HashMap::new();
+    for link in links {
+        if let Some(name) = names.get(&link.role_id) {
+            roles
+                .entry(link.command_id)
+                .or_default()
+                .push(RegisteredCommandRole {
+                    id: link.role_id,
+                    name: name.clone(),
+                });
+        }
+    }
+    for list in roles.values_mut() {
+        list.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    }
+    Ok(roles)
+}
+
+/// One command with its roles
+async fn command_view(
+    db: &impl sea_orm::ConnectionTrait,
+    row: RegisteredCommand::Model,
+) -> Result<RegisteredCommandView, WarpgateError> {
+    let roles = command_roles(db, Some(row.id))
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    Ok(RegisteredCommandView::new(row, roles))
 }
 
 #[derive(Object)]
@@ -87,6 +145,14 @@ impl RegisteredCommandData {
 enum ListResponse {
     #[oai(status = 200)]
     Ok(Json<Vec<RegisteredCommandView>>),
+}
+
+#[derive(ApiResponse)]
+enum GetResponse {
+    #[oai(status = 200)]
+    Ok(Json<RegisteredCommandView>),
+    #[oai(status = 404)]
+    NotFound,
 }
 
 #[derive(ApiResponse)]
@@ -172,13 +238,37 @@ impl Api {
         operation_id = "get_registered_commands"
     )]
     async fn api_list(&self, admin: AdminContext) -> Result<ListResponse, WarpgateError> {
+        let db = &admin.services().db;
         let rows = RegisteredCommand::Entity::find()
             .order_by_asc(RegisteredCommand::Column::Name)
-            .all(&admin.services().db)
+            .all(db)
             .await?;
+        let mut roles = command_roles(db, None).await?;
         Ok(ListResponse::Ok(Json(
-            rows.into_iter().map(Into::into).collect(),
+            rows.into_iter()
+                .map(|row| {
+                    let command_roles = roles.remove(&row.id).unwrap_or_default();
+                    RegisteredCommandView::new(row, command_roles)
+                })
+                .collect(),
         )))
+    }
+
+    #[oai(
+        path = "/command/:id",
+        method = "get",
+        operation_id = "get_registered_command"
+    )]
+    async fn api_get(
+        &self,
+        admin: AdminContext,
+        id: Path<Uuid>,
+    ) -> Result<GetResponse, WarpgateError> {
+        let db = &admin.services().db;
+        let Some(row) = RegisteredCommand::Entity::find_by_id(id.0).one(db).await? else {
+            return Ok(GetResponse::NotFound);
+        };
+        Ok(GetResponse::Ok(Json(command_view(db, row).await?)))
     }
 
     #[oai(
@@ -208,7 +298,10 @@ impl Api {
             Err(error) => return name_taken(error),
         };
         audit_command(&admin, "created", &row);
-        Ok(SaveResponse::Ok(Json(row.into())))
+        Ok(SaveResponse::Ok(Json(RegisteredCommandView::new(
+            row,
+            vec![],
+        ))))
     }
 
     #[oai(
@@ -241,7 +334,7 @@ impl Api {
             Err(error) => return name_taken(error),
         };
         audit_command(&admin, "updated", &row);
-        Ok(SaveResponse::Ok(Json(row.into())))
+        Ok(SaveResponse::Ok(Json(command_view(db, row).await?)))
     }
 
     #[oai(

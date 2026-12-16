@@ -7896,6 +7896,45 @@
       }
     },
     "/command/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredCommandView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_registered_command"
+      },
       "put": {
         "parameters": [
           {
@@ -12363,6 +12402,23 @@
           }
         }
       },
+      "RegisteredCommandRole": {
+        "type": "object",
+        "title": "RegisteredCommandRole",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "RegisteredCommandView": {
         "type": "object",
         "title": "RegisteredCommandView",
@@ -12372,7 +12428,8 @@
           "description",
           "program",
           "args",
-          "params"
+          "params",
+          "roles"
         ],
         "properties": {
           "id": {
@@ -12397,6 +12454,13 @@
           "params": {
             "type": "string",
             "description": "One `name = type` per line"
+          },
+          "roles": {
+            "type": "array",
+            "description": "Roles the command is assigned to, by name",
+            "items": {
+              "$ref": "#/components/schemas/RegisteredCommandRole"
+            }
           }
         }
       },

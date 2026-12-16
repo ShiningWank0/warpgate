@@ -19,6 +19,12 @@
         '/access-roles/:id': wrap({
             asyncComponent: () => import('./AccessRole.svelte'),
         }),
+        '/commands/create': wrap({
+            asyncComponent: () => import('./CreateCommand.svelte'),
+        }),
+        '/commands/:id': wrap({
+            asyncComponent: () => import('./Command.svelte'),
+        }),
         '/admin-roles/create': wrap({
             asyncComponent: () => import('./CreateAdminRole.svelte'),
         }),
