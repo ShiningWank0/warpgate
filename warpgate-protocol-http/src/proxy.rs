@@ -23,7 +23,7 @@ use warpgate_common::http_headers::{
     X_FORWARDED_FOR, X_FORWARDED_HOST, X_FORWARDED_PROTO, may_forward_header,
 };
 use warpgate_common::{TargetHTTPOptions, WarpgateError, try_block};
-use warpgate_common_http::errors::error_chain_text;
+use warpgate_common_http::fork_error_chain::error_chain_text;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_result, strip_url_for_log, target_url_for_log,
 };
