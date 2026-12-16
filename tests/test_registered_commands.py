@@ -422,7 +422,7 @@ class Test:
                     "description": "changed",
                     "program": "/usr/bin/systemctl",
                     "args": "status {unit}",
-                    "params": "unit = string",
+                    "params": "unit = unit",
                 },
                 {"name": f"df-{suffix}", "program": "/usr/bin/df"},
             )
@@ -457,7 +457,7 @@ class Test:
             )
             assert [e.get("action") for e in events] == ["updated"]
             event = events[0]
-            assert event["all_targets"] in (False, "false")
+            assert event["all_targets"] == "false"
             assert event["target_ids"] == str(target.id)
 
             # One refused definition: nothing is written

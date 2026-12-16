@@ -518,11 +518,13 @@ mod tests {
         let commands = parse_file(&file(
             r#"{"name": "uptime", "program": "/usr/bin/uptime"},
             {"name": "status", "description": "d", "program": "/usr/bin/systemctl",
-             "args": "status {unit}", "params": "unit = string"}"#,
+             "args": "status {unit}", "params": "unit = unit"}"#,
         ))
         .unwrap();
         assert_eq!(commands[0], definition("uptime", "/usr/bin/uptime"));
-        assert_eq!(commands[1].params, "unit = string");
+        assert_eq!(commands[1].params, "unit = unit");
+        // Both pass the check every save makes
+        assert!(commands.iter().all(|command| command.check().is_ok()));
     }
 
     #[test]
