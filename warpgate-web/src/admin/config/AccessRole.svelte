@@ -21,6 +21,7 @@
     import * as rx from 'rxjs'
     import { link, replace } from 'svelte-spa-router'
     import { adminPermissions } from '../lib/store'
+    import RoleCommandPicker from './RoleCommandPicker.svelte'
 
     interface Props {
         params: { id: string }
@@ -36,6 +37,17 @@
     let commands: RoleCommandsView | undefined = $state()
     let registered: RegisteredCommandView[] = $state([])
     let commandsError: string | null = $state(null)
+    // The command ids as last loaded or saved, for the unsaved changes
+    let savedCommandIds: string[] = $state([])
+    let commandsSaved = $state(false)
+
+    const commandChanges = $derived.by(() => {
+        const current = commands?.commandIds ?? []
+        return {
+            added: current.filter(id => !savedCommandIds.includes(id)).length,
+            removed: savedCommandIds.filter(id => !current.includes(id)).length,
+        }
+    })
 
     async function init() {
         role = await api.getRole({ id: params.id })
@@ -43,24 +55,21 @@
             api.getRoleCommands({ id: params.id }),
             api.getRegisteredCommands(),
         ])
+        savedCommandIds = [...commands.commandIds]
         return role
-    }
-
-    function toggleCommand(id: string, checked: boolean) {
-        if (!commands) return
-        commands.commandIds = checked
-            ? [...commands.commandIds, id]
-            : commands.commandIds.filter(c => c !== id)
     }
 
     async function saveCommands() {
         if (!commands) return
         commandsError = null
+        commandsSaved = false
         try {
             commands = await api.updateRoleCommands({
                 id: params.id,
                 roleCommandsView: commands,
             })
+            savedCommandIds = [...commands.commandIds]
+            commandsSaved = true
             // The heavy switch follows: any command and unmasked secrets
             // make the role heavy. Only these fields, so unsaved edits stay
             if (role) {
@@ -191,38 +200,21 @@
                             id="anyCommand"
                             type="switch"
                             bind:checked={commands.anyCommand}
+                            on:change={() => {
+                                commandsSaved = false
+                            }}
                         />
                         <div>Any command on this role's targets</div>
                     </label>
                     {#if !commands.anyCommand}
                         <div class="ms-4 mt-2">
-                            {#each registered as command (command.id)}
-                                <label class="d-flex align-items-center">
-                                    <Input
-                                        type="checkbox"
-                                        checked={commands.commandIds.includes(
-                                            command.id,
-                                        )}
-                                        on:change={e =>
-                                            toggleCommand(
-                                                command.id,
-                                                (e.target as HTMLInputElement)
-                                                    .checked,
-                                            )}
-                                    />
-                                    <code class="ms-2">{command.name}</code>
-                                    {#if command.description}
-                                        <small class="text-muted ms-2"
-                                            >{command.description}</small
-                                        >
-                                    {/if}
-                                </label>
-                            {:else}
-                                <Alert color="info"
-                                    >No commands registered. Without any, this
-                                    role allows nothing on its targets.</Alert
-                                >
-                            {/each}
+                            <RoleCommandPicker
+                                {registered}
+                                bind:selected={commands.commandIds}
+                                onchange={() => {
+                                    commandsSaved = false
+                                }}
+                            />
                         </div>
                     {/if}
                     <label
@@ -233,6 +225,9 @@
                             id="secretsUnmasked"
                             type="switch"
                             bind:checked={commands.secretsUnmasked}
+                            on:change={() => {
+                                commandsSaved = false
+                            }}
                         />
                         <div>Do not mask secrets in output</div>
                     </label>
@@ -240,14 +235,25 @@
                 {#if commandsError}
                     <Alert color="danger">{commandsError}</Alert>
                 {/if}
-                <AsyncButton
-                    class="mt-2"
-                    color="primary"
-                    disabled={!$adminPermissions.accessRolesEdit}
-                    click={saveCommands}
-                >
-                    Save commands
-                </AsyncButton>
+                {#if commandsSaved}
+                    <Alert color="success" class="mt-2">Saved</Alert>
+                {/if}
+                <div class="d-flex align-items-center gap-3 mt-2">
+                    <AsyncButton
+                        color="primary"
+                        disabled={!$adminPermissions.accessRolesEdit}
+                        click={saveCommands}
+                    >
+                        Save commands
+                    </AsyncButton>
+                    {#if commandChanges.added || commandChanges.removed}
+                        <span class="text-muted small">
+                            Unsaved: {commandChanges.added} to add,
+                            {commandChanges.removed}
+                            to remove
+                        </span>
+                    {/if}
+                </div>
             {/if}
 
             <h4 class="mt-4">Requests</h4>
