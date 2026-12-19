@@ -297,7 +297,8 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
 
     /// Fork: a watched file changed. A running listener that can swap its
     /// TLS material in place does so; otherwise it is restarted as before.
-    /// `None` when the event is not about its files
+    /// Such a listener also reads its files again when the watcher may have
+    /// missed a change. `None` when the event is not about its files
     async fn on_watch_event(
         &self,
         event: &notify::Result<notify::Event>,
@@ -306,14 +307,15 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         applied: &mut Option<ListenerParams>,
         served: &mut Option<[u8; 32]>,
     ) -> Option<Attempt> {
-        if !Self::event_touches(event, desired) {
-            return None;
-        }
-        info!(name = self.name, "Certificate or key file changed on disk");
         let reloader = self
             .tls_reloader
             .as_ref()
             .filter(|_| task.is_some() && applied.as_ref() == Some(desired));
+        if Self::event_touches(event, desired) {
+            info!(name = self.name, "Certificate or key file changed on disk");
+        } else if reloader.is_none() || !Self::watch_lost_track(event) {
+            return None;
+        }
         Some(match reloader {
             Some(reloader) => self.reload_tls(reloader, desired, served).await,
             None => {
@@ -518,6 +520,15 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         }
 
         *watched_dirs = wanted;
+    }
+
+    /// Fork: the watcher failed or dropped events, so a change to the
+    /// listener's files may have gone unseen
+    fn watch_lost_track(event: &notify::Result<notify::Event>) -> bool {
+        match event {
+            Ok(event) => event.need_rescan(),
+            Err(_) => true,
+        }
     }
 
     /// Whether a filesystem event affects one of the listener's cert/key files.
@@ -1597,6 +1608,96 @@ mod tests {
             assert!(wait_for_certificate(moved, &other).await);
             assert!(listener.reloads.try_recv().is_err());
             handle.abort();
+        }
+
+        /// A supervisor that is not running, for driving its handlers
+        /// directly with made-up watcher events
+        fn idle_supervisor(
+            listener: &Reloadable,
+            reloads: bool,
+        ) -> ListenerSupervisor<ListenerParams> {
+            let supervisor = ListenerSupervisor::new(
+                "test",
+                listener.factory.clone(),
+                Arc::new(|p: &ListenerParams| p.clone()),
+                registry(),
+            );
+            if reloads {
+                supervisor.with_tls_reloader(listener.reloader.clone())
+            } else {
+                supervisor
+            }
+        }
+
+        fn rescan() -> notify::Result<notify::Event> {
+            Ok(notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan))
+        }
+
+        /// When the watcher dropped events or failed, a listener that swaps
+        /// its certificates reads the files again and swaps in what changed.
+        /// Other listeners, and one that is down, ignore such events as before
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn missed_events_make_a_running_listener_read_its_files_again() {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let params = tls_params(address, &files);
+            let mut listener = reloadable();
+            let supervisor = idle_supervisor(&listener, true);
+            let (mut task, mut applied, mut served) = (None, None, None);
+            assert!(matches!(
+                supervisor
+                    .restart_with_new_params(&params, &mut task, &mut applied, &mut served)
+                    .await,
+                Attempt::Bound
+            ));
+            assert_eq!(next_start(&mut listener.starts).await, current);
+
+            // Nothing changed: read, compared, left alone
+            assert!(matches!(
+                supervisor
+                    .on_watch_event(&rescan(), &params, &mut task, &mut applied, &mut served)
+                    .await,
+                Some(Attempt::Kept)
+            ));
+            assert!(listener.reloads.try_recv().is_err());
+
+            for event in [
+                rescan(),
+                Err(notify::Error::generic("simulated watcher failure")),
+            ] {
+                let expected = rotate_certificate(&files.cert, &files.key);
+                assert!(matches!(
+                    supervisor
+                        .on_watch_event(&event, &params, &mut task, &mut applied, &mut served)
+                        .await,
+                    Some(Attempt::Kept)
+                ));
+                assert_eq!(
+                    listener.reloads.try_recv().unwrap(),
+                    ReloadCall::Swapped(expected.clone())
+                );
+                assert_eq!(served_certificate(address).await, Some(expected));
+            }
+
+            // Down: no swap and no restart
+            let mut stopped = None;
+            assert!(
+                supervisor
+                    .on_watch_event(&rescan(), &params, &mut stopped, &mut applied, &mut served)
+                    .await
+                    .is_none()
+            );
+            // Without a reloader: no restart
+            let plain = idle_supervisor(&listener, false);
+            assert!(
+                plain
+                    .on_watch_event(&rescan(), &params, &mut task, &mut applied, &mut served)
+                    .await
+                    .is_none()
+            );
+            assert!(listener.starts.try_recv().is_err());
+            assert!(listener.reloads.try_recv().is_err());
+            abort_and_wait(task.unwrap()).await;
         }
     }
 }
