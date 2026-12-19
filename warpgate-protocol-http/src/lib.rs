@@ -13,6 +13,7 @@ mod session;
 mod session_handle;
 mod session_storage;
 mod target_listener;
+mod tls_reload;
 
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -35,7 +36,9 @@ use warpgate_admin::admin_api_app;
 use warpgate_common::version::warpgate_version;
 use warpgate_common::{ListenEndpoint, Protocol};
 use warpgate_common_http::auth::UnauthenticatedRequestContext;
-use warpgate_common_http::cluster_tls::{ClusterAwareTlsConfigs, cluster_aware_tls_acceptor};
+use warpgate_common_http::cluster_tls::{
+    ClusterAwareTlsConfigs, ClusterTlsSlot, cluster_aware_tls_acceptor,
+};
 use warpgate_common_http::ext::construct_external_url;
 use warpgate_common_http::logging::{
     get_client_ip, log_request_error, log_request_result, span_for_request,
@@ -64,6 +67,7 @@ use crate::target_listener::{
     TargetListener, render_errors, send_warpgate_redirects_to_main,
     unbound_targets_on_target_listener,
 };
+pub use crate::tls_reload::HttpTlsReload;
 
 /// Where the admin API sits under `/@warpgate`
 const ADMIN_API_MOUNT: &str = "/admin/api";
@@ -74,6 +78,8 @@ pub struct HTTPProtocolServer {
     /// Whether this is the target listener (`http.target_listen`) rather
     /// than the main listener
     target_listener: bool,
+    /// Fork: told about the configs of the socket `bind` opens
+    tls_reload: Option<HttpTlsReload>,
 }
 
 impl HTTPProtocolServer {
@@ -84,6 +90,7 @@ impl HTTPProtocolServer {
             services: services.clone(),
             shared: shared.clone(),
             target_listener: false,
+            tls_reload: None,
         }
     }
 
@@ -94,7 +101,15 @@ impl HTTPProtocolServer {
             services: services.clone(),
             shared: shared.clone(),
             target_listener: true,
+            tls_reload: None,
         }
+    }
+
+    /// Fork: lets `reload` swap the certificates of the listener `bind` opens
+    #[must_use]
+    pub fn with_tls_reload(mut self, reload: &HttpTlsReload) -> Self {
+        self.tls_reload = Some(reload.clone());
+        self
     }
 }
 
@@ -402,10 +417,14 @@ impl ProtocolServer for HTTPProtocolServer {
         // Bind the socket now (errors here are non-fatal to the supervisor); the
         // returned future drives the accept loop (errors there restart the listener).
         let acceptor = address.poem_acceptor().await?;
+        let tls_slot = ClusterTlsSlot::new(tls_configs);
+        if let Some(reload) = &self.tls_reload {
+            reload.attach(tls_slot.clone());
+        }
         let acceptor = cluster_aware_tls_acceptor(
             acceptor,
             proxy_protocol,
-            tls_configs,
+            tls_slot,
             self.services.cluster.clone(),
         );
 

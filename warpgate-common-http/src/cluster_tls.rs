@@ -101,6 +101,43 @@ impl ClusterAwareTlsConfigs {
     }
 }
 
+/// Fork: the TLS configs a running listener reads for each new connection,
+/// replaceable without closing its socket
+#[derive(Clone)]
+pub struct ClusterTlsSlot(Arc<std::sync::RwLock<ClusterAwareTlsConfigs>>);
+
+impl ClusterTlsSlot {
+    pub fn new(configs: ClusterAwareTlsConfigs) -> Self {
+        Self(Arc::new(std::sync::RwLock::new(configs)))
+    }
+
+    /// Connections whose ClientHello is read after this returns get `configs`
+    pub fn replace(&self, configs: ClusterAwareTlsConfigs) {
+        let previous = std::mem::replace(
+            &mut *self
+                .0
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            configs,
+        );
+        // Dropped once the lock is released
+        drop(previous);
+    }
+
+    fn current(&self) -> ClusterAwareTlsConfigs {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl From<ClusterAwareTlsConfigs> for ClusterTlsSlot {
+    fn from(configs: ClusterAwareTlsConfigs) -> Self {
+        Self::new(configs)
+    }
+}
+
 /// TLS acceptor for the HTTPS listener: serves public certificates by SNI and,
 /// for the cluster SNI name, requires a client certificate pinned by a live
 /// node. A peer that proves a key nobody has pinned is dropped before poem
@@ -111,18 +148,20 @@ impl ClusterAwareTlsConfigs {
 pub fn cluster_aware_tls_acceptor<A, R>(
     inner: A,
     proxy_protocol: bool,
-    configs: ClusterAwareTlsConfigs,
+    configs: impl Into<ClusterTlsSlot>,
     registry: Arc<R>,
 ) -> ConcurrentAcceptor<ServerTlsStream<A::Io>>
 where
     A: Acceptor + 'static,
     R: PeerRegistry,
 {
+    let slot: ClusterTlsSlot = configs.into();
     extracting_mtls_acceptor(
         "HTTP",
         inner,
         proxy_protocol,
         move |client_hello| {
+            let configs = slot.current();
             if client_hello.server_name() == Some(CLUSTER_TLS_SNI_NAME) {
                 let cluster = configs.cluster.clone();
                 Box::pin(async move { Ok(cluster) })
@@ -524,5 +563,167 @@ mod tests {
         assert_eq!(peer_from_remote_addr(&plain), None);
         let other = annotate_remote_addr(&plain, "captured-cert", "cert:AAAA");
         assert_eq!(peer_from_remote_addr(&other), None);
+    }
+
+    // Fork: a listener whose configs are replaced while it runs
+
+    fn public_pair() -> (
+        TlsCertificateAndPrivateKey,
+        rustls::pki_types::CertificateDer<'static>,
+    ) {
+        let public = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let der = rustls::pki_types::CertificateDer::from(public.cert.der().to_vec());
+        let pair = TlsCertificateAndPrivateKey {
+            certificate: TlsCertificateBundle::from_bytes(public.cert.pem().into_bytes()).unwrap(),
+            private_key: TlsPrivateKey::from_bytes(public.signing_key.serialize_pem().into_bytes())
+                .unwrap(),
+        };
+        (pair, der)
+    }
+
+    fn configs_for(
+        pair: TlsCertificateAndPrivateKey,
+        own: &ClusterTlsIdentity,
+        post_quantum_required: &Arc<AtomicBool>,
+    ) -> ClusterAwareTlsConfigs {
+        let required = post_quantum_required.clone();
+        ClusterAwareTlsConfigs::new(vec![pair], own, move || {
+            let required = required.load(Ordering::Relaxed);
+            Box::pin(async move { Ok(required) })
+        })
+        .unwrap()
+    }
+
+    struct Reloadable {
+        rig: Rig,
+        slot: ClusterTlsSlot,
+        /// This node's cluster identity, as the listener was built with
+        own: ClusterTlsIdentity,
+    }
+
+    impl Reloadable {
+        /// Swaps in configs for a new public certificate and returns it
+        fn replace_public_certificate(&self) -> rustls::pki_types::CertificateDer<'static> {
+            let (pair, der) = public_pair();
+            self.slot.replace(configs_for(
+                pair,
+                &self.own,
+                &self.rig.post_quantum_required,
+            ));
+            der
+        }
+    }
+
+    async fn reloadable_rig() -> Reloadable {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+        let own = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        let peer = ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+        let peer_node = NodeId(Uuid::new_v4());
+        let registry = Arc::new(HashMap::from([(peer.spki_sha256_hex.clone(), peer_node)]));
+        let (pair, public_cert) = public_pair();
+        let post_quantum_required = Arc::new(AtomicBool::new(false));
+        let slot = ClusterTlsSlot::new(configs_for(pair, &own, &post_quantum_required));
+
+        let tcp = TcpListener::bind("127.0.0.1:0".to_string())
+            .into_acceptor()
+            .await
+            .unwrap();
+        let address = tcp
+            .local_addr()
+            .into_iter()
+            .find_map(|a| a.0.as_socket_addr().copied())
+            .unwrap();
+        Reloadable {
+            rig: Rig {
+                address,
+                acceptor: cluster_aware_tls_acceptor(tcp, false, slot.clone(), registry),
+                ca_cert,
+                ca_key,
+                peer,
+                peer_node,
+                public_cert,
+                post_quantum_required,
+            },
+            slot,
+            own,
+        }
+    }
+
+    fn served_certificate(client: &ClientResult) -> rustls::pki_types::CertificateDer<'static> {
+        let stream = client.as_ref().expect("handshake");
+        stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .expect("server certificate")
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn replaced_configs_serve_the_new_certificate_and_keep_the_cluster_rules() {
+        use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
+        let mut reloadable = reloadable_rig().await;
+        let rig = &mut reloadable.rig;
+        let (_kept, client) = connect(rig, "localhost", None).await;
+        assert_eq!(served_certificate(&client), rig.public_cert);
+
+        let new_cert = reloadable.replace_public_certificate();
+        assert_ne!(new_cert, reloadable.rig.public_cert);
+        let rig = &mut reloadable.rig;
+
+        // An ordinary client gets the new certificate
+        let (accepted, client) = connect(rig, "localhost", None).await;
+        assert_eq!(served_certificate(&client), new_cert);
+        let (_io, remote_addr) = accepted.expect("connection kept");
+        assert!(peer_from_remote_addr(&remote_addr).is_none());
+
+        // The cluster name still demands a pinned client certificate
+        let (accepted, client) = connect(rig, CLUSTER_TLS_SNI_NAME, None).await;
+        assert!(accepted.is_none());
+        assert!(client.is_err());
+        let rogue = ClusterTlsIdentity::issue(&rig.ca_cert, &rig.ca_key).unwrap();
+        let (accepted, client) = connect(rig, CLUSTER_TLS_SNI_NAME, Some(&rogue)).await;
+        assert!(accepted.is_none());
+        assert!(client.is_err());
+        let peer = rig.peer.clone();
+        let (accepted, client) = connect(rig, CLUSTER_TLS_SNI_NAME, Some(&peer)).await;
+        client.expect("pinned peer handshake");
+        let (_io, remote_addr) = accepted.expect("connection kept");
+        assert_eq!(
+            peer_from_remote_addr(&remote_addr).unwrap().node_id,
+            rig.peer_node
+        );
+
+        // Clients offering only a post-quantum key exchange get through
+        let config = client_config_offering(&[X25519MLKEM768], None);
+        let (accepted, client) = connect_using(rig, b"", "localhost", config).await;
+        assert!(accepted.is_some());
+        assert_eq!(served_certificate(&client), new_cert);
+        assert_eq!(key_exchange(client), rustls::NamedGroup::X25519MLKEM768);
+        let config = client_config_offering(&[X25519MLKEM768], Some(&peer));
+        let (accepted, client) = connect_using(rig, b"", CLUSTER_TLS_SNI_NAME, config).await;
+        assert!(accepted.is_some());
+        assert_eq!(key_exchange(client), rustls::NamedGroup::X25519MLKEM768);
+    }
+
+    #[tokio::test]
+    async fn replaced_configs_are_freed() {
+        let mut reloadable = reloadable_rig().await;
+        let peer = reloadable.rig.peer.clone();
+        // A finished connection that was handed the current configs
+        let (accepted, client) =
+            connect(&mut reloadable.rig, CLUSTER_TLS_SNI_NAME, Some(&peer)).await;
+        client.expect("pinned peer handshake");
+        accepted.expect("connection kept");
+
+        let previous = Arc::downgrade(&reloadable.slot.current().cluster);
+        assert!(previous.upgrade().is_some());
+        reloadable.replace_public_certificate();
+        assert!(
+            previous.upgrade().is_none(),
+            "replaced configs are still held"
+        );
     }
 }
