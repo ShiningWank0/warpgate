@@ -15,7 +15,9 @@ use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 use warpgate_common::{ListenEndpoint, WarpgateError};
 use warpgate_core::{ListenerState, ListenerStatus, ListenerStatusRegistry, TlsCertificateInfo};
-use warpgate_tls::{TlsCertificateAndPrivateKey, TlsCertificateBundle, TlsPrivateKey};
+use warpgate_tls::{
+    RustlsSetupError, TlsCertificateAndPrivateKey, TlsCertificateBundle, TlsPrivateKey,
+};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TlsPathPair {
@@ -336,6 +338,12 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
     ) -> Attempt {
         let loaded = match validate_tls(&desired.tls).await {
             Ok(loaded) => loaded,
+            // A key that doesn't match its certificate is also what a
+            // replacement looks like after one file and before the other
+            Err(error @ WarpgateError::TlsSetup(RustlsSetupError::MismatchedCertificateAndKey)) => {
+                warn!(name = self.name, %error, "New TLS certificate/key is invalid; keeping the current listener");
+                return Attempt::TlsRejected;
+            }
             Err(error) => {
                 error!(name = self.name, %error, "New TLS certificate/key is invalid; keeping the current listener");
                 return Attempt::TlsRejected;
@@ -1697,6 +1705,97 @@ mod tests {
             );
             assert!(listener.starts.try_recv().is_err());
             assert!(listener.reloads.try_recv().is_err());
+            abort_and_wait(task.unwrap()).await;
+        }
+
+        /// Collects the level and message of the supervisor's events
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().target() != "warpgate::listener_supervisor" {
+                    return;
+                }
+                struct Message(String);
+                impl tracing::field::Visit for Message {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if field.name() == "message" {
+                            self.0 = format!("{value:?}");
+                        }
+                    }
+                }
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), message.0));
+            }
+        }
+
+        impl Captured {
+            fn take(&self) -> Vec<(tracing::Level, String)> {
+                std::mem::take(&mut self.0.lock().unwrap())
+            }
+        }
+
+        const INVALID: &str = "New TLS certificate/key is invalid; keeping the current listener";
+
+        /// A key that doesn't match the certificate is logged at WARN; a file
+        /// that can't be read stays an ERROR. The message is the same
+        #[tokio::test]
+        async fn a_mismatched_pair_is_a_warning_and_an_unreadable_one_an_error() {
+            use tracing_subscriber::layer::SubscriberExt;
+
+            let captured = Captured::default();
+            let _guard = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(captured.clone()),
+            );
+            let (files, _) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let params = tls_params(address, &files);
+            let listener = reloadable();
+            let supervisor = idle_supervisor(&listener, true);
+            let (mut task, mut applied, mut served) = (None, None, None);
+            supervisor
+                .restart_with_new_params(&params, &mut task, &mut applied, &mut served)
+                .await;
+            captured.take();
+
+            let replacement =
+                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            place(&files.key, replacement.signing_key.serialize_pem());
+            assert!(matches!(
+                supervisor
+                    .reload_tls(&listener.reloader, &params, &mut served)
+                    .await,
+                Attempt::TlsRejected
+            ));
+            assert_eq!(
+                captured.take(),
+                [(tracing::Level::WARN, INVALID.to_string())]
+            );
+
+            place(&files.key, "not a key");
+            assert!(matches!(
+                supervisor
+                    .reload_tls(&listener.reloader, &params, &mut served)
+                    .await,
+                Attempt::TlsRejected
+            ));
+            assert_eq!(
+                captured.take(),
+                [(tracing::Level::ERROR, INVALID.to_string())]
+            );
             abort_and_wait(task.unwrap()).await;
         }
     }
