@@ -18,7 +18,7 @@ use warpgate_common::{GlobalParams, WarpgateConfig};
 use warpgate_core::db::cleanup_db;
 use warpgate_core::logging::install_database_logger;
 use warpgate_core::{ListenerStatusRegistry, ProtocolServer, Services};
-use warpgate_protocol_http::{HTTPProtocolServer, SharedHttpState};
+use warpgate_protocol_http::{HTTPProtocolServer, HttpTlsReload, SharedHttpState};
 use warpgate_protocol_kubernetes::KubernetesProtocolServer;
 use warpgate_protocol_mysql::MySQLProtocolServer;
 use warpgate_protocol_postgres::PostgresProtocolServer;
@@ -28,19 +28,24 @@ use warpgate_protocol_vnc::VncProtocolServer;
 
 use crate::config::{load_config, watch_config};
 use crate::listener_supervisor::{
-    ConfigSelector, ListenerParams, ListenerSupervisor, ServerFactory, TlsPathPair, validate_tls,
+    ConfigSelector, ListenerParams, ListenerSupervisor, ServerFactory, TlsPathPair, TlsReloader,
+    validate_tls,
 };
 
 /// Endpoint failures at startup are fatal (only runtime changes are non-fatal),
 /// so probe the initial config's TLS material and port before spawning the
 /// supervisor, which then owns rebinding for the process lifetime.
-async fn spawn_supervisor(
+///
+/// Fork: with `tls_reloader`, certificate file changes of the running
+/// listener are swapped in without rebinding
+async fn spawn_supervisor_with(
     name: &'static str,
     requires_tls: bool,
     factory: ServerFactory,
     selector: ConfigSelector<WarpgateConfig>,
     config_rx: &watch::Receiver<WarpgateConfig>,
     status_registry: ListenerStatusRegistry,
+    tls_reloader: Option<TlsReloader>,
 ) -> Result<JoinHandle<()>> {
     let params = selector(&config_rx.borrow());
     if params.enabled {
@@ -55,9 +60,31 @@ async fn spawn_supervisor(
         })?;
     }
     let stream = WatchStream::new(config_rx.clone());
-    Ok(tokio::spawn(
-        ListenerSupervisor::new(name, factory, selector, status_registry).run(stream),
-    ))
+    let mut supervisor = ListenerSupervisor::new(name, factory, selector, status_registry);
+    if let Some(reloader) = tls_reloader {
+        supervisor = supervisor.with_tls_reloader(reloader);
+    }
+    Ok(tokio::spawn(supervisor.run(stream)))
+}
+
+async fn spawn_supervisor(
+    name: &'static str,
+    requires_tls: bool,
+    factory: ServerFactory,
+    selector: ConfigSelector<WarpgateConfig>,
+    config_rx: &watch::Receiver<WarpgateConfig>,
+    status_registry: ListenerStatusRegistry,
+) -> Result<JoinHandle<()>> {
+    spawn_supervisor_with(
+        name,
+        requires_tls,
+        factory,
+        selector,
+        config_rx,
+        status_registry,
+        None,
+    )
+    .await
 }
 
 /// Deletes logs, recordings and agent reports past their retention, again
@@ -201,8 +228,9 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     let base = params.paths_relative_to().clone();
 
     // One supervisor per protocol keeps its listener in sync with the live config,
-    // rebinding on endpoint/enable/certificate changes and pausing (rather than
-    // killing the process) if a bind fails.
+    // rebinding on endpoint/enable/certificate changes (the HTTP listeners swap
+    // certificates in place instead) and pausing (rather than killing the
+    // process) if a bind fails.
     let mut supervisors: FuturesUnordered<JoinHandle<()>> = FuturesUnordered::new();
 
     // The certificates of `http.listen`, which `http.target_listen` uses too
@@ -229,13 +257,21 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     // HTTP has no `enable` flag — it is always on.
     {
         let status_registry = services.listener_status.clone();
+        let tls_reload = HttpTlsReload::default();
+        let reloader: TlsReloader = {
+            let services = services.clone();
+            let tls_reload = tls_reload.clone();
+            Arc::new(move |tls| tls_reload.reload(&services, tls))
+        };
         let services = services.clone();
         let http_shared = http_shared.clone();
         let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
             let services = services.clone();
             let http_shared = http_shared.clone();
+            let tls_reload = tls_reload.clone();
             async move {
                 HTTPProtocolServer::new(&services, &http_shared)
+                    .with_tls_reload(&tls_reload)
                     .bind(address, proxy_protocol, tls)
                     .await
             }
@@ -250,7 +286,16 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                 tls: http_tls(c),
             });
         supervisors.push(
-            spawn_supervisor("HTTP", true, factory, selector, &config_rx, status_registry).await?,
+            spawn_supervisor_with(
+                "HTTP",
+                true,
+                factory,
+                selector,
+                &config_rx,
+                status_registry,
+                Some(reloader),
+            )
+            .await?,
         );
     }
 
@@ -259,12 +304,20 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     // spent on a listener that is off.
     if config_rx.borrow().store.http.target_listen.is_some() {
         let status_registry = services.listener_status.clone();
+        let tls_reload = HttpTlsReload::default();
+        let reloader: TlsReloader = {
+            let services = services.clone();
+            let tls_reload = tls_reload.clone();
+            Arc::new(move |tls| tls_reload.reload(&services, tls))
+        };
         let services = services.clone();
         let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
             let services = services.clone();
             let http_shared = http_shared.clone();
+            let tls_reload = tls_reload.clone();
             async move {
                 HTTPProtocolServer::new_target_listener(&services, &http_shared)
+                    .with_tls_reload(&tls_reload)
                     .bind(address, proxy_protocol, tls)
                     .await
             }
@@ -281,13 +334,14 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                 tls: http_tls(c),
             });
         supervisors.push(
-            spawn_supervisor(
+            spawn_supervisor_with(
                 "HTTP targets",
                 true,
                 factory,
                 selector,
                 &config_rx,
                 status_registry,
+                Some(reloader),
             )
             .await?,
         );
