@@ -463,7 +463,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         }
         // Phase 1: bind. A bind failure is non-fatal — leave the listener stopped
         // (`task` = None); `run` retries it after a backoff.
-        match (self.factory)(desired.endpoint.clone(), desired.proxy_protocol, tls).await {
+        match self.bind(desired, tls).await {
             // Phase 2: drive the accept loop in its own task. If it ends, the task
             // branch of `run` restarts the listener.
             Ok(accept_loop) => {
@@ -490,6 +490,22 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                 Attempt::BindFailed(error)
             }
         }
+    }
+
+    /// Fork: runs the factory in a task of its own, so that a panic in it is
+    /// a failed bind, retried like any other, rather than the end of this
+    /// supervisor
+    async fn bind(
+        &self,
+        desired: &ListenerParams,
+        tls: Vec<TlsCertificateAndPrivateKey>,
+    ) -> Result<BoxFuture<'static, Result<()>>> {
+        let factory = self.factory.clone();
+        let endpoint = desired.endpoint.clone();
+        let proxy_protocol = desired.proxy_protocol;
+        tokio::spawn(async move { factory(endpoint, proxy_protocol, tls).await })
+            .await
+            .unwrap_or_else(|error| Err(anyhow::anyhow!("listener setup panicked: {error}")))
     }
 
     /// Watch the parent directories of the desired cert/key files (robust to
@@ -1134,6 +1150,47 @@ mod tests {
             .expect("listener is not accepting");
 
         handle.abort();
+    }
+
+    /// Fork: a factory that panics, before or after it returns its future,
+    /// leaves the listener down and is retried like a failed bind
+    #[tokio::test]
+    async fn a_panicking_factory_is_retried() {
+        use std::sync::atomic::AtomicUsize;
+
+        for panic_in_future in [false, true] {
+            let (starts_tx, mut starts_rx) = unbounded_channel();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let factory: ServerFactory = Arc::new(move |_, _, _| {
+                let _ = starts_tx.send(());
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                if first && !panic_in_future {
+                    panic!("simulated panic in the factory");
+                }
+                async move {
+                    if first {
+                        panic!("simulated panic in the factory's future");
+                    }
+                    Ok(async move {
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    }
+                    .boxed())
+                }
+                .boxed()
+            });
+            let selector: ConfigSelector<ListenerParams> = Arc::new(|p: &ListenerParams| p.clone());
+            let registry = registry();
+            let (_cfg_tx, cfg_rx) = watch::channel(params(free_port(), true));
+            let supervisor = ListenerSupervisor::new("test", factory, selector, registry.clone());
+            let handle = tokio::spawn(supervisor.run(WatchStream::new(cfg_rx)));
+
+            next_start(&mut starts_rx).await;
+            // The retry after the first failure, 1 s later
+            next_start(&mut starts_rx).await;
+            wait_for_state(&registry, ListenerState::Listening).await;
+            handle.abort();
+        }
     }
 
     #[test]
