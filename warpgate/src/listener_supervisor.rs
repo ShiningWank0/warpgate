@@ -8,13 +8,16 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 use warpgate_common::{ListenEndpoint, WarpgateError};
 use warpgate_core::{ListenerState, ListenerStatus, ListenerStatusRegistry, TlsCertificateInfo};
-use warpgate_tls::{TlsCertificateAndPrivateKey, TlsCertificateBundle, TlsPrivateKey};
+use warpgate_tls::{
+    RustlsSetupError, TlsCertificateAndPrivateKey, TlsCertificateBundle, TlsPrivateKey,
+};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TlsPathPair {
@@ -67,6 +70,10 @@ pub type ServerFactory = Arc<
 /// Extracts a listener's desired state from the current config value.
 pub type ConfigSelector<C> = Arc<dyn Fn(&C) -> ListenerParams + Send + Sync>;
 
+/// Fork: swaps a running listener's TLS material in place, without closing
+/// its socket. Must change nothing when it returns an error
+pub type TlsReloader = Arc<dyn Fn(Vec<TlsCertificateAndPrivateKey>) -> Result<()> + Send + Sync>;
+
 /// First wait before retrying a failed bind; doubles per failure up to
 /// [`BIND_RETRY_MAX`].
 const BIND_RETRY_INITIAL: Duration = Duration::from_secs(1);
@@ -79,6 +86,9 @@ enum Attempt {
     Disabled,
     /// The new TLS material did not validate, so nothing was changed.
     TlsRejected,
+    /// Fork: the listener kept its socket. The new TLS material was swapped
+    /// in, or was what it already serves
+    Kept,
 }
 
 /// Set while the listener is down after a failed bind.
@@ -111,7 +121,10 @@ impl BindRetry {
 ///
 /// * restarts it when its endpoint / enabled flag / TLS paths change;
 /// * restarts it when a watched TLS cert/key file changes on disk — but only
-///   after the new material loads and the key matches the certificate;
+///   after the new material loads and the key matches the certificate. A
+///   running listener with a [`TlsReloader`] gets the new material swapped
+///   in instead, keeping its socket, and nothing happens when the content is
+///   what it already serves;
 /// * if the listener fails to bind (e.g. the port is taken), keeps the rest of
 ///   the process running and retries the bind with a backoff (and on the next
 ///   config or cert change).
@@ -120,6 +133,8 @@ pub struct ListenerSupervisor<C> {
     factory: ServerFactory,
     selector: ConfigSelector<C>,
     status_registry: ListenerStatusRegistry,
+    /// Fork: set for listeners that can swap their TLS material in place
+    tls_reloader: Option<TlsReloader>,
 }
 
 impl<C: Send + 'static> ListenerSupervisor<C> {
@@ -134,7 +149,16 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
             factory,
             selector,
             status_registry,
+            tls_reloader: None,
         }
+    }
+
+    /// Fork: certificate file changes of the running listener go to
+    /// `reloader` instead of restarting it
+    #[must_use]
+    pub fn with_tls_reloader(mut self, reloader: TlsReloader) -> Self {
+        self.tls_reloader = Some(reloader);
+        self
     }
 
     async fn report_status(
@@ -175,6 +199,8 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         let mut desired: Option<ListenerParams> = None;
         let mut watched_dirs: HashSet<PathBuf> = HashSet::new();
         let mut retry: Option<BindRetry> = None;
+        // Fork: digest of the TLS material the running listener serves
+        let mut served: Option<[u8; 32]> = None;
 
         loop {
             let retry_at = retry.as_ref().map(|retry| retry.at);
@@ -185,7 +211,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                     };
                     let new_desired = (self.selector)(&config);
                     self.update_watches(&new_desired, watcher.as_mut(), &mut watched_dirs);
-                    if let Some(attempt) = self.maybe_restart_with_new_params(&new_desired, &mut task, &mut applied).await {
+                    if let Some(attempt) = self.maybe_restart_with_new_params(&new_desired, &mut task, &mut applied, &mut served).await {
                         self.track_retry(attempt, &mut retry);
                     }
                     desired = Some(new_desired);
@@ -194,15 +220,13 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                     let Some(new_desired) = desired.clone() else {
                         continue;
                     };
-                    if Self::event_touches(&event, &new_desired) {
-                        info!(name = self.name, "Certificate or key file changed on disk");
-                        let attempt = self.restart_with_new_params(&new_desired, &mut task, &mut applied).await;
+                    if let Some(attempt) = self.on_watch_event(&event, &new_desired, &mut task, &mut applied, &mut served).await {
                         self.track_retry(attempt, &mut retry);
                     }
                 }
                 () = sleep_until_retry(retry_at), if retry_at.is_some() && task.is_none() => {
                     if let Some(params) = applied.clone() {
-                        let attempt = self.restart_with_new_params(&params, &mut task, &mut applied).await;
+                        let attempt = self.restart_with_new_params(&params, &mut task, &mut applied, &mut served).await;
                         self.track_retry(attempt, &mut retry);
                     } else {
                         retry = None;
@@ -223,7 +247,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                     // ponytail: fixed 1s backoff, not exponential — rare event.
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     if let Some(params) = applied.clone() {
-                        let attempt = self.restart_with_new_params(&params, &mut task, &mut applied).await;
+                        let attempt = self.restart_with_new_params(&params, &mut task, &mut applied, &mut served).await;
                         self.track_retry(attempt, &mut retry);
                     }
                 }
@@ -267,6 +291,101 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                     *retry = Some(BindRetry::schedule(previous.failures + 1).0);
                 }
             }
+            // Only a running listener keeps its socket, and no retry is
+            // scheduled while one runs
+            Attempt::Kept => {}
+        }
+    }
+
+    /// Fork: a watched file changed. A running listener that can swap its
+    /// TLS material in place does so; otherwise it is restarted as before.
+    /// Such a listener also reads its files again when the watcher may have
+    /// missed a change. `None` when the event is not about its files
+    async fn on_watch_event(
+        &self,
+        event: &notify::Result<notify::Event>,
+        desired: &ListenerParams,
+        task: &mut Option<JoinHandle<Result<()>>>,
+        applied: &mut Option<ListenerParams>,
+        served: &mut Option<[u8; 32]>,
+    ) -> Option<Attempt> {
+        let reloader = self
+            .tls_reloader
+            .as_ref()
+            .filter(|_| task.is_some() && applied.as_ref() == Some(desired));
+        if Self::event_touches(event, desired) {
+            info!(name = self.name, "Certificate or key file changed on disk");
+        } else if reloader.is_none() || !Self::watch_lost_track(event) {
+            return None;
+        }
+        Some(match reloader {
+            Some(reloader) => self.reload_tls(reloader, desired, served).await,
+            None => {
+                self.restart_with_new_params(desired, task, applied, served)
+                    .await
+            }
+        })
+    }
+
+    /// Fork: swaps the TLS material on disk into the running listener. Its
+    /// socket is never closed: material that can't be loaded or built is
+    /// refused and the current certificate stays in use
+    async fn reload_tls(
+        &self,
+        reloader: &TlsReloader,
+        desired: &ListenerParams,
+        served: &mut Option<[u8; 32]>,
+    ) -> Attempt {
+        let loaded = match validate_tls(&desired.tls).await {
+            Ok(loaded) => loaded,
+            // A key that doesn't match its certificate is also what a
+            // replacement looks like after one file and before the other
+            Err(error @ WarpgateError::TlsSetup(RustlsSetupError::MismatchedCertificateAndKey)) => {
+                warn!(name = self.name, %error, "New TLS certificate/key is invalid; keeping the current listener");
+                return Attempt::TlsRejected;
+            }
+            Err(error) => {
+                error!(name = self.name, %error, "New TLS certificate/key is invalid; keeping the current listener");
+                return Attempt::TlsRejected;
+            }
+        };
+        let digest = material_digest(&loaded);
+        if *served == Some(digest) {
+            debug!(
+                name = self.name,
+                "TLS certificate unchanged; nothing to reload"
+            );
+            return Attempt::Kept;
+        }
+        let certificates = certificate_info(&loaded);
+        // Building the configs runs elsewhere, so a panic there can't stop
+        // this supervisor
+        let reloader = reloader.clone();
+        match tokio::task::spawn_blocking(move || reloader(loaded)).await {
+            Ok(Ok(())) => {
+                *served = Some(digest);
+                // Before the log line, so the status is current once it shows
+                self.report_status(
+                    ListenerState::Listening,
+                    &desired.endpoint,
+                    None,
+                    certificates,
+                )
+                .await;
+                info!(
+                    name = self.name,
+                    "TLS certificate reloaded without rebinding"
+                );
+                Attempt::Kept
+            }
+            Ok(Err(error)) => {
+                error!(name = self.name, %error, "New TLS certificate could not be applied; keeping the current one");
+                Attempt::TlsRejected
+            }
+            Err(error) => {
+                error!(name = self.name, %error, "New TLS certificate could not be applied; keeping the current one");
+                Attempt::TlsRejected
+            }
         }
     }
 
@@ -278,13 +397,17 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         desired: &ListenerParams,
         task: &mut Option<JoinHandle<Result<()>>>,
         applied: &mut Option<ListenerParams>,
+        served: &mut Option<[u8; 32]>,
     ) -> Option<Attempt> {
         let unchanged = applied.as_ref() == Some(desired);
         // A stopped/paused listener (task is None) always needs a (re)start attempt.
         if unchanged && task.is_some() {
             return None;
         }
-        Some(self.restart_with_new_params(desired, task, applied).await)
+        Some(
+            self.restart_with_new_params(desired, task, applied, served)
+                .await,
+        )
     }
 
     async fn restart_with_new_params(
@@ -292,6 +415,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         desired: &ListenerParams,
         task: &mut Option<JoinHandle<Result<()>>>,
         applied: &mut Option<ListenerParams>,
+        served: &mut Option<[u8; 32]>,
     ) -> Attempt {
         if !desired.enabled {
             if let Some(handle) = task.take() {
@@ -299,6 +423,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                 info!(name = self.name, "Listener disabled by config");
             }
             *applied = Some(desired.clone());
+            *served = None;
             self.report_status(ListenerState::Disabled, &desired.endpoint, None, Vec::new())
                 .await;
             return Attempt::Disabled;
@@ -328,13 +453,8 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         }
         *applied = Some(desired.clone());
 
-        let certificates: Vec<TlsCertificateInfo> = tls
-            .iter()
-            .map(|pair| TlsCertificateInfo {
-                domains: pair.certificate.sni_names().unwrap_or_default(),
-                expiry: pair.certificate.not_after(),
-            })
-            .collect();
+        let certificates = certificate_info(&tls);
+        let digest = material_digest(&tls);
 
         if retrying {
             debug!(name = self.name, endpoint = ?desired.endpoint, "Binding listener");
@@ -348,6 +468,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
             // branch of `run` restarts the listener.
             Ok(accept_loop) => {
                 *task = Some(tokio::spawn(accept_loop));
+                *served = Some(digest);
                 self.report_status(
                     ListenerState::Listening,
                     &desired.endpoint,
@@ -358,6 +479,7 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                 Attempt::Bound
             }
             Err(error) => {
+                *served = None;
                 self.report_status(
                     ListenerState::BindFailed,
                     &desired.endpoint,
@@ -406,6 +528,15 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         }
 
         *watched_dirs = wanted;
+    }
+
+    /// Fork: the watcher failed or dropped events, so a change to the
+    /// listener's files may have gone unseen
+    fn watch_lost_track(event: &notify::Result<notify::Event>) -> bool {
+        match event {
+            Ok(event) => event.need_rescan(),
+            Err(_) => true,
+        }
     }
 
     /// Whether a filesystem event affects one of the listener's cert/key files.
@@ -465,6 +596,30 @@ async fn wait_task(task: &mut Option<JoinHandle<Result<()>>>) -> Result<Result<(
         Some(handle) => handle.await,
         None => std::future::pending().await,
     }
+}
+
+/// What the status page shows of each certificate
+fn certificate_info(tls: &[TlsCertificateAndPrivateKey]) -> Vec<TlsCertificateInfo> {
+    tls.iter()
+        .map(|pair| TlsCertificateInfo {
+            domains: pair.certificate.sni_names().unwrap_or_default(),
+            expiry: pair.certificate.not_after(),
+        })
+        .collect()
+}
+
+/// Fork: SHA-256 over every pair's certificate and key bytes, each prefixed
+/// with its length. Kept instead of the bytes, so no second copy of a private
+/// key stays in memory
+fn material_digest(tls: &[TlsCertificateAndPrivateKey]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for pair in tls {
+        for bytes in [pair.certificate.bytes(), pair.private_key.bytes()] {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+    }
+    hasher.finalize().into()
 }
 
 /// Load every cert/key pair and verify each key matches its certificate,
@@ -988,5 +1143,660 @@ mod tests {
             .collect();
         assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(BindRetry::delay(u32::MAX), BIND_RETRY_MAX);
+    }
+
+    /// Fork: listeners that swap their certificates in place. Each test
+    /// waits for the swap that a replacement must cause; events are handled
+    /// in the order they come, so once it happened, every earlier event has
+    /// been handled too and the counts are final
+    mod tls_reload {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU8, AtomicUsize};
+
+        use tokio::sync::mpsc::UnboundedReceiver;
+        use warpgate_common_http::cluster_tls::{
+            ClusterAwareTlsConfigs, ClusterTlsSlot, PeerRegistry, cluster_aware_tls_acceptor,
+        };
+
+        use super::*;
+
+        struct NoPeers;
+
+        impl PeerRegistry for NoPeers {
+            async fn node_for_pin(&self, _: String) -> Option<warpgate_common::NodeId> {
+                None
+            }
+        }
+
+        /// What one call of the test reloader did
+        #[derive(Debug, PartialEq, Eq)]
+        enum ReloadCall {
+            /// Swapped in configs serving this leaf certificate (DER)
+            Swapped(Vec<u8>),
+            Failed,
+            Panicked,
+        }
+
+        const RELOAD: u8 = 0;
+        const FAIL: u8 = 1;
+        const PANIC: u8 = 2;
+
+        /// A TLS listener built like the HTTP ones: a poem server over
+        /// `cluster_aware_tls_acceptor`, whose configs sit in a
+        /// `ClusterTlsSlot` that `reloader` replaces
+        struct Reloadable {
+            factory: ServerFactory,
+            reloader: TlsReloader,
+            /// One item per factory call (an attempt to open the socket):
+            /// the leaf certificate it was handed
+            starts: UnboundedReceiver<Vec<u8>>,
+            /// One item per reloader call
+            reloads: UnboundedReceiver<ReloadCall>,
+            /// What every reloader call does: [`RELOAD`], [`FAIL`] or [`PANIC`]
+            mode: Arc<AtomicU8>,
+        }
+
+        fn leaf(tls: &[TlsCertificateAndPrivateKey]) -> Vec<u8> {
+            tls.first()
+                .and_then(|pair| pair.certificate.certificates().first())
+                .map(|der| der.as_ref().to_vec())
+                .unwrap_or_default()
+        }
+
+        fn reloadable() -> Reloadable {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let (ca_cert, ca_key) = warpgate_ca::issue_ca_root_certificate().unwrap();
+            let identity = warpgate_ca::ClusterTlsIdentity::issue(&ca_cert, &ca_key).unwrap();
+            let configs = Arc::new(move |tls| {
+                ClusterAwareTlsConfigs::new(tls, &identity, || Box::pin(async { Ok(false) }))
+            });
+            let running = Arc::new(std::sync::Mutex::new(None::<ClusterTlsSlot>));
+            let (starts_tx, starts) = unbounded_channel();
+            let (reloads_tx, reloads) = unbounded_channel();
+            let mode = Arc::new(AtomicU8::new(RELOAD));
+
+            let factory: ServerFactory = {
+                let configs = configs.clone();
+                let running = running.clone();
+                Arc::new(move |endpoint: ListenEndpoint, proxy_protocol, tls| {
+                    let _ = starts_tx.send(leaf(&tls));
+                    let configs = configs.clone();
+                    let running = running.clone();
+                    async move {
+                        let slot = ClusterTlsSlot::new(configs(tls)?);
+                        let tcp = endpoint.poem_acceptor().await?;
+                        *running.lock().unwrap() = Some(slot.clone());
+                        let acceptor = cluster_aware_tls_acceptor(
+                            tcp,
+                            proxy_protocol,
+                            slot,
+                            Arc::new(NoPeers),
+                        );
+                        Ok(async move {
+                            poem::Server::new_with_acceptor(acceptor)
+                                .run(poem::endpoint::make_sync(|_| "ok"))
+                                .await?;
+                            Ok(())
+                        }
+                        .boxed())
+                    }
+                    .boxed()
+                })
+            };
+            let reloader: TlsReloader = {
+                let mode = mode.clone();
+                Arc::new(move |tls: Vec<TlsCertificateAndPrivateKey>| {
+                    match mode.load(Ordering::SeqCst) {
+                        FAIL => {
+                            let _ = reloads_tx.send(ReloadCall::Failed);
+                            anyhow::bail!("simulated failure to build the configs");
+                        }
+                        PANIC => {
+                            let _ = reloads_tx.send(ReloadCall::Panicked);
+                            panic!("simulated panic while building the configs");
+                        }
+                        _ => {}
+                    }
+                    let slot = running
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .context("listener is not running")?;
+                    let swapped = leaf(&tls);
+                    slot.replace(configs(tls)?);
+                    let _ = reloads_tx.send(ReloadCall::Swapped(swapped));
+                    Ok(())
+                })
+            };
+            Reloadable {
+                factory,
+                reloader,
+                starts,
+                reloads,
+                mode,
+            }
+        }
+
+        struct TlsFiles {
+            _dir: tempfile::TempDir,
+            cert: PathBuf,
+            key: PathBuf,
+        }
+
+        /// A directory with a certificate and its key, and the certificate's DER
+        fn tls_files() -> (TlsFiles, Vec<u8>) {
+            let dir = tempdir().unwrap();
+            let cert = dir.path().join("tls.crt");
+            let key = dir.path().join("tls.key");
+            let der = rotate_certificate(&cert, &key);
+            (
+                TlsFiles {
+                    _dir: dir,
+                    cert,
+                    key,
+                },
+                der,
+            )
+        }
+
+        fn tls_params(address: SocketAddr, files: &TlsFiles) -> ListenerParams {
+            ListenerParams {
+                enabled: true,
+                endpoint: address.into(),
+                proxy_protocol: false,
+                tls: vec![TlsPathPair {
+                    certificate: files.cert.clone(),
+                    key: files.key.clone(),
+                }],
+            }
+        }
+
+        /// Write aside, then rename into place
+        fn place(path: &Path, contents: impl AsRef<[u8]>) {
+            let staged = path.with_extension("new");
+            std::fs::write(&staged, contents).unwrap();
+            std::fs::rename(&staged, path).unwrap();
+        }
+
+        fn supervise(
+            listener: &Reloadable,
+            params: ListenerParams,
+            registry: &ListenerStatusRegistry,
+        ) -> (watch::Sender<ListenerParams>, JoinHandle<()>) {
+            let selector: ConfigSelector<ListenerParams> = Arc::new(|p: &ListenerParams| p.clone());
+            let (cfg_tx, cfg_rx) = watch::channel(params);
+            let supervisor = ListenerSupervisor::new(
+                "test",
+                listener.factory.clone(),
+                selector,
+                registry.clone(),
+            )
+            .with_tls_reloader(listener.reloader.clone());
+            (
+                cfg_tx,
+                tokio::spawn(supervisor.run(WatchStream::new(cfg_rx))),
+            )
+        }
+
+        async fn next_reload(reloads: &mut UnboundedReceiver<ReloadCall>) -> ReloadCall {
+            timeout(Duration::from_secs(20), reloads.recv())
+                .await
+                .expect("timed out waiting for a reloader call")
+                .expect("reload channel closed")
+        }
+
+        /// Skips calls for an earlier replacement, which may come late
+        async fn wait_for_swap(reloads: &mut UnboundedReceiver<ReloadCall>, expected: &[u8]) {
+            loop {
+                if next_reload(reloads).await == ReloadCall::Swapped(expected.to_vec()) {
+                    return;
+                }
+            }
+        }
+
+        async fn served_certificate(address: SocketAddr) -> Option<Vec<u8>> {
+            let tls = connect_https(address).await?;
+            tls.get_ref()
+                .1
+                .peer_certificates()?
+                .first()
+                .map(|der| der.as_ref().to_vec())
+        }
+
+        /// Ten replacements while a client keeps connecting: the socket is
+        /// opened once, each replacement is swapped in once, no connection
+        /// attempt fails, and a connection opened before keeps working.
+        ///
+        /// Without the swap, every replacement closes and reopens the socket:
+        /// the factory runs again, which `starts` shows, and a client that
+        /// connects between the close and the reopen is refused
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn replacements_are_swapped_in_without_refusing_a_connection() {
+            let (files, mut expected) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let mut listener = reloadable();
+            let registry = registry();
+            let (_cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            assert_eq!(next_start(&mut listener.starts).await, expected);
+            assert!(wait_for_certificate(address, &expected).await);
+            let mut kept = connect_https(address).await.unwrap();
+            get_ok(&mut kept).await;
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let failures = Arc::new(AtomicUsize::new(0));
+            let client = tokio::spawn({
+                let stop = stop.clone();
+                let attempts = attempts.clone();
+                let failures = failures.clone();
+                async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        let connected = timeout(Duration::from_secs(5), connect_https(address))
+                            .await
+                            .ok()
+                            .flatten();
+                        if connected.is_none() {
+                            failures.fetch_add(1, Ordering::SeqCst);
+                        }
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+
+            for round in 1..=10 {
+                let attempts_before = attempts.load(Ordering::SeqCst);
+                expected = rotate_certificate(&files.cert, &files.key);
+                assert_eq!(
+                    next_reload(&mut listener.reloads).await,
+                    ReloadCall::Swapped(expected.clone()),
+                    "replacement {round}"
+                );
+                assert_eq!(
+                    served_certificate(address).await,
+                    Some(expected.clone()),
+                    "replacement {round}"
+                );
+                // The client kept connecting across the replacement
+                timeout(Duration::from_secs(20), async {
+                    while attempts.load(Ordering::SeqCst) < attempts_before + 2 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the client stopped connecting");
+            }
+            stop.store(true, Ordering::SeqCst);
+            client.await.unwrap();
+
+            assert_eq!(
+                failures.load(Ordering::SeqCst),
+                0,
+                "failed connection attempts out of {}",
+                attempts.load(Ordering::SeqCst)
+            );
+            assert!(
+                listener.starts.try_recv().is_err(),
+                "the socket was opened again"
+            );
+            assert!(
+                listener.reloads.try_recv().is_err(),
+                "more swaps than replacements"
+            );
+            assert_eq!(
+                listener_state(&registry).await,
+                Some(ListenerState::Listening)
+            );
+            get_ok(&mut kept).await;
+            handle.abort();
+        }
+
+        /// A key without its certificate, then a certificate that doesn't
+        /// match it, are not swapped in: the listener keeps serving the
+        /// current certificate, and swaps once the matching pair is in place
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn incomplete_or_mismatched_pairs_are_not_swapped_in() {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let mut listener = reloadable();
+            let registry = registry();
+            let (_cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            next_start(&mut listener.starts).await;
+            assert!(wait_for_certificate(address, &current).await);
+
+            let replacement =
+                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            let other = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            place(&files.key, replacement.signing_key.serialize_pem());
+            assert_eq!(served_certificate(address).await, Some(current.clone()));
+            place(&files.cert, other.cert.pem());
+            assert_eq!(served_certificate(address).await, Some(current.clone()));
+            place(&files.cert, replacement.cert.pem());
+
+            let expected = replacement.cert.der().to_vec();
+            assert_eq!(
+                next_reload(&mut listener.reloads).await,
+                ReloadCall::Swapped(expected.clone())
+            );
+            assert_eq!(served_certificate(address).await, Some(expected));
+            assert!(listener.reloads.try_recv().is_err());
+            assert!(listener.starts.try_recv().is_err());
+            assert_eq!(
+                listener_state(&registry).await,
+                Some(ListenerState::Listening)
+            );
+            handle.abort();
+        }
+
+        /// Shared by the failure and panic tests: while every reloader call
+        /// does `mode`, a replacement leaves the listener serving the current
+        /// certificate on the same socket; afterwards the next replacement
+        /// is swapped in
+        async fn reloader_trouble_keeps_the_listener(mode: u8, call: ReloadCall) {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let mut listener = reloadable();
+            let registry = registry();
+            let (_cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            next_start(&mut listener.starts).await;
+            assert!(wait_for_certificate(address, &current).await);
+            let mut kept = connect_https(address).await.unwrap();
+
+            listener.mode.store(mode, Ordering::SeqCst);
+            rotate_certificate(&files.cert, &files.key);
+            assert_eq!(next_reload(&mut listener.reloads).await, call);
+            assert_eq!(served_certificate(address).await, Some(current));
+            get_ok(&mut kept).await;
+
+            listener.mode.store(RELOAD, Ordering::SeqCst);
+            let expected = rotate_certificate(&files.cert, &files.key);
+            wait_for_swap(&mut listener.reloads, &expected).await;
+            assert_eq!(served_certificate(address).await, Some(expected));
+            assert!(
+                listener.starts.try_recv().is_err(),
+                "the socket was opened again"
+            );
+            get_ok(&mut kept).await;
+            handle.abort();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_failed_swap_keeps_the_current_certificate() {
+            reloader_trouble_keeps_the_listener(FAIL, ReloadCall::Failed).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_panic_in_the_reloader_stops_neither_supervisor_nor_listener() {
+            reloader_trouble_keeps_the_listener(PANIC, ReloadCall::Panicked).await;
+        }
+
+        /// Rewriting the same content, touching and chmod-ing the files
+        /// change nothing: the one swap is the real replacement's
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn unchanged_content_is_not_swapped_in() {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let mut listener = reloadable();
+            let registry = registry();
+            let (_cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            next_start(&mut listener.starts).await;
+            assert!(wait_for_certificate(address, &current).await);
+
+            let cert = std::fs::read(&files.cert).unwrap();
+            let key = std::fs::read(&files.key).unwrap();
+            place(&files.key, &key);
+            place(&files.cert, &cert);
+            std::fs::write(&files.cert, &cert).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&files.key)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now())
+                .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&files.cert, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+
+            let expected = rotate_certificate(&files.cert, &files.key);
+            assert_eq!(
+                next_reload(&mut listener.reloads).await,
+                ReloadCall::Swapped(expected)
+            );
+            assert!(listener.reloads.try_recv().is_err());
+            assert!(listener.starts.try_recv().is_err());
+            handle.abort();
+        }
+
+        /// While the listener is down, a replacement is tried with a bind,
+        /// as before, and never handed to the reloader
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_listener_that_is_down_is_restarted_not_swapped() {
+            let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = blocker.local_addr().unwrap();
+            let (files, current) = tls_files();
+            let mut listener = reloadable();
+            let registry = registry();
+            let (_cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            assert_eq!(next_start(&mut listener.starts).await, current);
+            wait_for_state(&registry, ListenerState::BindFailed).await;
+
+            let expected = rotate_certificate(&files.cert, &files.key);
+            while next_start(&mut listener.starts).await != expected {}
+            drop(blocker);
+            assert!(wait_for_certificate(address, &expected).await);
+            assert!(
+                listener.reloads.try_recv().is_err(),
+                "a listener that was down got a swap"
+            );
+            handle.abort();
+        }
+
+        /// A new port or new certificate paths in the config still close
+        /// and reopen the socket
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn config_changes_still_rebind() {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let mut listener = reloadable();
+            let registry = registry();
+            let (cfg_tx, handle) = supervise(&listener, tls_params(address, &files), &registry);
+            next_start(&mut listener.starts).await;
+            assert!(wait_for_certificate(address, &current).await);
+
+            let moved = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            cfg_tx.send(tls_params(moved, &files)).unwrap();
+            assert_eq!(next_start(&mut listener.starts).await, current);
+            assert!(wait_for_certificate(moved, &current).await);
+
+            let (other_files, other) = tls_files();
+            cfg_tx.send(tls_params(moved, &other_files)).unwrap();
+            assert_eq!(next_start(&mut listener.starts).await, other);
+            assert!(wait_for_certificate(moved, &other).await);
+            assert!(listener.reloads.try_recv().is_err());
+            handle.abort();
+        }
+
+        /// A supervisor that is not running, for driving its handlers
+        /// directly with made-up watcher events
+        fn idle_supervisor(
+            listener: &Reloadable,
+            reloads: bool,
+        ) -> ListenerSupervisor<ListenerParams> {
+            let supervisor = ListenerSupervisor::new(
+                "test",
+                listener.factory.clone(),
+                Arc::new(|p: &ListenerParams| p.clone()),
+                registry(),
+            );
+            if reloads {
+                supervisor.with_tls_reloader(listener.reloader.clone())
+            } else {
+                supervisor
+            }
+        }
+
+        fn rescan() -> notify::Result<notify::Event> {
+            Ok(notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan))
+        }
+
+        /// When the watcher dropped events or failed, a listener that swaps
+        /// its certificates reads the files again and swaps in what changed.
+        /// Other listeners, and one that is down, ignore such events as before
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn missed_events_make_a_running_listener_read_its_files_again() {
+            let (files, current) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let params = tls_params(address, &files);
+            let mut listener = reloadable();
+            let supervisor = idle_supervisor(&listener, true);
+            let (mut task, mut applied, mut served) = (None, None, None);
+            assert!(matches!(
+                supervisor
+                    .restart_with_new_params(&params, &mut task, &mut applied, &mut served)
+                    .await,
+                Attempt::Bound
+            ));
+            assert_eq!(next_start(&mut listener.starts).await, current);
+
+            // Nothing changed: read, compared, left alone
+            assert!(matches!(
+                supervisor
+                    .on_watch_event(&rescan(), &params, &mut task, &mut applied, &mut served)
+                    .await,
+                Some(Attempt::Kept)
+            ));
+            assert!(listener.reloads.try_recv().is_err());
+
+            for event in [
+                rescan(),
+                Err(notify::Error::generic("simulated watcher failure")),
+            ] {
+                let expected = rotate_certificate(&files.cert, &files.key);
+                assert!(matches!(
+                    supervisor
+                        .on_watch_event(&event, &params, &mut task, &mut applied, &mut served)
+                        .await,
+                    Some(Attempt::Kept)
+                ));
+                assert_eq!(
+                    listener.reloads.try_recv().unwrap(),
+                    ReloadCall::Swapped(expected.clone())
+                );
+                assert_eq!(served_certificate(address).await, Some(expected));
+            }
+
+            // Down: no swap and no restart
+            let mut stopped = None;
+            assert!(
+                supervisor
+                    .on_watch_event(&rescan(), &params, &mut stopped, &mut applied, &mut served)
+                    .await
+                    .is_none()
+            );
+            // Without a reloader: no restart
+            let plain = idle_supervisor(&listener, false);
+            assert!(
+                plain
+                    .on_watch_event(&rescan(), &params, &mut task, &mut applied, &mut served)
+                    .await
+                    .is_none()
+            );
+            assert!(listener.starts.try_recv().is_err());
+            assert!(listener.reloads.try_recv().is_err());
+            abort_and_wait(task.unwrap()).await;
+        }
+
+        /// Collects the level and message of the supervisor's events
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().target() != "warpgate::listener_supervisor" {
+                    return;
+                }
+                struct Message(String);
+                impl tracing::field::Visit for Message {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if field.name() == "message" {
+                            self.0 = format!("{value:?}");
+                        }
+                    }
+                }
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), message.0));
+            }
+        }
+
+        impl Captured {
+            fn take(&self) -> Vec<(tracing::Level, String)> {
+                std::mem::take(&mut self.0.lock().unwrap())
+            }
+        }
+
+        const INVALID: &str = "New TLS certificate/key is invalid; keeping the current listener";
+
+        /// A key that doesn't match the certificate is logged at WARN; a file
+        /// that can't be read stays an ERROR. The message is the same
+        #[tokio::test]
+        async fn a_mismatched_pair_is_a_warning_and_an_unreadable_one_an_error() {
+            use tracing_subscriber::layer::SubscriberExt;
+
+            let captured = Captured::default();
+            let _guard = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(captured.clone()),
+            );
+            let (files, _) = tls_files();
+            let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+            let params = tls_params(address, &files);
+            let listener = reloadable();
+            let supervisor = idle_supervisor(&listener, true);
+            let (mut task, mut applied, mut served) = (None, None, None);
+            supervisor
+                .restart_with_new_params(&params, &mut task, &mut applied, &mut served)
+                .await;
+            captured.take();
+
+            let replacement =
+                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            place(&files.key, replacement.signing_key.serialize_pem());
+            assert!(matches!(
+                supervisor
+                    .reload_tls(&listener.reloader, &params, &mut served)
+                    .await,
+                Attempt::TlsRejected
+            ));
+            assert_eq!(
+                captured.take(),
+                [(tracing::Level::WARN, INVALID.to_string())]
+            );
+
+            place(&files.key, "not a key");
+            assert!(matches!(
+                supervisor
+                    .reload_tls(&listener.reloader, &params, &mut served)
+                    .await,
+                Attempt::TlsRejected
+            ));
+            assert_eq!(
+                captured.take(),
+                [(tracing::Level::ERROR, INVALID.to_string())]
+            );
+            abort_and_wait(task.unwrap()).await;
+        }
     }
 }
