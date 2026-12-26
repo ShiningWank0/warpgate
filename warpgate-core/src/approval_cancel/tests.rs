@@ -20,7 +20,7 @@ use crate::resources::roles::{self, RoleDataRequest};
 use crate::resources::tests::{db, file_config, target};
 use crate::resources::{Actor, targets};
 use crate::ticket_requests::approve_ticket_request;
-use crate::{ConfigProvider, DatabaseConfigProvider};
+use crate::{ConfigProvider, DatabaseConfigProvider, role_assignments};
 
 async fn user(db: &DatabaseConnection, username: &str) -> UserId {
     let id = UserId(Uuid::new_v4());
@@ -567,6 +567,111 @@ async fn every_order_with_an_administrator_assignment_ending_between() {
 #[tokio::test]
 async fn every_order_with_an_administrator_assignment_ending_after() {
     every_order(Outside::Minutes(240)).await;
+}
+
+// An administrator's change of the role counts for the approvals before it
+
+/// Cancelling an approval given after a revocation does not go back to the
+/// end of one given before it
+#[tokio::test]
+async fn an_approval_from_before_a_revocation_does_not_count_after_it() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, ops_target) = role(&db, "ops").await;
+    let before = approved(&db, alice, ops, 7200).await;
+    assert!(role_assignments::revoke(&db, alice, ops).await.unwrap());
+    assert!(!reaches(&db, alice, ops_target).await);
+    assert!(matches!(
+        cancel(&db, before).await,
+        CancelOutcome::NothingLeft
+    ));
+
+    let after = approved(&db, alice, ops, 600).await;
+    let done = cancelled(cancel(&db, after).await);
+    assert!(!done.role_kept);
+    assert!(!assignment(&db, alice, ops).await.active());
+    assert!(!reaches(&db, alice, ops_target).await);
+}
+
+/// An end moved closer is the administrator's: no cancel moves it back out
+#[tokio::test]
+async fn an_end_moved_closer_holds_through_later_cancels() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, _) = role(&db, "ops").await;
+    let long = approved(&db, alice, ops, 10800).await;
+    let short = approved(&db, alice, ops, 600).await;
+    let short_end = grant_end(&db, short).await;
+    let end = (OffsetDateTime::now_utc() + Duration::hours(1))
+        .replace_nanosecond(0)
+        .unwrap();
+    let set = role_assignments::set_end(&db, alice, ops, Some(end))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!set.revocation_cleared);
+    assert_eq!(set.assignment.expires_at, Some(end));
+    assert_eq!(grant_end(&db, long).await, end);
+    // It ends before, so it is as it was
+    assert_eq!(grant_end(&db, short).await, short_end);
+
+    let later = approved(&db, alice, ops, 7200).await;
+    for request in [later, long, short] {
+        let done = cancelled(cancel(&db, request).await);
+        assert_eq!(done.kept_until, Some(end));
+        assert_eq!(assignment(&db, alice, ops).await.expires_at, Some(end));
+    }
+}
+
+/// An end moved further out, or removed, leaves the approvals as they are
+#[tokio::test]
+async fn an_end_moved_out_leaves_the_approvals() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let (ops, _) = role(&db, "ops").await;
+    let request = approved(&db, alice, ops, 3600).await;
+    let end = grant_end(&db, request).await;
+    for until in [Some(end + Duration::hours(1)), None] {
+        role_assignments::set_end(&db, alice, ops, until)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(grant_end(&db, request).await, end);
+    }
+    let done = cancelled(cancel(&db, request).await);
+    assert!(done.role_kept);
+    assert_eq!(assignment(&db, alice, ops).await.expires_at, None);
+}
+
+/// Only the approvals of that user and role are cut, and setting an end puts
+/// a revoked role back
+#[tokio::test]
+async fn a_revocation_is_of_one_user_and_role() {
+    let db = setup().await;
+    let alice = user(&db, "alice").await;
+    let bob = user(&db, "bob").await;
+    let (ops, _) = role(&db, "ops").await;
+    let (dev, _) = role(&db, "dev").await;
+    let others = [
+        approved(&db, alice, dev, 3600).await,
+        approved(&db, bob, ops, 3600).await,
+    ];
+    let mut ends = vec![];
+    for request in others {
+        ends.push(grant_end(&db, request).await);
+    }
+    assert!(!role_assignments::revoke(&db, alice, ops).await.unwrap());
+    let none = role_assignments::set_end(&db, alice, ops, None).await;
+    assert!(none.unwrap().is_none());
+
+    approved(&db, alice, ops, 3600).await;
+    assert!(role_assignments::revoke(&db, alice, ops).await.unwrap());
+    for (request, end) in others.into_iter().zip(ends) {
+        assert_eq!(grant_end(&db, request).await, end);
+    }
+    let set = role_assignments::set_end(&db, alice, ops, None).await;
+    assert!(set.unwrap().unwrap().revocation_cleared);
+    assert!(assignment(&db, alice, ops).await.active());
 }
 
 /// Other roles and the account are not touched

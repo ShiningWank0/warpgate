@@ -16,6 +16,10 @@
 //! * otherwise the assignment was set by something else since (an
 //!   administrator, a longer approval) and is left as it is.
 //!
+//! An administrator who revokes the role or moves its end closer cuts the
+//! grants recorded until then to that end ([`crate::role_assignments`]). A
+//! grant cut to the moment of a revocation has nothing left to cancel.
+//!
 //! The sessions of the requester that lose their target are closed at once.
 //!
 //! A login's approval closes that one connection if it is still open, and
