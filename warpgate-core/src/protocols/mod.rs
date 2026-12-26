@@ -23,7 +23,7 @@ pub use desktop::{
 pub use framebuffer::{Framebuffer, PngEncodeError, Rect, decode_png_rgba};
 pub use handle::{AdmittedTarget, SessionHandle, TargetSessionStart, WarpgateServerHandle};
 pub use terminal_screen::{
-    MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TerminalScreen, sane_terminal_size,
+    MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TerminalScreen, emulator_size, sane_terminal_size,
 };
 
 pub trait ProtocolServer {

@@ -8,6 +8,7 @@
 //! Colours and other attributes are not shown.
 
 use std::io::{self, Write};
+use std::num::NonZeroU16;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -21,9 +22,6 @@ use terminal_input::{MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TerminalInputBounds};
 use crate::items::Stream;
 use crate::sanitize::is_shown;
 
-const DEFAULT_ROWS: u16 = 24;
-const DEFAULT_COLS: u16 = 80;
-
 pub struct Screen {
     parser: vt100::Parser,
     bounds: TerminalInputBounds,
@@ -32,14 +30,15 @@ pub struct Screen {
 #[derive(Debug)]
 pub struct EmulatorFailed;
 
-fn clamp(value: u32, max: u16) -> u16 {
-    u16::try_from(value).unwrap_or(max).clamp(1, max)
+fn clamp(value: u32, max: u16) -> NonZeroU16 {
+    let value = u16::try_from(value).unwrap_or(max).min(max);
+    NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
 }
 
 impl Screen {
     pub fn new() -> Self {
         Self {
-            parser: vt100::Parser::new(DEFAULT_ROWS, DEFAULT_COLS, 0),
+            parser: vt100::Parser::default(),
             bounds: TerminalInputBounds::new(),
         }
     }
@@ -70,7 +69,7 @@ impl Screen {
         let (_, cols) = self.parser.screen().size();
         self.parser
             .screen()
-            .rows(0, cols)
+            .rows(0, cols.get())
             .map(|row| {
                 row.chars()
                     .map(|c| if is_shown(c) { c } else { '\u{fffd}' })
@@ -141,9 +140,13 @@ mod tests {
     fn sizes_are_bounded() {
         let mut screen = Screen::new();
         screen.resize(u32::MAX, 0).unwrap();
-        assert_eq!(screen.parser.screen().size(), (1, MAX_TERMINAL_COLS));
+        let size = |screen: &Screen| {
+            let (rows, cols) = screen.parser.screen().size();
+            (rows.get(), cols.get())
+        };
+        assert_eq!(size(&screen), (1, MAX_TERMINAL_COLS));
         screen.resize(132, 50).unwrap();
-        assert_eq!(screen.parser.screen().size(), (50, 132));
+        assert_eq!(size(&screen), (50, 132));
     }
 
     #[test]
