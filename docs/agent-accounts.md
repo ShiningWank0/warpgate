@@ -149,10 +149,11 @@ Model the tiers with targets and roles:
 7. **Disable** the agent to stop it without deleting anything: *Disable* on
    its page, or `PUT /@warpgate/admin/api/agents/<agent id>/disabled` with
    `{"disabled": true}` (the *users edit* permission). Its sessions close at
-   once; its key logs it in nowhere, its API credentials reach no part of the
-   agent API, and its pending requests cannot be approved (they can be
-   denied). Its keys, credentials, roles and reports stay; time-limited roles
-   keep running out. *Enable* (`{"disabled": false}`) restores it as it was.
+   once and a login in progress is refused; its key logs it in nowhere, its
+   API credentials reach no part of the agent API, and its pending requests
+   cannot be approved (they can be denied). Its keys, credentials, roles and
+   reports stay; time-limited roles keep running out. *Enable*
+   (`{"disabled": false}`) restores it as it was.
    People's accounts are disabled the same way on their page
    (`PUT /@warpgate/admin/api/users/<user id>/disabled`); nobody can disable
    their own account or the last enabled full administrator.

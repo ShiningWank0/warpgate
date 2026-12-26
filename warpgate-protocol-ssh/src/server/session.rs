@@ -3479,7 +3479,6 @@ impl ServerSession {
                             Some(authorization)
                         };
                         self.authorized_identity = Some(identity);
-                        self._auth_accept(user_info.clone(), authorization).await?;
                         Ok(AuthResult::Accepted { user_info })
                     }
                     x => Ok(x),
@@ -3490,6 +3489,10 @@ impl ServerSession {
                     &self.services.db,
                     &self.services.login_protection,
                     secret,
+                        let accepted = self._auth_accept(user_info.clone(), authorization).await;
+                        if unless_refused(accepted)?.is_none() {
+                            return Ok(AuthResult::Rejected);
+                        }
                     Some(remote_ip),
                     crate::PROTOCOL_NAME,
                     &self.services.post_quantum_policy().await?,
@@ -3510,8 +3513,12 @@ impl ServerSession {
                 );
                 let user_info = authorization.user_info().clone();
                 self.ticket_session = true;
-                self._auth_accept(user_info.clone(), Some(authorization))
-                    .await?;
+                let accepted = self
+                    ._auth_accept(user_info.clone(), Some(authorization))
+                    .await;
+                if unless_refused(accepted)?.is_none() {
+                    return Ok(AuthResult::Rejected);
+                }
                 Ok(AuthResult::Accepted { user_info })
             }
         }
@@ -3522,7 +3529,6 @@ impl ServerSession {
         user_info: AuthStateUserInfo,
         authorization: Option<TargetAuthorization>,
     ) -> Result<(), WarpgateError> {
-        self.user_info = Some(user_info.clone());
         self.server_handle
             .lock()
             .await
@@ -3540,6 +3546,7 @@ impl ServerSession {
         let target_name = authorization.target().name.clone();
         let Ok(authorization) = authorization.narrow::<TargetSSHOptions>() else {
             self.target = TargetSelection::NotFound(target_name);
+        self.user_info = Some(user_info.clone());
             self.channel_policy = ChannelPolicyState::Unknown;
             warn!("Selected target is not an SSH target");
             return Ok(());

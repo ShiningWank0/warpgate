@@ -1,11 +1,12 @@
 //! Disabling and enabling a whole account, a person's or an agent's.
 //!
 //! A disabled account is refused at every entry point by every method, its
-//! open sessions end at once, and its pending requests cannot be approved.
-//! Nothing is deleted: roles, credentials, keys, API tokens, the per-entry
-//! settings of its credential policy and its history stay, so enabling it
-//! restores it exactly as it was. Nobody disables their own account, and a
-//! disable that would leave no enabled full administrator is refused
+//! logins in progress are refused and its open sessions end at once, and its
+//! pending requests cannot be approved. Nothing is deleted: roles,
+//! credentials, keys, API tokens, the per-entry settings of its credential
+//! policy and its history stay, so enabling it restores it exactly as it was.
+//! Nobody disables their own account, and a disable that would leave no
+//! enabled full administrator is refused
 //! ([`super::admin_self_guard`]).
 
 use poem_openapi::Object;
@@ -62,8 +63,8 @@ async fn flip<C: ConnectionTrait>(
 }
 
 /// The admin API's disable and enable, for a person or an agent: the change,
-/// then the account's sessions end (all protocols, web sessions included),
-/// then the audit event.
+/// then the account's logins in progress and its sessions end (all protocols,
+/// web sessions included), then the audit event.
 pub async fn apply(
     admin: &AdminContext,
     user: &User::Model,
@@ -72,6 +73,7 @@ pub async fn apply(
     let services = admin.services();
     let changed = set_account_disabled(&services.db, acting_user(admin), user.id, disabled).await?;
     if disabled {
+        services.refuse_logins_of_disabled_account(user.id).await;
         // As deleting a user does. Also when it already was disabled, so that
         // nothing opened in between stays.
         services

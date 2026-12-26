@@ -86,6 +86,7 @@ impl From<LoginRefusal> for LoginResponse {
         Self::Failure(Json(LoginFailureResponse::state(match refusal {
             LoginRefusal::IpBlocked => ApiAuthState::IpBlocked,
             LoginRefusal::UserLocked => ApiAuthState::UserLocked,
+            LoginRefusal::AccountDisabled => ApiAuthState::Failed,
         })))
     }
 }
@@ -577,7 +578,10 @@ async fn submit_and_finalize(
     match outcome.into_accepted() {
         Ok(user_info) => {
             let username = user_info.username.clone();
-            authorize_session(req, ctx, user_info).await?;
+            match authorize_session(req, ctx, user_info).await {
+                Err(WarpgateError::LoginRefused(refusal)) => return Ok(refusal.into()),
+                other => other?,
+            }
             state.emit_authenticated_event_once();
             if let Some(ip) = client_ip {
                 let _ = services

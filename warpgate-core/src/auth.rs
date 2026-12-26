@@ -51,7 +51,7 @@ pub async fn submit_credential<C: ConfigProvider>(
     Ok(outcome)
 }
 
-/// Turns a login-protection refusal into `None`. For callers that treat a
+/// Turns a [`WarpgateError::LoginRefused`] into `None`. For callers that treat a
 /// refusal like any other denied login
 pub fn unless_refused<T>(result: Result<T, WarpgateError>) -> Result<Option<T>, WarpgateError> {
     match result {
