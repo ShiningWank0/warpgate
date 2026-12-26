@@ -29,6 +29,7 @@ use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
 use crate::auth_state_store::ApprovalRequestSink;
 use crate::cluster::{Cluster, ClusterNotification, REAP_INTERVAL};
+use crate::command_access::AnyCommandUse;
 use crate::db::connect_to_db_and_migrate;
 use crate::helpers::i64_seconds_to_duration;
 use crate::login_protection::LoginProtectionService;
@@ -228,6 +229,36 @@ impl Services {
             .await
     }
 
+    /// Closes the sessions on this node that used "any command" on a target
+    /// where their user's roles no longer give it. A session that only ran
+    /// registered commands is not affected: its requests are checked one by
+    /// one.
+    pub async fn close_sessions_without_any_command(&self) -> Result<(), WarpgateError> {
+        let sessions: Vec<_> = self
+            .state
+            .lock()
+            .await
+            .user_sessions
+            .iter()
+            .map(|(id, state)| (*id, state.clone()))
+            .collect();
+        let mut held: HashMap<AnyCommandUse, bool> = HashMap::new();
+        let mut lost = vec![];
+        for (id, state) in sessions {
+            let Some(used) = state.lock().await.any_command_use else {
+                continue;
+            };
+            let still_held = match held.entry(used) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(used.still_held(&self.db).await?),
+            };
+            if !still_held {
+                lost.push(id);
+            }
+        }
+        self.close_admitted_sessions(AdmittedSessions(lost)).await
+    }
+
     pub async fn new(
         config: WarpgateConfig,
         admin_token: Option<String>,
@@ -407,6 +438,11 @@ impl Services {
                                     services.close_sessions_without_role_access().await
                                 {
                                     warn!("Failed to close sessions without role access: {error}");
+                                }
+                                if let Err(error) =
+                                    services.close_sessions_without_any_command().await
+                                {
+                                    warn!("Failed to close sessions without any command: {error}");
                                 }
                             }
                         }

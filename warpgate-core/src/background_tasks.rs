@@ -54,7 +54,8 @@ pub const AUTH_CLEANUP: &str = "auth_cleanup";
 pub const LOGIN_PROTECTION: &str = "login_protection";
 /// Telling the cluster that sessions on this node changed
 pub const SESSION_CHANGES: &str = "session_changes";
-/// Closing sessions of expired tickets and of users without role access
+/// Closing sessions of expired tickets, and of users who lost role access or
+/// the "any command" they used
 pub const TICKET_EXPIRY: &str = "ticket_expiry";
 /// Delivering login approvals decided on other nodes
 pub const APPROVALS: &str = "approvals";

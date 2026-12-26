@@ -204,6 +204,11 @@ impl WebSshSession {
             .await;
             return None;
         }
+        self.server_handle()
+            .lock()
+            .await
+            .note_any_command_use(self.terminal_access.any_command_use())
+            .await;
         let channel_id = Uuid::new_v4();
 
         info!(session=%self.id(), channel=%channel_id, "Opening session channel");

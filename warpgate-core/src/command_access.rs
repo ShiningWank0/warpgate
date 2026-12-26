@@ -4,7 +4,8 @@
 //! [`effective_access`] is the one place that reads it. The SSH server asks
 //! at every request, so a role that is revoked or expires, or a command that
 //! is limited to other targets, stops new commands in a session that is
-//! already open.
+//! already open. A session that used "any command" is closed once the roles
+//! no longer give it (see [`AnyCommandUse`]).
 
 use std::collections::HashSet;
 
@@ -44,6 +45,34 @@ pub struct EffectiveAccess {
     pub secrets_masked: bool,
     /// The roles it comes from
     pub roles: Vec<RoleId>,
+}
+
+/// A session let something run on a target because the user's roles gave
+/// "any command": a shell, a forwarding, a command as the client wrote it.
+/// Such a session ends when the roles stop giving it, as what it started is
+/// not limited to registered commands
+/// ([`crate::Services::close_sessions_without_any_command`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AnyCommandUse {
+    pub user_id: UserId,
+    pub target_id: TargetId,
+    /// Opened with a ticket: without any role for the target, the ticket
+    /// itself still gives any command
+    pub ticket: bool,
+}
+
+impl AnyCommandUse {
+    pub(crate) async fn still_held(
+        &self,
+        db: &impl ConnectionTrait,
+    ) -> Result<bool, WarpgateError> {
+        Ok(
+            match effective_access(db, self.user_id, self.target_id).await? {
+                Some(access) => access.commands == CommandPermission::Any,
+                None => self.ticket,
+            },
+        )
+    }
 }
 
 /// `None` when the user holds no active role that includes the target
@@ -422,5 +451,108 @@ mod tests {
             access(&f).await.unwrap().commands.names(),
             Some(vec!["uptime"])
         );
+    }
+
+    struct NoHandle;
+
+    impl crate::SessionHandle for NoHandle {
+        fn close(&mut self) {}
+    }
+
+    /// Sessions close once the "any command" they used is gone, also while
+    /// another role still includes the target; the others stay.
+    #[tokio::test]
+    async fn sessions_that_used_any_command_close_when_it_is_lost() {
+        use warpgate_common::Protocol;
+        use warpgate_common::auth::AuthStateUserInfo;
+        use warpgate_db_entities::UserSession;
+
+        use crate::{State, UserSessionStateInit};
+
+        let f = fixture().await;
+        let services = crate::approvals::tests::delivery::test_services(&f.db).await;
+        let limited = role(&f, "limited", false, false, true, Some(None)).await;
+        command(&f, "uptime", &[limited]).await;
+        let any = role(&f, "any", true, false, true, Some(None)).await;
+
+        let used = |ticket| AnyCommandUse {
+            user_id: f.user,
+            target_id: f.target,
+            ticket,
+        };
+        let mut handles = vec![];
+        for used in [Some(used(false)), Some(used(true)), None] {
+            let handle = State::register_node_local_user_session(
+                &services.state,
+                Protocol::Ssh,
+                UserSessionStateInit {
+                    remote_address: None,
+                    handle: Box::new(NoHandle),
+                },
+            )
+            .await
+            .unwrap();
+            {
+                let handle = handle.lock().await;
+                handle
+                    .set_user_info(AuthStateUserInfo {
+                        id: f.user,
+                        username: "someone".into(),
+                    })
+                    .await
+                    .unwrap();
+                if let Some(used) = used {
+                    handle.note_any_command_use(used).await;
+                }
+            }
+            handles.push(handle);
+        }
+        let open = async || {
+            let mut open = vec![];
+            for handle in &handles {
+                let id = handle.lock().await.user_session_id();
+                let row = UserSession::Entity::find_by_id(id)
+                    .one(&f.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                open.push(row.ended.is_none());
+            }
+            open
+        };
+
+        services.close_sessions_without_any_command().await.unwrap();
+        assert_eq!(open().await, [true, true, true]);
+
+        crate::role_assignments::revoke(&f.db, f.user, any)
+            .await
+            .unwrap();
+        services.close_sessions_without_any_command().await.unwrap();
+        assert_eq!(open().await, [false, false, true]);
+    }
+
+    /// Without any role for the target, only a ticket still gives any command
+    #[tokio::test]
+    async fn any_command_is_held_through_a_role_or_a_ticket_alone() {
+        let f = fixture().await;
+        let used = |ticket| AnyCommandUse {
+            user_id: f.user,
+            target_id: f.target,
+            ticket,
+        };
+        assert!(!used(false).still_held(&f.db).await.unwrap());
+        assert!(used(true).still_held(&f.db).await.unwrap());
+
+        role(&f, "limited", false, false, true, Some(None)).await;
+        assert!(!used(false).still_held(&f.db).await.unwrap());
+        assert!(!used(true).still_held(&f.db).await.unwrap());
+
+        // Expired, then in force
+        let past = OffsetDateTime::now_utc() - time::Duration::minutes(1);
+        role(&f, "was-any", true, false, true, Some(Some(past))).await;
+        assert!(!used(false).still_held(&f.db).await.unwrap());
+        role(&f, "any", true, false, true, Some(None)).await;
+        assert!(used(false).still_held(&f.db).await.unwrap());
+        assert!(used(true).still_held(&f.db).await.unwrap());
     }
 }

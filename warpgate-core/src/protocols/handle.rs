@@ -15,6 +15,7 @@ use warpgate_db_entities::TargetSession::TargetSessionOpenOutcome;
 use warpgate_db_entities::{TargetSession, User, UserSession};
 
 use crate::auth_state_store::refused_for_disabled_account;
+use crate::command_access::AnyCommandUse;
 use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
 use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
@@ -100,6 +101,12 @@ impl WarpgateServerHandle {
         }
 
         self.update_rate_limiters().await
+    }
+
+    /// Records that the session used "any command". Call it before what was
+    /// asked for goes on to the target
+    pub async fn note_any_command_use(&self, used: AnyCommandUse) {
+        self.user_session_state.lock().await.any_command_use = Some(used);
     }
 
     async fn set_user_info_in(

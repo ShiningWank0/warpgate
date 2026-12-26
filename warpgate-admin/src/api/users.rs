@@ -859,6 +859,10 @@ impl RolesApi {
             .services()
             .close_sessions_without_role_access()
             .await?;
+        admin
+            .services()
+            .close_sessions_without_any_command()
+            .await?;
 
         Ok(DeleteUserRoleResponse::Deleted)
     }

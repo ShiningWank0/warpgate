@@ -718,6 +718,13 @@ impl Api {
             actor_user_id: admin.auth.user_id(),
         }
         .emit();
+        if !role.any_command {
+            // Now rather than at the next check
+            admin
+                .services()
+                .close_sessions_without_any_command()
+                .await?;
+        }
         Ok(RoleCommandsResponse::Ok(Json(view)))
     }
 }
