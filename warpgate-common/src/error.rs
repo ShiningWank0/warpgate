@@ -10,13 +10,15 @@ use warpgate_tls::RustlsSetupError;
 
 use crate::{AdminPermission, SecretError};
 
-/// The reason that login protection refused a login
+/// The reason a login was refused whatever credentials were presented
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginRefusal {
     #[error("the address is blocked")]
     IpBlocked,
     #[error("the account is locked")]
     UserLocked,
+    #[error("the account is disabled")]
+    AccountDisabled,
 }
 
 #[derive(thiserror::Error, Debug)]

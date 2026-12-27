@@ -405,7 +405,11 @@ impl Api {
         });
 
         if let Ok(user_info) = outcome.into_accepted() {
-            authorize_session(req, &ctx, user_info).await?;
+            if unless_refused(authorize_session(req, &ctx, user_info).await)?.is_none() {
+                return Ok(Err(format!(
+                    "Failed to validate SSO credential for {username}"
+                )));
+            }
             state.emit_authenticated_event_once();
             if let Some(ip) = client_ip {
                 let _ = services

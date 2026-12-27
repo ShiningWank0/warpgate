@@ -12,7 +12,9 @@ use warpgate_common_http::auth::{
     AuthenticatedRequestContext, FullUserAuthorization, web_reauth_required,
 };
 use warpgate_core::logging::{AuditEvent, CredentialChange, CredentialChangedVia};
-use warpgate_core::{ConfigProvider, TargetAuthorization, authorize_for_target};
+use warpgate_core::{
+    ConfigProvider, TargetAuthorization, authorize_for_target, refused_at_entry_point,
+};
 use warpgate_db_entities as entities;
 
 use crate::common::SessionExt;
@@ -82,11 +84,14 @@ pub enum WebClientTargetAccess {
 }
 
 /// Gate for the in-browser SSH and desktop clients: a recent enough web login,
-/// the global switch, and the user's authorization for the requested target.
+/// the global switch, the entry points closed to the user (the client counts
+/// as the protocol it opens), and the user's authorization for the requested
+/// target.
 pub async fn authorize_web_client_target(
     ctx: &AuthenticatedRequestContext,
     session: &Session,
     target_id: TargetId,
+    remote_ip: Option<std::net::IpAddr>,
 ) -> poem::Result<WebClientTargetAccess> {
     // A ticket is authorized for exactly one target; it must not be able to open
     // an in-browser client to any target the *user* can reach. Requiring a
@@ -112,6 +117,10 @@ pub async fn authorize_web_client_target(
         return Ok(WebClientTargetAccess::NotFound);
     };
 
+    if web_client_refused(&ctx.services().db, full.user_id(), protocol, remote_ip).await? {
+        return Ok(WebClientTargetAccess::Forbidden);
+    }
+
     let identity = full.identity(protocol);
 
     Ok(authorize_for_target(config_provider, &identity, target)
@@ -120,6 +129,26 @@ pub async fn authorize_web_client_target(
             WebClientTargetAccess::Forbidden,
             WebClientTargetAccess::Authorized,
         ))
+}
+
+/// Whether the protocol's entry point is closed to the user, read now. Closed
+/// for a user that is gone
+async fn web_client_refused(
+    db: &DatabaseConnection,
+    user_id: UserId,
+    protocol: Protocol,
+    remote_ip: Option<std::net::IpAddr>,
+) -> Result<bool, WarpgateError> {
+    let Some(user) = entities::User::Entity::find_by_id(user_id).one(db).await? else {
+        return Ok(true);
+    };
+    let user = warpgate_common::User::try_from(user)?;
+    Ok(refused_at_entry_point(
+        &user,
+        protocol,
+        "browser client",
+        remote_ip,
+    ))
 }
 
 /// only the protocols that can be proxied through a web client (SSH, RDP, VNC)
@@ -192,4 +221,53 @@ pub fn forward_ws_to_session_owner<E: Endpoint + 'static>(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::ActiveValue::Set;
+    use sea_orm::{ActiveModelTrait, Database};
+    use serde_json::json;
+    use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
+    use warpgate_db_migrations::migrate_database;
+
+    use super::*;
+
+    /// A browser client counts as the protocol it opens, whatever the web
+    /// login was
+    #[tokio::test]
+    async fn a_closed_entry_point_closes_its_browser_client() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let id = UserId(Uuid::new_v4());
+        entities::User::ActiveModel {
+            id: Set(id),
+            username: Set("alice".into()),
+            description: Set(String::new()),
+            credential_policy: Set(json!({"disabled": ["ssh", "vnc"]})),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        for (protocol, refused) in [
+            (Protocol::Ssh, true),
+            (Protocol::Vnc, true),
+            (Protocol::Rdp, false),
+        ] {
+            assert_eq!(
+                web_client_refused(&db, id, protocol, None).await.unwrap(),
+                refused,
+                "{protocol}"
+            );
+        }
+        assert!(
+            web_client_refused(&db, UserId(Uuid::new_v4()), Protocol::Rdp, None)
+                .await
+                .unwrap()
+        );
+    }
 }

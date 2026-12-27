@@ -29,6 +29,7 @@ mod protocols;
 pub mod rate_limiting;
 pub mod recordings;
 pub mod resources;
+pub mod role_assignments;
 mod secret_backend_registry;
 pub mod secret_masking;
 mod services;

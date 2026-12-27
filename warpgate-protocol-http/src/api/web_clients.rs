@@ -1,6 +1,7 @@
 //! Common API and logic for SSH/RDP web clients
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::ops::Deref;
 
 use poem::http::StatusCode;
@@ -69,13 +70,16 @@ pub async fn create_web_client_session<F, Fut>(
     ctx: &AuthedSession,
     session: &Session,
     target_id: TargetId,
+    remote_address: Option<SocketAddr>,
     start: F,
 ) -> poem::Result<CreateWebClientSessionResponse>
 where
     F: FnOnce(TargetAuthorization) -> Fut,
     Fut: Future<Output = Result<UserSessionId, WarpgateError>>,
 {
-    let authorization = match authorize_web_client_target(ctx, session, target_id).await? {
+    let remote_ip = remote_address.map(|address| address.ip());
+    let access = authorize_web_client_target(ctx, session, target_id, remote_ip).await?;
+    let authorization = match access {
         WebClientTargetAccess::Authorized(authorization) => authorization,
         WebClientTargetAccess::ReauthRequired => {
             return Ok(CreateWebClientSessionResponse::ReauthRequired);

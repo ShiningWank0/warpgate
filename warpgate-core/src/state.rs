@@ -19,6 +19,7 @@ use warpgate_common::{
 };
 use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
 
+use crate::command_access::AnyCommandUse;
 use crate::rate_limiting::{RateLimiterRegistry, RateLimiterStackHandle};
 use crate::{CachedParameter, SessionHandle, WarpgateServerHandle};
 
@@ -304,6 +305,9 @@ pub struct UserSessionState {
     /// Set when a target session starts and never unset — a stream serves at
     /// most one target for its whole life.
     pub target: Option<Target>,
+    /// Set once the session used "any command" on its target
+    /// (see [`AnyCommandUse`])
+    pub any_command_use: Option<AnyCommandUse>,
     change_sender: broadcast::Sender<()>,
     pub rate_limiter_handles: Vec<RateLimiterStackHandle>,
     /// The connection's unauthenticated phase. `None` for sessions that are not
@@ -363,6 +367,7 @@ impl UserSessionState {
             user_info: None,
             handle: SharedSessionHandle::new(init.handle),
             target: None,
+            any_command_use: None,
             change_sender,
             rate_limiter_handles: vec![],
             pre_auth,

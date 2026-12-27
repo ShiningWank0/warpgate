@@ -29,6 +29,7 @@ use warpgate_tls::{HandshakeFuture, TlsCryptoLevel};
 
 use crate::auth_state_store::ApprovalRequestSink;
 use crate::cluster::{Cluster, ClusterNotification, REAP_INTERVAL};
+use crate::command_access::AnyCommandUse;
 use crate::db::connect_to_db_and_migrate;
 use crate::helpers::i64_seconds_to_duration;
 use crate::login_protection::LoginProtectionService;
@@ -228,6 +229,36 @@ impl Services {
             .await
     }
 
+    /// Closes the sessions on this node that used "any command" on a target
+    /// where their user's roles no longer give it. A session that only ran
+    /// registered commands is not affected: its requests are checked one by
+    /// one.
+    pub async fn close_sessions_without_any_command(&self) -> Result<(), WarpgateError> {
+        let sessions: Vec<_> = self
+            .state
+            .lock()
+            .await
+            .user_sessions
+            .iter()
+            .map(|(id, state)| (*id, state.clone()))
+            .collect();
+        let mut held: HashMap<AnyCommandUse, bool> = HashMap::new();
+        let mut lost = vec![];
+        for (id, state) in sessions {
+            let Some(used) = state.lock().await.any_command_use else {
+                continue;
+            };
+            let still_held = match held.entry(used) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(used.still_held(&self.db).await?),
+            };
+            if !still_held {
+                lost.push(id);
+            }
+        }
+        self.close_admitted_sessions(AdmittedSessions(lost)).await
+    }
+
     pub async fn new(
         config: WarpgateConfig,
         admin_token: Option<String>,
@@ -407,6 +438,11 @@ impl Services {
                                     services.close_sessions_without_role_access().await
                                 {
                                     warn!("Failed to close sessions without role access: {error}");
+                                }
+                                if let Err(error) =
+                                    services.close_sessions_without_any_command().await
+                                {
+                                    warn!("Failed to close sessions without any command: {error}");
                                 }
                             }
                         }
@@ -647,6 +683,35 @@ impl Services {
         true
     }
 
+    /// Refuses the user's logins held on this node, for an account that was
+    /// just disabled. Each state is rejected, so anything waiting on it sees
+    /// the outcome, and dropped. One still in progress is recorded with the
+    /// authentication-failed event. A login that another node holds is refused
+    /// when it completes (see [`crate::WarpgateServerHandle::set_user_info`]).
+    pub async fn refuse_logins_of_disabled_account(&self, user_id: UserId) {
+        let held = self.auth_state_store.lock().await.all();
+        for (session_id, state_arc) in held {
+            {
+                let mut state = state_arc.lock().await;
+                if state.user_info().id != user_id {
+                    continue;
+                }
+                match state.verify() {
+                    AuthResult::Need(_) => {
+                        state.reject();
+                        state.emit_authentication_failed_event(None, "account disabled");
+                    }
+                    AuthResult::Accepted { .. } => state.reject(),
+                    AuthResult::Rejected => {}
+                }
+            }
+            self.auth_state_store
+                .lock()
+                .await
+                .remove_if_same(&session_id, &state_arc);
+        }
+    }
+
     /// Configured web-approval caching window, or `None` if caching is disabled.
     pub async fn web_approval_grace_period(&self) -> Result<Option<Duration>, WarpgateError> {
         crate::approvals::web_approval_grace_period(&self.db).await
@@ -665,5 +730,150 @@ impl Services {
             return Ok(false);
         }
         crate::approvals::try_web_approval_bypass(&self.db, &self.cluster, state_arc).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use sea_orm::ActiveModelTrait;
+    use sea_orm::ActiveValue::Set;
+    use warpgate_common::auth::{AuthStateUserInfo, CredentialPolicy, CredentialPolicyResponse};
+    use warpgate_common::{LoginRefusal, User};
+    use warpgate_db_entities as e;
+
+    use super::*;
+    use crate::{SessionHandle, UserSessionStateInit, WarpgateServerHandle};
+
+    struct NoHandle;
+
+    impl SessionHandle for NoHandle {
+        fn close(&mut self) {}
+    }
+
+    struct NeedsPassword;
+
+    impl CredentialPolicy for NeedsPassword {
+        fn is_sufficient(
+            &self,
+            _protocol: Protocol,
+            _valid_credentials: &HashSet<CredentialKind>,
+        ) -> CredentialPolicyResponse {
+            CredentialPolicyResponse::Need([CredentialKind::Password].into_iter().collect())
+        }
+    }
+
+    async fn user(db: &DatabaseConnection, username: &str) -> User {
+        e::User::ActiveModel {
+            id: Set(UserId(Uuid::new_v4())),
+            username: Set(username.into()),
+            description: Set(String::new()),
+            credential_policy: Set(serde_json::json!({})),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+    }
+
+    async fn set_disabled(db: &DatabaseConnection, user: &User) {
+        e::User::ActiveModel {
+            id: Set(user.id),
+            disabled: Set(true),
+            ..Default::default()
+        }
+        .update(db)
+        .await
+        .unwrap();
+    }
+
+    async fn session(services: &Services) -> Arc<Mutex<WarpgateServerHandle>> {
+        State::register_node_local_user_session(
+            &services.state,
+            Protocol::Ssh,
+            UserSessionStateInit {
+                remote_address: None,
+                handle: Box::new(NoHandle),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn is_open(services: &Services, id: UserSessionId) -> bool {
+        UserSession::Entity::find_by_id(id)
+            .one(&services.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .ended
+            .is_none()
+    }
+
+    #[tokio::test]
+    async fn a_login_completing_for_a_disabled_account_is_refused() {
+        let db = crate::resources::tests::db().await;
+        let services = crate::approvals::tests::delivery::test_services(&db).await;
+        let alice = user(&db, "alice").await;
+        let info = AuthStateUserInfo::from(&alice);
+        let earlier = session(&services).await;
+        let earlier = earlier.lock().await;
+        earlier.set_user_info(info.clone()).await.unwrap();
+
+        set_disabled(&db, &alice).await;
+
+        // A new session, and one the user already had
+        let new = session(&services).await;
+        let new = new.lock().await;
+        for handle in [&*new, &*earlier] {
+            assert!(matches!(
+                handle.set_user_info(info.clone()).await,
+                Err(WarpgateError::LoginRefused(LoginRefusal::AccountDisabled))
+            ));
+            assert!(!is_open(&services, handle.user_session_id()).await);
+        }
+        assert!(new.user_session_state().lock().await.user_info.is_none());
+
+        // Other accounts are let in
+        let bob = user(&db, "bob").await;
+        let bobs = session(&services).await;
+        let bobs = bobs.lock().await;
+        bobs.set_user_info((&bob).into()).await.unwrap();
+        assert!(is_open(&services, bobs.user_session_id()).await);
+    }
+
+    #[tokio::test]
+    async fn logins_in_progress_of_a_disabled_account_are_dropped() {
+        let db = crate::resources::tests::db().await;
+        let services = crate::approvals::tests::delivery::test_services(&db).await;
+        let alice = user(&db, "alice").await;
+        let bob = user(&db, "bob").await;
+        let start = async |user: &User| {
+            let id = UserSessionId(Uuid::new_v4());
+            let state = services.auth_state_store.lock().await.create(
+                &id,
+                user,
+                Protocol::Ssh,
+                "target",
+                Box::new(NeedsPassword),
+                None,
+                None,
+            );
+            (id, state)
+        };
+        let (alices_id, alices) = start(&alice).await;
+        let (bobs_id, bobs) = start(&bob).await;
+
+        services.refuse_logins_of_disabled_account(alice.id).await;
+
+        assert!(matches!(alices.lock().await.verify(), AuthResult::Rejected));
+        assert!(matches!(bobs.lock().await.verify(), AuthResult::Need(_)));
+        let store = services.auth_state_store.lock().await;
+        assert!(!store.contains_key(&alices_id));
+        assert!(store.contains_key(&bobs_id));
     }
 }

@@ -17,5 +17,5 @@ path = "src/main.rs"
 data-encoding.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
-vt100 = "0.16"
+vt100 = "0.18.1"
 vte = "0.15"

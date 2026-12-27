@@ -12,6 +12,8 @@ from websocket import WebSocketTimeoutException, create_connection
 from .api_client import admin_client, sdk
 from .approval_util import wait_for_pending_approval
 from .conftest import ProcessManager, WarpgateProcess
+from .test_api import _audited
+from .test_entry_point_disabled import _set_policy
 from .test_ticket_requests import _default_params, _disable_self_service
 from .util import wait_port
 
@@ -381,16 +383,10 @@ class TestWebSsh:
             _wait_for_phase(ws, "connected", deadline)
             _run_shell_roundtrip(ws, deadline)
 
-            # Losing "any command": no new terminal in the open session
+            # Losing "any command" ends the session and its open terminal,
+            # though the role still includes the target
             _set_commands(url, role, False, [echo])
-            ws.send(json.dumps({"type": "open_channel", "cols": 80, "rows": 24}))
-            while True:
-                assert time.time() < deadline, "no refusal in time"
-                msg = json.loads(ws.recv())
-                assert msg["type"] != "channel_opened", msg
-                if msg["type"] == "error":
-                    assert "registered_commands_only" in msg["message"], msg
-                    break
+            _wait_for_close(ws, time.time() + timeout)
         finally:
             ws.close()
 
@@ -400,12 +396,40 @@ class TestWebSsh:
             json={"target_id": str(ssh_target.id)},
         )
         assert resp.status_code == 404, resp.text
-        assert _web_ssh_denials(url, user.username, 3) == [
+        assert _web_ssh_denials(url, user.username, 2) == [
             "registered_commands_only"
-        ] * 3
+        ] * 2
 
-        resp = http.delete(f"{url}/@warpgate/api/web-ssh/sessions/{session_id}")
-        assert resp.status_code == 204
+    def test_refused_while_ssh_is_disabled_for_the_user(
+        self,
+        processes: ProcessManager,
+        wg_c_ed25519_pubkey: Path,
+        shared_wg: WarpgateProcess,
+    ):
+        url, http, user, ssh_target = _web_ssh_login(
+            processes, wg_c_ed25519_pubkey, shared_wg
+        )
+
+        def create():
+            return http.post(
+                f"{url}/@warpgate/api/web-ssh/sessions",
+                json={"target_id": str(ssh_target.id)},
+            ).status_code
+
+        assert _set_policy(url, user.id, {"disabled": ["ssh"]}).status_code == 200
+        assert create() == 403
+        with admin_client(url) as api:
+            [refusal] = _audited(
+                api,
+                1,
+                _type="EntryPointRefused1",
+                username=user.username,
+                via="browser client",
+            )
+        assert refusal["protocol"] == "SSH"
+
+        assert _set_policy(url, user.id, {}).status_code == 200
+        assert create() == 201
 
     def test_terminal_with_any_command_from_a_requested_role(
         self,

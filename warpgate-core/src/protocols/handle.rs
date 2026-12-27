@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
@@ -7,12 +8,14 @@ use tracing::{Instrument, info_span};
 use uuid::Uuid;
 use warpgate_common::auth::AuthStateUserInfo;
 use warpgate_common::{
-    FromTargetOptions, NodeId, PostQuantumPolicy, Protocol, Target, TargetOptionsVariant,
-    TargetSessionId, UserSessionId, WarpgateError,
+    FromTargetOptions, LoginRefusal, NodeId, PostQuantumPolicy, Protocol, Target,
+    TargetOptionsVariant, TargetSessionId, UserSessionId, WarpgateError,
 };
 use warpgate_db_entities::TargetSession::TargetSessionOpenOutcome;
-use warpgate_db_entities::{TargetSession, UserSession};
+use warpgate_db_entities::{TargetSession, User, UserSession};
 
+use crate::auth_state_store::refused_for_disabled_account;
+use crate::command_access::AnyCommandUse;
 use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
 use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
@@ -100,6 +103,12 @@ impl WarpgateServerHandle {
         self.update_rate_limiters().await
     }
 
+    /// Records that the session used "any command". Call it before what was
+    /// asked for goes on to the target
+    pub async fn note_any_command_use(&self, used: AnyCommandUse) {
+        self.user_session_state.lock().await.any_command_use = Some(used);
+    }
+
     async fn set_user_info_in(
         &self,
         state: &mut UserSessionState,
@@ -114,7 +123,9 @@ impl WarpgateServerHandle {
         }
 
         if state.user_info.as_ref() == Some(&user_info) {
-            return Ok(());
+            return self
+                .refuse_disabled_account(&user_info, state.remote_address)
+                .await;
         }
 
         // The row itself carries the invariant: a node that adopted this
@@ -139,9 +150,41 @@ impl WarpgateServerHandle {
             return Err(WarpgateError::UserSessionAlreadyAttributed);
         }
 
+        // Read after the write above. Disabling an account sets the flag and
+        // then ends the sessions attributed to the user, so either this read
+        // sees the flag or that step sees this session
+        self.refuse_disabled_account(&user_info, state.remote_address)
+            .await?;
+
         state.user_info = Some(user_info);
         state.emit_change();
         Ok(())
+    }
+
+    /// Refuses a session for an account that is disabled now, whatever it was
+    /// when the login started, and ends the session. Audited as a refusal at
+    /// the entry point
+    async fn refuse_disabled_account(
+        &self,
+        user_info: &AuthStateUserInfo,
+        remote_address: Option<SocketAddr>,
+    ) -> Result<(), WarpgateError> {
+        let Some(user) = User::Entity::find_by_id(user_info.id)
+            .filter(User::Column::Disabled.eq(true))
+            .one(&self.db)
+            .await?
+        else {
+            return Ok(());
+        };
+        crate::user_sessions::revoke(&self.db, self.user_session_id).await?;
+        let user = warpgate_common::User::try_from(user)?;
+        refused_for_disabled_account(
+            &user,
+            self.protocol,
+            "login",
+            remote_address.map(|address| address.ip()),
+        );
+        Err(WarpgateError::LoginRefused(LoginRefusal::AccountDisabled))
     }
 
     pub async fn start_target_session<O: FromTargetOptions>(

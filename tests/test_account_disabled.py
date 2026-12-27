@@ -2,9 +2,11 @@
 Disabling ends its sessions; enabling restores it as it was. Refusals look
 like a per-entry "Disabled" one, and the audit log tells them apart."""
 
+from base64 import b64decode
 from pathlib import Path
 from uuid import uuid4
 
+import pyotp
 import requests
 
 from .api_client import admin_client, sdk
@@ -148,6 +150,43 @@ class TestPerson:
         client.wait(timeout=timeout)
         assert client.returncode != 0
         assert web.get(f"{url}/@warpgate/api/profile/api-tokens").status_code == 401
+
+
+    def test_disabling_refuses_a_login_in_progress(
+        self, otp_key_base32, otp_key_base64, shared_wg: WarpgateProcess
+    ):
+        url = _url(shared_wg)
+        with admin_client(url) as api:
+            user = api.create_user(sdk.CreateUserRequest(username=f"user-{uuid4()}"))
+            api.create_password_credential(user.id, sdk.NewPasswordCredential(password="123"))
+            api.create_otp_credential(
+                user.id, sdk.NewOtpCredential(secret_key=list(b64decode(otp_key_base64)))
+            )
+        assert _set_policy(url, user.id, {"http": ["Password", "Totp"]}).status_code == 200
+
+        def half_way() -> requests.Session:
+            web = requests.Session()
+            web.verify = False
+            r = web.post(
+                f"{url}/@warpgate/api/auth/login",
+                json={"username": user.username, "password": "123"},
+            )
+            assert r.status_code == 401 and r.json()["state"] == "OtpNeeded", r.text
+            return web
+
+        def finish(web: requests.Session) -> int:
+            otp = pyotp.TOTP(otp_key_base32).now()
+            return web.post(f"{url}/@warpgate/api/auth/otp", json={"otp": otp}).status_code
+
+        web = half_way()
+        assert _set_disabled(url, user.id, True).status_code == 200
+        assert finish(web) == 401
+        assert web.get(f"{url}/@warpgate/api/profile/api-tokens").status_code == 401
+
+        # The same login does not go on once the account is enabled again
+        assert _set_disabled(url, user.id, False).status_code == 200
+        assert finish(web) == 401
+        assert finish(half_way()) == 201
 
 
 def test_guards(shared_wg: WarpgateProcess):

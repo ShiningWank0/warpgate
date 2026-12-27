@@ -16,6 +16,7 @@ use warpgate_common_http::errors::{bad_request, invalid_field};
 use warpgate_core::SessionsFilter;
 use warpgate_core::logging::{AuditEvent, format_related_ids};
 use warpgate_core::resources::audit;
+use warpgate_core::role_assignments::{self, EndSet};
 use warpgate_db_entities::{AdminRole, Role, User, UserRoleAssignment};
 
 use super::account_deletion::{AccountKind, delete_account};
@@ -838,20 +839,10 @@ impl RolesApi {
             return Ok(DeleteUserRoleResponse::NotFound);
         };
 
-        let Some(model) = UserRoleAssignment::Entity::find()
-            .filter(UserRoleAssignment::Column::UserId.eq(id.0))
-            .filter(UserRoleAssignment::Column::RoleId.eq(role_id.0))
-            .one(db)
-            .await?
-        else {
-            return Ok(DeleteUserRoleResponse::NotFound);
-        };
-
         // Soft delete - set revoked_at
-        let now = OffsetDateTime::now_utc();
-        let mut model: UserRoleAssignment::ActiveModel = model.into();
-        model.revoked_at = Set(Some(now));
-        model.update(db).await?;
+        if !role_assignments::revoke(db, id.0, role_id.0).await? {
+            return Ok(DeleteUserRoleResponse::NotFound);
+        }
 
         AuditEvent::AccessRoleRevoked {
             grantee_id: grantee.id,
@@ -867,6 +858,10 @@ impl RolesApi {
         admin
             .services()
             .close_sessions_without_role_access()
+            .await?;
+        admin
+            .services()
+            .close_sessions_without_any_command()
             .await?;
 
         Ok(DeleteUserRoleResponse::Deleted)
@@ -893,25 +888,18 @@ impl RolesApi {
             return Ok(UpdateUserRoleResponse::NotFound);
         };
 
-        let Some(assignment) = UserRoleAssignment::Entity::find()
-            .filter(UserRoleAssignment::Column::UserId.eq(id.0))
-            .filter(UserRoleAssignment::Column::RoleId.eq(role_id.0))
-            .one(db)
-            .await?
-        else {
-            return Ok(UpdateUserRoleResponse::NotFound);
-        };
-
         let Some(grantee) = User::Entity::find_by_id(id.0).one(db).await? else {
             return Ok(UpdateUserRoleResponse::NotFound);
         };
 
-        let revocation_cleared = assignment.revoked_at.is_some();
-        let mut model: UserRoleAssignment::ActiveModel = assignment.into();
-        model.expires_at = Set(body.expires_at);
-        // If renewing an expired role, clear revoked_at
-        model.revoked_at = Set(None);
-        let updated = model.update(db).await?;
+        // Renewing an expired or revoked role puts it back in force
+        let Some(EndSet {
+            assignment: updated,
+            revocation_cleared,
+        }) = role_assignments::set_end(db, id.0, role_id.0, body.expires_at).await?
+        else {
+            return Ok(UpdateUserRoleResponse::NotFound);
+        };
 
         AuditEvent::AccessRoleExpiryChanged {
             grantee_id: grantee.id,

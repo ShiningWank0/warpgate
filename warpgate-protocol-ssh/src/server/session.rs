@@ -40,7 +40,7 @@ use warpgate_common_http::ext::construct_external_url;
 use warpgate_core::access_end::{access_ends_at, access_expired};
 use warpgate_core::approvals::{GateOutcome, GatedConnection};
 use warpgate_core::auth::{rate_limited_credential_type, submit_credential, unless_refused};
-use warpgate_core::command_access::{CommandPermission, effective_access};
+use warpgate_core::command_access::{AnyCommandUse, CommandPermission, effective_access};
 use warpgate_core::recordings::{
     ConnectionRecorder, SessionRecordings, TerminalRecorder, TrafficConnectionParams,
     TrafficRecorder,
@@ -237,7 +237,8 @@ pub struct ServerSession {
 
 /// The registered-commands gate: the user's roles for the selected target,
 /// looked up again at every request, so a role that is revoked or expires
-/// stops new requests in a session that is already open
+/// stops new requests in a session that is already open. What already runs
+/// ends with the session, once the access or a used "any command" is lost
 struct CommandGate {
     target: String,
     target_id: TargetId,
@@ -1291,7 +1292,9 @@ impl ServerSession {
         );
     }
 
-    /// The user's access to the gate's target, read now
+    /// The user's access to the gate's target, read now. "Any command" from
+    /// the roles is noted on the session, which then ends when they stop
+    /// giving it
     async fn load_access(&self, gate: &CommandGate) -> Result<GateAccess, WarpgateError> {
         let db = &self.services.db;
         let access = match effective_access(db, gate.user_id, gate.target_id).await? {
@@ -1300,6 +1303,15 @@ impl ServerSession {
             Some(access) => access,
         };
         let CommandPermission::Only(assigned) = access.commands else {
+            self.server_handle
+                .lock()
+                .await
+                .note_any_command_use(AnyCommandUse {
+                    user_id: gate.user_id,
+                    target_id: gate.target_id,
+                    ticket: gate.ticket,
+                })
+                .await;
             return Ok(GateAccess::Any);
         };
         let mut registered = vec![];
@@ -3478,8 +3490,11 @@ impl ServerSession {
                             };
                             Some(authorization)
                         };
+                        let accepted = self._auth_accept(user_info.clone(), authorization).await;
+                        if unless_refused(accepted)?.is_none() {
+                            return Ok(AuthResult::Rejected);
+                        }
                         self.authorized_identity = Some(identity);
-                        self._auth_accept(user_info.clone(), authorization).await?;
                         Ok(AuthResult::Accepted { user_info })
                     }
                     x => Ok(x),
@@ -3510,8 +3525,12 @@ impl ServerSession {
                 );
                 let user_info = authorization.user_info().clone();
                 self.ticket_session = true;
-                self._auth_accept(user_info.clone(), Some(authorization))
-                    .await?;
+                let accepted = self
+                    ._auth_accept(user_info.clone(), Some(authorization))
+                    .await;
+                if unless_refused(accepted)?.is_none() {
+                    return Ok(AuthResult::Rejected);
+                }
                 Ok(AuthResult::Accepted { user_info })
             }
         }
@@ -3522,12 +3541,12 @@ impl ServerSession {
         user_info: AuthStateUserInfo,
         authorization: Option<TargetAuthorization>,
     ) -> Result<(), WarpgateError> {
-        self.user_info = Some(user_info.clone());
         self.server_handle
             .lock()
             .await
             .set_user_info(user_info.clone())
             .await?;
+        self.user_info = Some(user_info.clone());
 
         let Some(authorization) = authorization else {
             self.target = TargetSelection::Menu;

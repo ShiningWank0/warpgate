@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use warpgate_common::terminal_input::TerminalInputBounds;
 pub use warpgate_common::terminal_input::{MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS};
 
@@ -20,6 +22,13 @@ pub const fn sane_terminal_size(cols: u16, rows: u16) -> (u16, u16) {
     )
 }
 
+/// [`sane_terminal_size`] as the emulator takes it: rows, then columns
+pub fn emulator_size(cols: u16, rows: u16) -> (NonZeroU16, NonZeroU16) {
+    let (cols, rows) = sane_terminal_size(cols, rows);
+    let non_zero = |value| NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN);
+    (non_zero(rows), non_zero(cols))
+}
+
 /// Headless VT that can make snapshots
 pub struct TerminalScreen {
     parser: vt100::Parser,
@@ -38,7 +47,7 @@ impl Default for TerminalScreen {
 
 impl TerminalScreen {
     pub fn new(cols: u16, rows: u16) -> Self {
-        let (cols, rows) = sane_terminal_size(cols, rows);
+        let (rows, cols) = emulator_size(cols, rows);
         Self {
             parser: vt100::Parser::new(rows, cols, 0),
             bounds: TerminalInputBounds::new(),
@@ -72,7 +81,7 @@ impl TerminalScreen {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.injected_failure();
-        let (cols, rows) = sane_terminal_size(cols, rows);
+        let (rows, cols) = emulator_size(cols, rows);
         self.parser.screen_mut().set_size(rows, cols);
     }
 
@@ -84,7 +93,7 @@ impl TerminalScreen {
             // state_formatted() output does not include this alt mode switch
             out.extend_from_slice(b"\x1b[?1049h");
         }
-        out.extend_from_slice(&screen.state_formatted());
+        out.extend_from_slice(screen.state_formatted().as_bytes());
         out
     }
 }
@@ -234,7 +243,8 @@ mod tests {
         for case in 0..8 {
             let input = screen_stream(&mut rng, 64 * 1024);
             let mut bounded = TerminalScreen::new(80, 24);
-            let mut plain = vt100::Parser::new(24, 80, 0);
+            let (rows, cols) = emulator_size(80, 24);
+            let mut plain = vt100::Parser::new(rows, cols, 0);
             let mut rest = &input[..];
             while !rest.is_empty() {
                 let cut = (1 + rng.below(2048)).min(rest.len());

@@ -2,14 +2,17 @@
 //! the target must give "any command" (docs/registered-commands.md). It is
 //! checked when the session is created and again before every terminal the
 //! session opens, so a role that is revoked or loses "any command" stops new
-//! terminals in a session that is already open.
+//! terminals in a session that is already open. The terminals already open
+//! end with the session, which is closed once "any command" is lost.
 
 use sea_orm::DatabaseConnection;
 use tracing::{error, warn};
 use warpgate_common::role_command_policy::admits_request;
 use warpgate_common::ssh_channel_policy::SshChannelKind;
 use warpgate_common::{TargetId, UserId, UserSessionId, WarpgateError};
-use warpgate_core::command_access::{CommandPermission, EffectiveAccess, effective_access};
+use warpgate_core::command_access::{
+    AnyCommandUse, CommandPermission, EffectiveAccess, effective_access,
+};
 
 /// Why a terminal is refused, as the SSH server's command check records it,
 /// or `None` if it may open. A failed lookup refuses
@@ -37,6 +40,16 @@ pub struct TerminalAccess {
 }
 
 impl TerminalAccess {
+    /// What a terminal that passed [`Self::check`] uses. Web SSH takes no
+    /// tickets
+    pub const fn any_command_use(&self) -> AnyCommandUse {
+        AnyCommandUse {
+            user_id: self.user_id,
+            target_id: self.target_id,
+            ticket: false,
+        }
+    }
+
     /// Reads the user's access now. A refusal is audited and its reason
     /// returned. `session` is `None` before the session exists
     pub async fn check(&self, session: Option<UserSessionId>) -> Result<(), &'static str> {

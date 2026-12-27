@@ -70,6 +70,31 @@ class Test:
         assert bystander.poll() is None, "an unrelated user's session was closed"
         bystander.kill()
 
+    def test_losing_any_command_ends_the_session(
+        self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
+    ):
+        wg = processes.start_wg()
+        wait_port(wg.ssh_port, for_process=wg.process)
+        user, target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        other, other_target = setup_user_and_target(processes, wg, wg_c_ed25519_pubkey)
+        session = _long_session(processes, wg, user, target)
+        bystander = _long_session(processes, wg, other, other_target)
+        assert not _ended_within(session, 8), "the session did not start"
+        assert bystander.poll() is None
+
+        # The role stays, and still includes the target
+        for role_id in _role_ids(wg, user):
+            _admin(
+                wg,
+                "PUT",
+                f"/role/{role_id}/commands",
+                {"any_command": False, "secrets_unmasked": False, "command_ids": []},
+            )
+
+        assert _ended_within(session, 15), "the session outlived any command"
+        assert bystander.poll() is None, "an unrelated user's session was closed"
+        bystander.kill()
+
     def test_an_expiring_role_ends_the_session(
         self, processes: ProcessManager, timeout, wg_c_ed25519_pubkey
     ):

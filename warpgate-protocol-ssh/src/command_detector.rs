@@ -21,7 +21,7 @@
 //! - Text right of the cursor containing a wide run of spaces is cut there.
 
 use warpgate_common::terminal_input::TerminalInputBounds;
-use warpgate_core::sane_terminal_size as sane_size;
+use warpgate_core::emulator_size;
 
 const CR: u8 = 0x0d;
 const LF: u8 = 0x0a;
@@ -71,7 +71,7 @@ pub struct CommandDetector {
 
 impl CommandDetector {
     pub fn new(cols: u16, rows: u16) -> Self {
-        let (cols, rows) = sane_size(cols, rows);
+        let (rows, cols) = emulator_size(cols, rows);
         Self {
             parser: vt100::Parser::new(rows, cols, 0),
             bounds: TerminalInputBounds::new(),
@@ -100,7 +100,7 @@ impl CommandDetector {
 
     pub fn on_resize(&mut self, cols: u16, rows: u16) {
         self.injected_failure();
-        let (cols, rows) = sane_size(cols, rows);
+        let (rows, cols) = emulator_size(cols, rows);
         self.parser.screen_mut().set_size(rows, cols);
         self.state = match self.state {
             State::Editing { .. } => State::Discarding,
@@ -228,6 +228,7 @@ impl CommandDetector {
     fn extract(&self, row: u16, col: u16) -> Option<String> {
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         let mut last_row = row;
         while last_row.saturating_add(1) < rows && screen.row_wrapped(last_row) {
             last_row = last_row.saturating_add(1);

@@ -1133,11 +1133,9 @@ impl ConfigProvider for DatabaseConfigProvider {
                     )
                     .await?;
                 }
-                (Some(assignment), false) => {
+                (Some(_), false) => {
                     info!("Removing role {role_name} for user {username} (from SSO)");
-                    let mut model: entities::UserRoleAssignment::ActiveModel = assignment.into();
-                    model.revoked_at = Set(Some(OffsetDateTime::now_utc()));
-                    model.update(db).await?;
+                    crate::role_assignments::revoke(db, user.id, role.id).await?;
                 }
                 _ => (),
             }

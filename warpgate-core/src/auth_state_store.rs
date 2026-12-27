@@ -458,6 +458,14 @@ impl AuthStateStore {
         self.store.remove(session_id);
     }
 
+    /// Every auth state held, with its session.
+    pub(crate) fn all(&self) -> Vec<(UserSessionId, Arc<Mutex<AuthState>>)> {
+        self.store
+            .iter()
+            .map(|(id, (state, _))| (*id, state.clone()))
+            .collect()
+    }
+
     /// Drops a session's auth state only if it is still `state`: a concurrent
     /// attempt may have superseded it, and the newer attempt must not be torn
     /// down by the older one's cleanup.
